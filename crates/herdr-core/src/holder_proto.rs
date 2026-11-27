@@ -113,6 +113,9 @@ pub struct HeldTerminal {
 pub struct Foreground {
     /// -1 when there is none or the terminal is gone.
     pub pgid: i32,
+    /// Canonical input with echo off: a password prompt.
+    #[serde(default)]
+    pub password_input: bool,
 }
 
 #[derive(Serialize, Deserialize)]

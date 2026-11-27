@@ -891,6 +891,7 @@ fn what_a_shell_runs_is_in_front_until_it_ends() {
     let t = s.bg(&["cmd.exe"]);
     let front = || s.json(&["get", &t])["foreground"]["name"].as_str().unwrap_or_default().to_lowercase();
     wait_until("the shell in front", || front() == "cmd.exe");
+    assert_eq!(s.json(&["get", &t])["foreground"]["password_input"], false, "a pseudo console does not say");
     s.out(&["send", &t, "ping -n 60 127.0.0.1"]);
     wait_until("ping in front", || front() == "ping.exe");
     let stop = s.json(&["interrupt", &t, "--timeout", "10"]);

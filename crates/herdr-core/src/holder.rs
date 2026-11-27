@@ -281,8 +281,11 @@ impl Holder {
                 }
                 proto::FOREGROUND => {
                     let mut st = self.lock();
-                    let pgid = st.terms.get(&id).filter(|t| t.exit.is_none()).map_or(-1, |t| t.pty.foreground());
-                    self.to_core(&mut st, &proto::json_frame(proto::FOREGROUND_IS, id, &proto::Foreground { pgid }));
+                    let live = st.terms.get(&id).filter(|t| t.exit.is_none());
+                    let pgid = live.map_or(-1, |t| t.pty.foreground());
+                    let password_input = live.is_some_and(|t| t.pty.password_input());
+                    let facts = proto::Foreground { pgid, password_input };
+                    self.to_core(&mut st, &proto::json_frame(proto::FOREGROUND_IS, id, &facts));
                 }
                 proto::RELEASE => {
                     if let Some(t) = self.lock().terms.remove(&id) {
