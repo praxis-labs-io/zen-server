@@ -292,6 +292,11 @@
             "description": "Its name as the OS has it (`node`, `vim`, `sh`).",
             "type": "string"
           },
+          "password_input": {
+            "default": false,
+            "description": "It reads a password: canonical input with echo off (Unix).",
+            "type": "boolean"
+          },
           "pid": {
             "description": "The foreground process group's leader.",
             "format": "int32",
