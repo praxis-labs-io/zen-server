@@ -25,6 +25,9 @@ pub const DATA_DIR: &str = setting!("HC_DATA_DIR", "herdr-core");
 /// The short command linked beside the executable when none exists; empty links none.
 pub const ALIAS: &str = setting!("HC_ALIAS", "hc");
 
+/// Where released builds are downloaded from; empty means this build never downloads one.
+pub const RELEASES_URL: &str = setting!("HC_RELEASES_URL", "https://releases.herdr.dev");
+
 /// `<BUNDLE_NAME>.app`.
 pub fn app() -> String {
     format!("{BUNDLE_NAME}.app")

@@ -9,6 +9,7 @@ export HC_EXECUTABLE=zenterm-server
 export HC_PRODUCT=ZenTerm
 export HC_DATA_DIR=zenterm-server
 export HC_ALIAS=
+export HC_RELEASES_URL=
 cd "$root"
 cargo build --release --locked -p herdr-core
 rm -rf "$out"

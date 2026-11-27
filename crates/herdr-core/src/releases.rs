@@ -22,11 +22,18 @@ pub struct Target {
     pub sha256: String,
 }
 
-fn base() -> String {
-    std::env::var("HERDR_RELEASES_URL")
-        .unwrap_or_else(|_| "https://releases.herdr.dev".into())
+fn base() -> Result<String, RpcError> {
+    if crate::brand::RELEASES_URL.is_empty() {
+        return Err(RpcError::new(
+            "refused",
+            "this build does not download releases",
+            "it is updated with the app that ships it, or with hc update --from",
+        ));
+    }
+    Ok(std::env::var("HERDR_RELEASES_URL")
+        .unwrap_or_else(|_| crate::brand::RELEASES_URL.into())
         .trim_end_matches('/')
-        .into()
+        .into())
 }
 
 fn unavailable(why: String) -> RpcError {
@@ -50,8 +57,8 @@ fn curl(url: &str, to: &Path) -> Result<(), RpcError> {
 /// The latest release's list, or one version's.
 pub fn manifest(version: Option<&str>, scratch: &Path) -> Result<Manifest, RpcError> {
     let url = match version {
-        Some(v) => format!("{}/core/{v}/manifest.json", base()),
-        None => format!("{}/core/latest.json", base()),
+        Some(v) => format!("{}/core/{v}/manifest.json", base()?),
+        None => format!("{}/core/latest.json", base()?),
     };
     let file = scratch.join("manifest.json");
     curl(&url, &file)?;
@@ -108,6 +115,7 @@ pub fn download(m: &Manifest, target: &str, scratch: &Path, bundle: bool) -> Res
 /// Downloads `m`'s archive for `target` into `scratch` and checks it against
 /// the list: its path, still packed.
 pub fn fetch(m: &Manifest, target: &str, scratch: &Path) -> Result<PathBuf, RpcError> {
+    base()?;
     let t = m.targets.get(target).ok_or_else(|| {
         RpcError::new("refused", format!("hc {} has no build for {target}", m.version), "install hc there yourself")
     })?;
