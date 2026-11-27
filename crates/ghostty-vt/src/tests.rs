@@ -300,3 +300,46 @@ fn a_replay_of_a_full_screen_program_keeps_what_it_hid_then_its_last_frame() {
         "{text:?}"
     );
 }
+
+#[test]
+fn paint_keeps_prompt_rows_and_whether_the_cursor_is_at_a_prompt() {
+    let mut live = Terminal::new(40, 6, 1 << 20);
+    live.write(
+        b"\x1b]133;A\x07$ \x1b]133;B\x07cmd\r\n\x1b]133;C\x07out\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07",
+    );
+    let mut viewer = Terminal::new(40, 6, 1 << 20);
+    viewer.write(&live.paint(0));
+    assert_eq!((0..6).map(|y| viewer.row_prompt(y)).collect::<Vec<_>>(), [1, 0, 1, 0, 0, 0]);
+    let mut at_prompt = false;
+    unsafe { ffi::ghostty_terminal_get(viewer.raw, ffi::DATA_CURSOR_AT_PROMPT, (&raw mut at_prompt).cast()) };
+    assert!(at_prompt, "the cursor is back at the prompt's input");
+    live.write(b"\r\n");
+    viewer.write(b"\r\n");
+    assert_eq!(viewer.row_prompt(3), live.row_prompt(3), "a newline in input continues the prompt");
+
+    live.write(b"\x1b]133;C\x07running\r\n");
+    let mut busy = Terminal::new(40, 6, 1 << 20);
+    busy.write(&live.paint(0));
+    unsafe { ffi::ghostty_terminal_get(busy.raw, ffi::DATA_CURSOR_AT_PROMPT, (&raw mut at_prompt).cast()) };
+    assert!(!at_prompt, "output after the prompt is not a prompt");
+}
+
+#[test]
+fn paint_with_prompt_marks_keeps_a_pending_wrap_and_origin_mode() {
+    let mut live = Terminal::new(10, 4, 0);
+    live.write(b"\x1b]133;A\x07$ \x1b]133;B\x07abcdefgh");
+    let mut viewer = Terminal::new(10, 4, 0);
+    viewer.write(&live.paint(0));
+    live.write(b"Z");
+    viewer.write(b"Z");
+    assert_eq!(viewer.screen_rows(), live.screen_rows(), "the next key wraps to the next row");
+
+    live.write(b"\x1b[2;4r\x1b[?6h\x1b[2;1H");
+    let mut viewer = Terminal::new(10, 4, 0);
+    viewer.write(&live.paint(0));
+    let prompts = |t: &Terminal| (0..4).map(|y| t.row_prompt(y)).collect::<Vec<_>>();
+    assert_eq!(prompts(&viewer), prompts(&live), "margins don't move the marks");
+    live.write(b"Y");
+    viewer.write(b"Y");
+    assert_eq!(viewer.screen_rows(), live.screen_rows(), "the cursor stays inside the margins");
+}
