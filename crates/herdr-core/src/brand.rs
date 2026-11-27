@@ -1,0 +1,30 @@
+//! The names a build is installed and signed under, fixed at build time so a
+//! repackaged build never claims the upstream bundle's identity.
+
+macro_rules! setting {
+    ($var:literal, $default:literal) => {
+        match option_env!($var) {
+            Some(value) => value,
+            None => $default,
+        }
+    };
+}
+
+/// The macOS bundle identifier, also the code-signing identifier.
+pub const BUNDLE_ID: &str = setting!("HC_BUNDLE_ID", "dev.herdr.core");
+/// The bundle's name: `<BUNDLE_NAME>.app`.
+pub const BUNDLE_NAME: &str = setting!("HC_BUNDLE_NAME", "Herdr Core");
+/// The executable inside the bundle and on PATH.
+pub const EXECUTABLE: &str = setting!("HC_EXECUTABLE", "herdr-core");
+/// The Developer ID team a non-ad-hoc build must be signed by.
+pub const TEAM_ID: &str = setting!("HC_TEAM_ID", "2W9652Q7QR");
+
+/// `<BUNDLE_NAME>.app`.
+pub fn app() -> String {
+    format!("{BUNDLE_NAME}.app")
+}
+
+/// `<BUNDLE_NAME>.app/Contents/MacOS/<EXECUTABLE>`: where a bundled executable sits.
+pub fn bundled_executable() -> String {
+    format!("{BUNDLE_NAME}.app/Contents/MacOS/{EXECUTABLE}")
+}

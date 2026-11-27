@@ -508,7 +508,7 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
     let current = std::env::current_exe()
         .and_then(|path| path.canonicalize())
         .map_err(|e| RpcError::internal(format!("cannot find this hc: {e}")))?;
-    let bin = if there == here && (bundle || !current.ends_with("Herdr Core.app/Contents/MacOS/herdr-core")) {
+    let bin = if there == here && (bundle || !current.ends_with(crate::brand::bundled_executable())) {
         current
     } else {
         let version = env!("CARGO_PKG_VERSION");
@@ -526,10 +526,11 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
     let n = exe.len();
     let session = session.map(|s| format!("HC_SESSION={s} ")).unwrap_or_default();
     if bundled {
+        let app_exe = crate::brand::bundled_executable();
         let script = format!(
             "set -e; d=$HOME/.local/bin; mkdir -p \"$d\"; t=$(mktemp -d); trap \"rm -rf \\\"$t\\\"\" EXIT; \
              head -c {n} > \"$t/core.tar\"; [ $(wc -c < \"$t/core.tar\") -eq {n} ]; \
-             tar -xf \"$t/core.tar\" -C \"$t\"; b=\"$t/Herdr Core.app/Contents/MacOS/herdr-core\"; \
+             tar -xf \"$t/core.tar\" -C \"$t\"; b=\"$t/{app_exe}\"; \
              \"$b\" --hc-install-bundle \"$b\" \"$d/herdr-core\"; \
              {session}\"$d/herdr-core\" server restart > /dev/null; \"$d/herdr-core\" --version"
         );
@@ -553,7 +554,7 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
 }
 
 fn install_payload(bin: &Path, scratch: &Path) -> Result<(Vec<u8>, bool), RpcError> {
-    let bundled = bin.ends_with("Herdr Core.app/Contents/MacOS/herdr-core");
+    let bundled = bin.ends_with(crate::brand::bundled_executable());
     let path = if bundled {
         let root = bin.parent().unwrap().parent().unwrap().parent().unwrap();
         let archive = scratch.join("core-bundle.tar");
@@ -562,7 +563,7 @@ fn install_payload(bin: &Path, scratch: &Path) -> Result<(Vec<u8>, bool), RpcErr
             .arg(&archive)
             .arg("-C")
             .arg(root.parent().unwrap())
-            .arg("Herdr Core.app")
+            .arg(crate::brand::app())
             .env("COPYFILE_DISABLE", "1")
             .status()
             .map_err(|e| RpcError::internal(e.to_string()))?;

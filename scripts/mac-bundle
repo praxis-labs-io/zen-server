@@ -6,7 +6,10 @@ app=${2:?usage: mac-bundle herdr-core output.app}
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 version=$("$bin" --version)
 version=${version#hc }
+exe=${HC_EXECUTABLE:-herdr-core}
 mkdir -p "$app/Contents/MacOS"
-cp "$bin" "$app/Contents/MacOS/herdr-core"
-chmod 755 "$app/Contents/MacOS/herdr-core"
-sed "s/@VERSION@/$version/g" "$root/distribution/macos-Info.plist" > "$app/Contents/Info.plist"
+cp "$bin" "$app/Contents/MacOS/$exe"
+chmod 755 "$app/Contents/MacOS/$exe"
+sed -e "s/@VERSION@/$version/g" -e "s/@BUNDLE_ID@/${HC_BUNDLE_ID:-dev.herdr.core}/g" \
+  -e "s/@BUNDLE_NAME@/${HC_BUNDLE_NAME:-Herdr Core}/g" -e "s/@EXECUTABLE@/$exe/g" \
+  -e "s/@PRODUCT@/${HC_PRODUCT:-Herdr}/g" "$root/distribution/macos-Info.plist" > "$app/Contents/Info.plist"

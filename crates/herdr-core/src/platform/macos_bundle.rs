@@ -4,15 +4,15 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub const EXECUTABLE: &str = "Contents/MacOS/herdr-core";
-const REQUIREMENT: &str =
-    "=identifier \"dev.herdr.core\" and anchor apple generic and certificate leaf[subject.OU] = \"2W9652Q7QR\"";
+pub static EXECUTABLE: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| format!("Contents/MacOS/{}", crate::brand::EXECUTABLE));
 const LSREGISTER: &str =
     "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 
 fn bundle(exe: &Path) -> Option<&Path> {
     let root = exe.parent()?.parent()?.parent()?;
-    (exe.strip_prefix(root).ok()? == Path::new(EXECUTABLE) && root.file_name()? == "Herdr Core.app").then_some(root)
+    (exe.strip_prefix(root).ok()? == Path::new(&*EXECUTABLE) && root.file_name()? == crate::brand::app().as_str())
+        .then_some(root)
 }
 
 fn checked(program: &str, args: &[&std::ffi::OsStr]) -> io::Result<()> {
@@ -31,17 +31,20 @@ pub fn verify(path: &Path, local: bool) -> io::Result<()> {
             &["--verify".as_ref(), "--strict".as_ref(), "-R".as_ref(), requirement.as_ref(), path.as_os_str()],
         )
     };
-    if verify(REQUIREMENT).is_ok() {
+    let (id, team) = (crate::brand::BUNDLE_ID, crate::brand::TEAM_ID);
+    if verify(&format!("=identifier \"{id}\" and anchor apple generic and certificate leaf[subject.OU] = \"{team}\""))
+        .is_ok()
+    {
         return Ok(());
     }
     // Explicit local builds can be ad-hoc, but another team's signature is never ours.
     if local {
         let out = Command::new("/usr/bin/codesign").arg("-dv").arg(path).output()?;
         if String::from_utf8_lossy(&out.stderr).lines().any(|line| line == "Signature=adhoc") {
-            return verify("=identifier \"dev.herdr.core\"");
+            return verify(&format!("=identifier \"{id}\""));
         }
     }
-    Err(io::Error::other("expected Herdr's Developer ID signature (dev.herdr.core, team 2W9652Q7QR)"))
+    Err(io::Error::other(format!("expected the Developer ID signature of {id}, team {team}")))
 }
 
 struct Link {
@@ -176,7 +179,7 @@ fn activate(staged: &Path, active: &Path) -> io::Result<()> {
 /// reachable after an atomic rename into retained storage.
 pub fn install(source: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::Result<()> {
     if unsafe { libc::geteuid() } == 0 {
-        return Err(io::Error::other("install Herdr Core as your user, not with sudo"));
+        return Err(io::Error::other(format!("install {} as your user, not with sudo", crate::brand::BUNDLE_NAME)));
     }
     if dest.exists()
         && let Some(manager) = crate::client::installed_by_path(dest)
@@ -210,17 +213,17 @@ pub fn install(source: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io:
     }
     let versions = base.join("versions");
     let current = base.join("current");
-    let legacy = base.join("Herdr Core.app");
+    let legacy = base.join(crate::brand::app());
     std::fs::create_dir_all(&versions)?;
-    let active = base.join("active/Herdr Core.app");
+    let active = base.join("active").join(crate::brand::app());
     std::fs::create_dir_all(active.parent().unwrap())?;
     // Keep the installed version even when no core is running. An unreadable
     // process means nothing is reclaimed, rather than risking a live bundle.
     let live = live_executables().and_then(|mut live| {
         if let Ok(path) = current.canonicalize() {
-            live.push(path.join(EXECUTABLE));
+            live.push(path.join(&*EXECUTABLE));
         }
-        live.push(source.join(EXECUTABLE).canonicalize()?);
+        live.push(source.join(&*EXECUTABLE).canonicalize()?);
         if bundle(dest).is_some() {
             live.push(dest.to_path_buf());
         }
@@ -245,7 +248,7 @@ pub fn install(source: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io:
         if ours || (hc.symlink_metadata().is_err() && !on_path) {
             entries.push(hc);
         }
-    } else if dest != active.join(EXECUTABLE) {
+    } else if dest != active.join(&*EXECUTABLE) {
         // Aliases to active survive swaps; only migrate aliases from older layouts.
         let mut dirs = vec![home.join(".local/bin")];
         if let Some(dir) = std::env::var_os("HC_INSTALL_DIR") {
@@ -255,7 +258,7 @@ pub fn install(source: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io:
             dirs.extend(std::env::split_paths(&path));
         }
         for dir in dirs {
-            for name in ["herdr-core", "hc"] {
+            for name in [crate::brand::EXECUTABLE, "hc"] {
                 let entry = dir.join(name);
                 if entry.is_symlink() && entry.canonicalize().ok().as_deref() == Some(dest) && !entries.contains(&entry)
                 {
@@ -266,17 +269,17 @@ pub fn install(source: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io:
     }
     let slot = versions.join(super::random_hex());
     std::fs::create_dir(&slot)?;
-    let staged = slot.join("Herdr Core.app");
+    let staged = slot.join(crate::brand::app());
     let mut activated = false;
     let result = (|| {
         checked("/usr/bin/ditto", &[source.as_os_str(), staged.as_os_str()])?;
         verify(&staged, true)?;
-        if !works(&staged.join(EXECUTABLE)) {
+        if !works(&staged.join(&*EXECUTABLE)) {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut links = Vec::new();
         for (target, entry) in std::iter::once((active.clone(), current.clone()))
-            .chain(entries.into_iter().map(|entry| (current.join(EXECUTABLE), entry)))
+            .chain(entries.into_iter().map(|entry| (current.join(&*EXECUTABLE), entry)))
             .chain(legacy.symlink_metadata().is_err().then(|| (current.clone(), legacy.clone())))
         {
             if let Some(link) = Link::stage(&target, &entry)? {
@@ -316,7 +319,7 @@ pub fn install(source: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io:
 pub fn core_executable(exe: &Path) -> PathBuf {
     if let Some(root) = bundle(exe) {
         let base = base_directory(root);
-        let current = base.join("current").join(EXECUTABLE);
+        let current = base.join("current").join(&*EXECUTABLE);
         if current.is_file() && verify(&base.join("current"), true).is_ok() {
             return current;
         }
@@ -363,7 +366,7 @@ fn legacy_notice_once(state: &Path, out: &mut impl std::io::Write) {
     if super::private_dir(state).is_ok()
         && std::fs::OpenOptions::new().write(true).create_new(true).open(state.join("bundle-upgrade-notice")).is_ok()
     {
-        let _ = writeln!(out, "hc: run hc update to finish installing Herdr Core");
+        let _ = writeln!(out, "hc: run hc update to finish installing {}", crate::brand::BUNDLE_NAME);
     }
 }
 
@@ -458,7 +461,7 @@ mod tests {
         // Unknown process inventory must preserve it, just like a live holder.
         reclaim(&versions, Err(io::Error::other("unreadable process"))).unwrap();
         assert!(second.exists());
-        reclaim(&versions, Ok(vec![second.join(EXECUTABLE)])).unwrap();
+        reclaim(&versions, Ok(vec![second.join(&*EXECUTABLE)])).unwrap();
         assert!(second.exists());
         reclaim(&versions, Ok(vec![])).unwrap();
         assert!(!second.exists());

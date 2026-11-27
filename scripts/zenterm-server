@@ -1,0 +1,16 @@
+#!/bin/sh
+# Builds ZenTerm Server: this core under ZenTerm's names, bundled and ad-hoc signed.
+set -eu
+root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+out=${1:-$root/target/zenterm-server}
+export HC_BUNDLE_ID=com.drucial.ZenTerm.Server
+export HC_BUNDLE_NAME="ZenTerm Server"
+export HC_EXECUTABLE=zenterm-server
+export HC_PRODUCT=ZenTerm
+cd "$root"
+cargo build --release --locked -p herdr-core
+rm -rf "$out"
+mkdir -p "$out"
+sh scripts/mac-bundle target/release/herdr-core "$out/$HC_BUNDLE_NAME.app"
+APPLE_CERTIFICATE_P12= APPLE_CERTIFICATE_PASSWORD= scripts/mac-sign "$out/$HC_BUNDLE_NAME.app"
+ln -sf "$HC_BUNDLE_NAME.app/Contents/MacOS/$HC_EXECUTABLE" "$out/$HC_EXECUTABLE"

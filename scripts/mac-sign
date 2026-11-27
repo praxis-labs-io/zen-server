@@ -4,10 +4,10 @@ set -euo pipefail
 
 bin=${1:?usage: mac-sign herdr-core}
 root=$(cd "$(dirname "$0")/.." && pwd)
-options=(--options runtime --entitlements "$root/distribution/macos-entitlements.plist" --identifier dev.herdr.core)
+options=(--options runtime --entitlements "$root/distribution/macos-entitlements.plist" --identifier "${HC_BUNDLE_ID:-dev.herdr.core}")
 sign_target() {
   if [[ -d $bin/Contents/MacOS ]]; then
-    codesign --force "${options[@]}" "$@" "$bin/Contents/MacOS/herdr-core"
+    codesign --force "${options[@]}" "$@" "$bin/Contents/MacOS/${HC_EXECUTABLE:-herdr-core}"
   fi
   codesign --force "${options[@]}" "$@" "$bin"
   codesign --verify --strict "$bin"

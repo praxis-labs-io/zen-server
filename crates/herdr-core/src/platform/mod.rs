@@ -226,23 +226,27 @@ pub fn spawn_core_job(cmd: &mut std::process::Command, log: &std::path::Path) ->
 pub fn update_source(path: &std::path::Path) -> std::path::PathBuf {
     #[cfg(target_os = "macos")]
     if path.is_dir() {
-        return path.join(macos_bundle::EXECUTABLE);
+        return path.join(&*macos_bundle::EXECUTABLE);
     }
     path.to_path_buf()
 }
 
-pub fn bundle_update_hint() -> Option<&'static str> {
-    cfg!(target_os = "macos")
-        .then_some("use hc update, or --from 'Herdr Core.app' (its Contents/MacOS/herdr-core also works)")
+pub fn bundle_update_hint() -> Option<String> {
+    cfg!(target_os = "macos").then(|| {
+        format!("use hc update, or --from '{}' (its {} also works)", crate::brand::app(), &*macos_bundle::EXECUTABLE)
+    })
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
-pub fn privacy_upgrade_notice(previous_exe: &std::path::Path) -> &'static str {
+pub fn privacy_upgrade_notice(previous_exe: &std::path::Path) -> String {
     #[cfg(target_os = "macos")]
     if !macos_bundle::source_is_bundle(previous_exe) {
-        return "; recreate terminals started before the Herdr Core.app upgrade if macOS privacy access is broken (they were not stopped)";
+        return format!(
+            "; recreate terminals started before the {} upgrade if macOS privacy access is broken (they were not stopped)",
+            crate::brand::app()
+        );
     }
-    ""
+    String::new()
 }
 
 /// Keep the early shutdown watch alive for the core's lifetime.
