@@ -60,6 +60,10 @@ mod ffi {
     pub const DATA_COLOR_BACKGROUND_DEFAULT: i32 = 23;
     pub const DATA_COLOR_CURSOR_DEFAULT: i32 = 24;
     pub const DATA_MODE: i32 = 37;
+    pub const DATA_CURSOR_X: i32 = 3;
+    pub const DATA_CURSOR_Y: i32 = 4;
+    pub const DATA_CURSOR_AT_PROMPT: i32 = 39;
+    pub const ROW_DATA_SEMANTIC_PROMPT: i32 = 6;
     pub const FORMAT_PLAIN: i32 = 0;
     pub const FORMAT_VT: i32 = 1;
     pub const POINT_ACTIVE: i32 = 0;
@@ -222,6 +226,8 @@ mod ffi {
         pub fn ghostty_color_scheme_report_encode(scheme: i32, buf: *mut u8, cap: usize, len: *mut usize) -> i32;
         pub fn ghostty_terminal_resize(t: Terminal, cols: u16, rows: u16, cw: u32, ch: u32) -> i32;
         pub fn ghostty_terminal_grid_ref(t: Terminal, point: Point, out: *mut GridRef) -> i32;
+        pub fn ghostty_grid_ref_row(r: *const GridRef, out: *mut u64) -> i32;
+        pub fn ghostty_row_get(row: u64, data: i32, out: *mut c_void) -> i32;
         pub fn ghostty_formatter_terminal_new(
             alloc: *const c_void,
             out: *mut Formatter,
@@ -666,6 +672,44 @@ impl Terminal {
         (unsafe { ffi::ghostty_terminal_grid_ref(self.raw, point, &mut out) } == ffi::SUCCESS).then_some(out)
     }
 
+    /// OSC 133 marks for the screen's prompt rows, which the formatter leaves
+    /// out, then the cursor back in place as input or output.
+    fn prompt_marks(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for y in 0..self.size().1 {
+            let kind = self.row_prompt(y);
+            if kind != 0 {
+                out.extend(
+                    format!("\x1b[{};1H\x1b]133;P;k={}\x07", y + 1, if kind == 1 { 'i' } else { 's' }).as_bytes(),
+                );
+            }
+        }
+        if out.is_empty() {
+            return out;
+        }
+        let (mut x, mut y, mut at_prompt) = (0u16, 0u16, false);
+        unsafe {
+            ffi::ghostty_terminal_get(self.raw, ffi::DATA_CURSOR_X, (&raw mut x).cast());
+            ffi::ghostty_terminal_get(self.raw, ffi::DATA_CURSOR_Y, (&raw mut y).cast());
+            ffi::ghostty_terminal_get(self.raw, ffi::DATA_CURSOR_AT_PROMPT, (&raw mut at_prompt).cast());
+        }
+        out.extend(format!("\x1b[{};{}H\x1b]133;{}\x07", y + 1, x + 1, if at_prompt { 'B' } else { 'C' }).as_bytes());
+        out
+    }
+
+    /// 0 none, 1 prompt, 2 continuation.
+    fn row_prompt(&self, y: u16) -> i32 {
+        let Some(at) = self.grid_ref(ffi::POINT_ACTIVE, 0, y as u32) else { return 0 };
+        let (mut row, mut kind) = (0u64, 0i32);
+        unsafe {
+            if ffi::ghostty_grid_ref_row(&at, &mut row) != ffi::SUCCESS {
+                return 0;
+            }
+            ffi::ghostty_row_get(row, ffi::ROW_DATA_SEMANTIC_PROMPT, (&raw mut kind).cast());
+        }
+        kind
+    }
+
     fn history_rows(&self) -> u32 {
         let mut bar = ffi::Scrollbar::default();
         unsafe { ffi::ghostty_terminal_get(self.raw, ffi::DATA_SCROLLBAR, (&raw mut bar).cast()) };
@@ -766,6 +810,9 @@ impl Terminal {
             // only the screen chosen above, not the formatter's independent mode bits.
             // Synchronized output belongs to the old viewer and would freeze a new one.
             out.extend(strip(&screen, &[b"\x1b[?2026h", b"\x1b[?47h", b"\x1b[?1047h", b"\x1b[?1049h"]));
+        }
+        if !self.alt_screen() {
+            out.extend(self.prompt_marks());
         }
         let title = self.title();
         if !title.is_empty() {

@@ -300,3 +300,23 @@ fn a_replay_of_a_full_screen_program_keeps_what_it_hid_then_its_last_frame() {
         "{text:?}"
     );
 }
+
+#[test]
+fn paint_keeps_prompt_rows_and_whether_the_cursor_is_at_a_prompt() {
+    let mut live = Terminal::new(40, 6, 1 << 20);
+    live.write(
+        b"\x1b]133;A\x07$ \x1b]133;B\x07cmd\r\n\x1b]133;C\x07out\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07",
+    );
+    let mut viewer = Terminal::new(40, 6, 1 << 20);
+    viewer.write(&live.paint(0));
+    assert_eq!((0..6).map(|y| viewer.row_prompt(y)).collect::<Vec<_>>(), [1, 0, 1, 0, 0, 0]);
+    let mut at_prompt = false;
+    unsafe { ffi::ghostty_terminal_get(viewer.raw, ffi::DATA_CURSOR_AT_PROMPT, (&raw mut at_prompt).cast()) };
+    assert!(at_prompt, "the cursor is back at the prompt's input");
+
+    live.write(b"\x1b]133;C\x07running\r\n");
+    let mut busy = Terminal::new(40, 6, 1 << 20);
+    busy.write(&live.paint(0));
+    unsafe { ffi::ghostty_terminal_get(busy.raw, ffi::DATA_CURSOR_AT_PROMPT, (&raw mut at_prompt).cast()) };
+    assert!(!at_prompt, "output after the prompt is not a prompt");
+}
