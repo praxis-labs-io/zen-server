@@ -320,3 +320,17 @@ fn paint_keeps_prompt_rows_and_whether_the_cursor_is_at_a_prompt() {
     unsafe { ffi::ghostty_terminal_get(busy.raw, ffi::DATA_CURSOR_AT_PROMPT, (&raw mut at_prompt).cast()) };
     assert!(!at_prompt, "output after the prompt is not a prompt");
 }
+
+#[test]
+fn paint_keeps_a_bar_or_underline_cursor() {
+    for (set, expect) in [(&b"\x1b[5 q"[..], &b"\x1b[5 q"[..]), (b"\x1b[4 q", b"\x1b[4 q"), (b"\x1b[2 q", b"")] {
+        let mut live = Terminal::new(40, 6, 0);
+        live.write(set);
+        let paint = live.paint(0);
+        let found = [b"\x1b[5 q", b"\x1b[6 q", b"\x1b[3 q", b"\x1b[4 q"]
+            .into_iter()
+            .find(|q| paint.windows(5).any(|w| w == *q))
+            .map_or(&b""[..], |q| &q[..]);
+        assert_eq!(found, expect, "{:?}", String::from_utf8_lossy(set));
+    }
+}
