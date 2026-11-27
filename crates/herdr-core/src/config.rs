@@ -76,7 +76,7 @@ impl Config {
 }
 
 fn invalid(message: String) -> RpcError {
-    RpcError::new("config", message, "fix ~/.config/herdr-core/config.toml")
+    RpcError::new("config", message, format!("fix ~/.config/{}/config.toml", crate::brand::DATA_DIR))
 }
 
 pub fn load(path: &Path) -> Result<Config, RpcError> {

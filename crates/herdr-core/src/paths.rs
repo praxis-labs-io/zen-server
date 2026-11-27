@@ -20,8 +20,8 @@ impl Paths {
             std::env::var_os(var).filter(|v| !v.is_empty()).map_or(fallback, PathBuf::from)
         };
         let (state_home, config_home) = crate::platform::data_dirs();
-        let state = xdg("XDG_STATE_HOME", state_home).join("herdr-core").join(&session);
-        let config = xdg("XDG_CONFIG_HOME", config_home).join("herdr-core").join("config.toml");
+        let state = xdg("XDG_STATE_HOME", state_home).join(crate::brand::DATA_DIR).join(&session);
+        let config = xdg("XDG_CONFIG_HOME", config_home).join(crate::brand::DATA_DIR).join("config.toml");
         // Where sockets go (Windows: the named pipe namespace), and their name prefix.
         let (run, prefix) = crate::platform::endpoints(&state);
         // HC_SOCKET, else `socket` in config, else the runtime dir. The holder sits beside it.

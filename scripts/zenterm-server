@@ -7,6 +7,8 @@ export HC_BUNDLE_ID=com.drucial.ZenTerm.Server
 export HC_BUNDLE_NAME="ZenTerm Server"
 export HC_EXECUTABLE=zenterm-server
 export HC_PRODUCT=ZenTerm
+export HC_DATA_DIR=zenterm-server
+export HC_ALIAS=
 cd "$root"
 cargo build --release --locked -p herdr-core
 rm -rf "$out"

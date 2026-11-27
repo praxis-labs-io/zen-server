@@ -14,7 +14,7 @@ const DETACH: &str = "HC_LAUNCHD_DETACH";
 const SENTINEL: &str = "--hc-launchd";
 const DIRECT: &str = "HC_LAUNCHD_DIRECT";
 const LAUNCHCTL: &str = "/bin/launchctl";
-const PREFIX: &str = "dev.herdr.core.";
+static PREFIX: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| format!("{}.", crate::brand::BUNDLE_ID));
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -184,8 +184,9 @@ fn launch(cmd: &Command, log: &Path) -> io::Result<()> {
     let dir =
         PathBuf::from(format!("/tmp/hc-launchd-{}-{}-{}", std::process::id(), now.as_nanos(), super::random_hex()));
     std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    let prefix = PREFIX.as_str();
     let mut job =
-        Job { dir, target: format!("{domain}/{PREFIX}{}.{}", std::process::id(), now.as_nanos()), loaded: false };
+        Job { dir, target: format!("{domain}/{prefix}{}.{}", std::process::id(), now.as_nanos()), loaded: false };
     let socket = job.dir.join("ready");
     let listener = UnixListener::bind(&socket)?;
     listener.set_nonblocking(true)?;
@@ -429,7 +430,7 @@ fn stale_labels(list: &str, now: Duration) -> Vec<&str> {
                 return None;
             }
             let label = fields.nth(1)?;
-            let stamp = label.strip_prefix(PREFIX)?.rsplit_once('.')?.1.parse::<u128>().ok()?;
+            let stamp = label.strip_prefix(PREFIX.as_str())?.rsplit_once('.')?.1.parse::<u128>().ok()?;
             (now.as_nanos().saturating_sub(stamp) >= Duration::from_secs(60).as_nanos()).then_some(label)
         })
         .collect()
@@ -520,7 +521,8 @@ mod tests {
             return;
         }
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        let label = format!("{PREFIX}{}.{}", std::process::id(), now.as_nanos());
+        let prefix = PREFIX.as_str();
+        let label = format!("{prefix}{}.{}", std::process::id(), now.as_nanos());
         let dir = crate::test_tmp().join(format!("hc-demand-{}", super::super::random_hex()));
         super::super::private_dir(&dir).unwrap();
         let mut job = Job { dir, target: format!("{domain}/{label}"), loaded: false };
@@ -594,9 +596,10 @@ mod tests {
         let now = Duration::from_secs(1000);
         let old = Duration::from_secs(900).as_nanos();
         let recent = Duration::from_secs(990).as_nanos();
-        let label = format!("{PREFIX}1.{old}");
+        let prefix = PREFIX.as_str();
+        let label = format!("{prefix}1.{old}");
         let list = format!(
-            "PID\tStatus\tLabel\n-\t0\t{label}\n42\t0\t{PREFIX}2.{old}\n-\t0\t{PREFIX}3.{recent}\n-\t0\tother.4.{old}\n"
+            "PID\tStatus\tLabel\n-\t0\t{label}\n42\t0\t{prefix}2.{old}\n-\t0\t{prefix}3.{recent}\n-\t0\tother.4.{old}\n"
         );
         assert_eq!(stale_labels(&list, now), vec![label.as_str()]);
     }
@@ -662,7 +665,8 @@ mod tests {
         let log = std::fs::read_to_string(log).unwrap();
         assert!(log.contains(SENTINEL), "old target reported usage, never served: {log}");
         let list = launchctl(&[OsStr::new("list")]).unwrap();
-        assert!(!list.contains(&format!("{PREFIX}{}.", std::process::id())), "job removed after timeout");
+        let prefix = PREFIX.as_str();
+        assert!(!list.contains(&format!("{prefix}{}.", std::process::id())), "job removed after timeout");
     }
 
     #[test]

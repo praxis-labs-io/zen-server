@@ -256,8 +256,9 @@ fn pipe(
         )
     } else {
         let session = session.map(|s| format!("HC_SESSION={s} ")).unwrap_or_default();
+        let name = crate::brand::EXECUTABLE;
         format!(
-            "sh -c 'p=$(command -v herdr-core) || p=$HOME/.local/bin/herdr-core; [ -x \"$p\" ] || {{ echo \"{NOT_HERE}\" >&2; exit 127; }}; {session}exec \"$p\" connect'"
+            "sh -c 'p=$(command -v {name}) || p=$HOME/.local/bin/{name}; [ -x \"$p\" ] || {{ echo \"{NOT_HERE}\" >&2; exit 127; }}; {session}exec \"$p\" connect'"
         )
     };
     let options = ["BatchMode=yes", "ConnectTimeout=10", "ServerAliveInterval=15", "ServerAliveCountMax=4"];
@@ -525,30 +526,37 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
     let (exe, bundled) = install_payload(&bin, &scratch.0)?;
     let n = exe.len();
     let session = session.map(|s| format!("HC_SESSION={s} ")).unwrap_or_default();
+    let name = crate::brand::EXECUTABLE;
     if bundled {
         let app_exe = crate::brand::bundled_executable();
         let script = format!(
             "set -e; d=$HOME/.local/bin; mkdir -p \"$d\"; t=$(mktemp -d); trap \"rm -rf \\\"$t\\\"\" EXIT; \
              head -c {n} > \"$t/core.tar\"; [ $(wc -c < \"$t/core.tar\") -eq {n} ]; \
              tar -xf \"$t/core.tar\" -C \"$t\"; b=\"$t/{app_exe}\"; \
-             \"$b\" --hc-install-bundle \"$b\" \"$d/herdr-core\"; \
-             {session}\"$d/herdr-core\" server restart > /dev/null; \"$d/herdr-core\" --version"
+             \"$b\" --hc-install-bundle \"$b\" \"$d/{name}\"; \
+             {session}\"$d/{name}\" server restart > /dev/null; \"$d/{name}\" --version"
         );
         return run_there(paths, to, &format!("sh -c '{script}'"), &exe);
     }
     let guard = if macos {
-        "case $(readlink \"$d/herdr-core\" || true) in */Contents/MacOS/herdr-core) \
+        &format!(
+            "case $(readlink \"$d/{name}\" || true) in */Contents/MacOS/{name}) \
          echo \"a bundled remote core needs a complete bundle; run hc update on that machine\" >&2; exit 5;; esac; "
+        )
     } else {
         ""
     };
+    let alias = match crate::brand::ALIAS {
+        "" => String::new(),
+        a => format!("command -v {a} > /dev/null 2>&1 || [ -e $d/{a} ] || ln -s {name} $d/{a}; "),
+    };
     // Into a temp file beside the target, checked whole and running, then swapped.
     let script = format!(
-        "set -e; d=$HOME/.local/bin; mkdir -p $d; {guard}rm -f $d/.herdr-core.new.*; t=$d/.herdr-core.new.$$; \
+        "set -e; d=$HOME/.local/bin; mkdir -p $d; {guard}rm -f $d/.{name}.new.*; t=$d/.{name}.new.$$; \
          head -c {n} > $t; [ $(($(wc -c < $t))) -eq {n} ] || {{ rm -f $t; echo \"the copy arrived incomplete\" >&2; exit 3; }}; \
          chmod 755 $t; $t --version > /dev/null || {{ rm -f $t; echo \"this hc does not run there\" >&2; exit 4; }}; \
-         mv -f $t $d/herdr-core; command -v hc > /dev/null 2>&1 || [ -e $d/hc ] || ln -s herdr-core $d/hc; \
-         {session}$d/herdr-core server restart > /dev/null; $d/herdr-core --version"
+         mv -f $t $d/{name}; {alias}\
+         {session}$d/{name} server restart > /dev/null; $d/{name} --version"
     );
     run_there(paths, to, &format!("sh -c '{script}'"), &exe)
 }

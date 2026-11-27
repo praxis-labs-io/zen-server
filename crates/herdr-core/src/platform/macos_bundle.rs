@@ -203,7 +203,7 @@ pub fn install(source: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io:
     let base = if let Some(root) = bundle(dest) {
         base_directory(root).to_path_buf()
     } else {
-        home.join(".local/share/herdr-core")
+        home.join(".local/share").join(crate::brand::DATA_DIR)
     };
     std::fs::create_dir_all(&base)?;
     let base = base.canonicalize()?;
@@ -241,11 +241,12 @@ pub fn install(source: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io:
     let mut entries = Vec::new();
     if bundle(dest).is_none() {
         entries.push(dest.to_path_buf());
-        let hc = dest.with_file_name("hc");
+        let alias = crate::brand::ALIAS;
+        let hc = dest.with_file_name(alias);
         let ours = hc.canonicalize().ok().is_some_and(|p| dest.canonicalize().ok().as_ref() == Some(&p));
         let on_path =
-            std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("hc").exists()));
-        if ours || (hc.symlink_metadata().is_err() && !on_path) {
+            std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(alias).exists()));
+        if !alias.is_empty() && (ours || (hc.symlink_metadata().is_err() && !on_path)) {
             entries.push(hc);
         }
     } else if dest != active.join(&*EXECUTABLE) {
@@ -258,7 +259,7 @@ pub fn install(source: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io:
             dirs.extend(std::env::split_paths(&path));
         }
         for dir in dirs {
-            for name in [crate::brand::EXECUTABLE, "hc"] {
+            for name in [crate::brand::EXECUTABLE, crate::brand::ALIAS].into_iter().filter(|n| !n.is_empty()) {
                 let entry = dir.join(name);
                 if entry.is_symlink() && entry.canonicalize().ok().as_deref() == Some(dest) && !entries.contains(&entry)
                 {
