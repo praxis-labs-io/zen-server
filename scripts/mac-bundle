@@ -1,4 +1,5 @@
 #!/bin/sh
+# Modified by Praxis Labs.
 # Assemble before signing; the same metadata is embedded in the executable.
 set -eu
 bin=${1:?usage: mac-bundle herdr-core output.app}

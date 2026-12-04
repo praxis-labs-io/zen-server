@@ -1,3 +1,4 @@
+// Modified by Praxis Labs.
 //! `~/.config/herdr-core/config.toml`. A missing file means defaults.
 
 use crate::rpc::RpcError;

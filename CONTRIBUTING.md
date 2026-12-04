@@ -1,3 +1,4 @@
+<!-- Modified by Praxis Labs. -->
 # Contributing
 
 Report bugs and request features in [issues](https://github.com/herdrdev/herdr-core/issues). Discuss bigger changes there before writing a PR. Keep PRs small and add tests for behavior changes.
