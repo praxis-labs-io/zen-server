@@ -366,10 +366,10 @@ fn paint_preserves_soft_wrap_for_the_next_resize() {
         (5, 2000, "ABCDEFGH"),
         (5, 2000, "ABCDEFGH\x1b[?7l"),
         (3, 2000, "ABCDEFGHIJKLMNOPQ"),
-        (3, 0, "ABCDEFGHIJKLMNOPQ"),
-        (3, 0, "ABCD界EFGHIJKLMNO"),
-        // At five columns this has nine history rows, exactly the walk-back cap.
-        (3, 0, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456"),
+        (3, 1, "ABCDEFGHIJKLMNOPQ"),
+        (3, 1, "ABCD界EFGHIJKLMNO"),
+        // At five columns this has nine history rows, exactly the history asked for.
+        (3, 9, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456"),
     ] {
         let mut source = Terminal::new(5, rows, 1 << 20);
         source.write(bytes.as_bytes());
@@ -419,4 +419,24 @@ fn a_wrapped_prompt_repaints_one_prompt_start_and_rejoins_when_widened() {
     viewer.resize(40, 6);
     assert_eq!(viewer.plain_text(), "$ long-prompt-text typed-input");
     assert_eq!(prompts(&viewer), prompts(&live));
+}
+
+#[test]
+fn a_repaint_without_history_adds_nothing_to_the_viewers_scrollback() {
+    let mut source = Terminal::new(5, 3, 1 << 20);
+    source.write(b"ABCDEFGHIJKLMNOPQ");
+    let paint = source.paint_with_reflow(0, true);
+    let mut viewer = Terminal::new(5, 3, 1 << 20);
+    viewer.write(&paint);
+    viewer.write(&paint);
+    assert_eq!(viewer.plain_text(), "FGHIJKLMNOPQ");
+}
+
+#[test]
+fn a_prompt_row_cut_from_its_start_is_not_marked_a_soft_wrap_continuation() {
+    let mut source = Terminal::new(5, 3, 1 << 20);
+    source.write(b"\x1b]133;A\x07$ ABCDEFGHIJKLMNO");
+    let paint = String::from_utf8_lossy(&source.paint_with_reflow(0, true)).into_owned();
+    assert!(paint.contains("\x1b[1;1H\x1b]133;P;k=s"), "{paint:?}");
+    assert!(paint.contains("\x1b[2;1H\x1b]133;P;k=c"), "{paint:?}");
 }
