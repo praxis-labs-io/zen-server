@@ -678,13 +678,14 @@ impl Terminal {
     }
 
     /// DECSC and DECRC around the rows keep the formatter's cursor, pending wrap and origin mode.
-    /// A reflow paint marks a soft-wrapped row as a continuation, so a widened viewer sees one prompt.
-    fn prompt_marks(&self, reflow: bool) -> Vec<u8> {
+    /// A row from `joined_from` down that continues a soft wrap the paint kept is a continuation,
+    /// so a widened viewer sees one prompt.
+    fn prompt_marks(&self, joined_from: u16) -> Vec<u8> {
         let mut rows = Vec::new();
         for y in 0..self.size().1 {
             let kind = match self.row_prompt(y) {
                 0 => continue,
-                _ if reflow && self.continues_wrap(ffi::POINT_ACTIVE, y as u32) => 'c',
+                _ if y >= joined_from && self.continues_wrap(ffi::POINT_ACTIVE, y as u32) => 'c',
                 1 => 'i',
                 2 => 's',
                 _ => continue,
@@ -806,7 +807,7 @@ impl Terminal {
 
     /// Bytes that repaint this terminal on a fresh viewer: up to `history`
     /// scrollback lines (main screen only), then the screen with its modes,
-    /// cursor and title.
+    /// cursor and title. A repaint asks for no history, so it adds nothing to the viewer's scrollback.
     pub fn paint(&self, history: usize) -> Vec<u8> {
         self.paint_with_reflow(history, false)
     }
@@ -836,22 +837,16 @@ impl Terminal {
             out = primary.paint_with_reflow(history, reflow);
         }
         let available = self.history_rows();
+        let mut wraps_into_screen = false;
         if available > 0 && !self.alt_screen() {
             let history = u32::try_from(history).unwrap_or(u32::MAX);
-            let mut from = available.saturating_sub(history);
-            let mut wraps_into_screen = reflow && self.continues_wrap(ffi::POINT_ACTIVE, 0);
-            if wraps_into_screen {
-                // Preserve the line entering the visible screen within the history
-                // budget or three extra screens. A longer wrap gets a hard break.
-                let floor = available.saturating_sub(history.max(3 * u32::from(rows)));
+            let from = available.saturating_sub(history);
+            if reflow && from < available && self.continues_wrap(ffi::POINT_ACTIVE, 0) {
                 let mut wrap_start = available - 1;
-                while wrap_start > floor && self.continues_wrap(ffi::POINT_HISTORY, wrap_start) {
+                while wrap_start > from && self.continues_wrap(ffi::POINT_HISTORY, wrap_start) {
                     wrap_start -= 1;
                 }
                 wraps_into_screen = !self.continues_wrap(ffi::POINT_HISTORY, wrap_start);
-                if wraps_into_screen {
-                    from = from.min(wrap_start);
-                }
             }
             if from < available {
                 let end = if wraps_into_screen {
@@ -897,7 +892,8 @@ impl Terminal {
             out.extend(b"\x1b[?7l");
         }
         if !self.alt_screen() {
-            out.extend(self.prompt_marks(reflow));
+            let joined_from = if reflow { u16::from(!wraps_into_screen) } else { u16::MAX };
+            out.extend(self.prompt_marks(joined_from));
         }
         out.extend(self.cursor_shape());
         let title = self.title();
