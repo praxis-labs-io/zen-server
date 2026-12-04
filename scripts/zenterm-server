@@ -6,6 +6,7 @@ out=${1:-$root/target/zenterm-server}
 export HC_BUNDLE_ID=com.drucial.ZenTerm.Server
 export HC_BUNDLE_NAME="ZenTerm Server"
 export HC_EXECUTABLE=zenterm-server
+export HC_TEAM_ID=5NYL9RY9S8
 export HC_PRODUCT=ZenTerm
 export HC_DATA_DIR=zenterm-server
 export HC_ALIAS=
