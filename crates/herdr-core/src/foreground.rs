@@ -1,3 +1,4 @@
+// Modified by Praxis Labs.
 //! What runs in a terminal right now: its foreground process and that
 //! process's folder. Raw facts, read about twice a second; clients name and
 //! draw programs themselves.
