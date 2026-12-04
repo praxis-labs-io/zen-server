@@ -57,7 +57,7 @@ jobs:
           save-if: ${{ env.SAVE_CACHES }}
       - run: cargo fmt --all -- --check
       # Advisories (RustSec), licenses, sources: deny.toml.
-      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+      - uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda # v2.1.4
         with:
           command: check
       - run: git submodule update --init --depth 1 vendor/ghostty
