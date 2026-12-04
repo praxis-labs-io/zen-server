@@ -233,9 +233,14 @@ pub fn update_source(path: &std::path::Path) -> std::path::PathBuf {
 }
 
 pub fn bundle_update_hint() -> Option<String> {
-    cfg!(target_os = "macos").then(|| {
-        format!("use hc update, or --from '{}' (its {} also works)", crate::brand::app(), &*macos_bundle::EXECUTABLE)
-    })
+    #[cfg(target_os = "macos")]
+    return Some(format!(
+        "use hc update, or --from '{}' (its {} also works)",
+        crate::brand::app(),
+        &*macos_bundle::EXECUTABLE
+    ));
+    #[cfg(not(target_os = "macos"))]
+    None
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
