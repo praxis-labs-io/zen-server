@@ -1,3 +1,4 @@
+// Modified by Praxis Labs.
 //! `hc update`: swap this hc for another build, keep the terminals running.
 
 use super::*;

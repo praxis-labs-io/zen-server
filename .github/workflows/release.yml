@@ -1,3 +1,4 @@
+# Modified by Praxis Labs.
 # A release: push a tag `v<version>` matching crates/herdr-core/Cargo.toml.
 # Five builds: Linux x86_64/aarch64, macOS x86_64/aarch64, and Windows x86_64.
 # Linux uses static musl for compatibility with older distros.

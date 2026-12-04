@@ -1,3 +1,4 @@
+// Modified by Praxis Labs.
 //! The few libghostty-vt calls herdr-core needs, behind a safe `Terminal`.
 
 use std::ffi::c_void;

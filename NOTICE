@@ -1,0 +1,12 @@
+zen-server
+Copyright Praxis Labs
+
+This product is a modified version of herdr-core
+(https://github.com/herdrdev/herdr-core), licensed under the Apache License,
+Version 2.0. See LICENSE.
+
+Praxis Labs modified the work. Upstream files it changed carry a
+"Modified by Praxis Labs" notice. The git history of this repository records
+each change: the commits after the last merge from herdr-core.
+
+herdr-core has no NOTICE file of its own.

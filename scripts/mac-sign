@@ -1,4 +1,5 @@
 #!/bin/bash
+# Modified by Praxis Labs.
 # APPLE_CERTIFICATE_P12 is a base64-encoded Developer ID Application .p12.
 set -euo pipefail
 

@@ -1,3 +1,4 @@
+// Modified by Praxis Labs.
 //! Builds libghostty-vt from the pinned Ghostty submodule with Zig.
 
 use std::path::PathBuf;
