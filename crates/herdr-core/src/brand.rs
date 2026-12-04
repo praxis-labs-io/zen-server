@@ -22,6 +22,9 @@ pub const TEAM_ID: &str = setting!("HC_TEAM_ID", "2W9652Q7QR");
 /// The folder name for state, config, sockets and installed bundles.
 pub const DATA_DIR: &str = setting!("HC_DATA_DIR", "herdr-core");
 
+/// Scrollback kept per live terminal, in MB, when the config sets no `history_mb`.
+pub const HISTORY_MB: &str = setting!("HC_HISTORY_MB", "5");
+
 /// The short command linked beside the executable when none exists; empty links none.
 pub const ALIAS: &str = setting!("HC_ALIAS", "hc");
 
