@@ -26,7 +26,7 @@ pub struct Config {
     pub draft_wait: Option<Duration>,
     /// Size of a terminal nobody is typing in, `COLSxROWS` (default 200x120).
     pub headless: Option<String>,
-    /// Scrollback kept per live terminal, in MB (default 5).
+    /// Scrollback kept per live terminal, in MB (default 5, or the build's `HC_HISTORY_MB`).
     pub history_mb: Option<f64>,
     /// After a kept program is lost, show its last saved screen above its replacement (default off).
     pub restore_screen: Option<bool>,
@@ -72,7 +72,8 @@ impl Config {
     }
 
     pub fn history_bytes(&self) -> usize {
-        (self.history_mb.unwrap_or(5.0).max(0.0) * 1024.0 * 1024.0) as usize
+        let default = crate::brand::HISTORY_MB.parse().expect("HC_HISTORY_MB is a number of MB");
+        (self.history_mb.unwrap_or(default).max(0.0) * 1024.0 * 1024.0) as usize
     }
 }
 
@@ -140,6 +141,14 @@ mod tests {
                 assert!(toml::from_str::<Config>(&format!("{setting} = {value}")).is_err());
             }
         }
+    }
+
+    #[test]
+    fn history_defaults_to_the_brand_and_config_overrides_it() {
+        let brand: f64 = crate::brand::HISTORY_MB.parse().unwrap();
+        assert_eq!(Config::default().history_bytes(), (brand * 1024.0 * 1024.0) as usize);
+        let c: Config = toml::from_str("history_mb = 0.5").unwrap();
+        assert_eq!(c.history_bytes(), 512 * 1024);
     }
 
     #[test]

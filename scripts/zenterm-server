@@ -9,6 +9,8 @@ export HC_EXECUTABLE=zenterm-server
 export HC_TEAM_ID=5NYL9RY9S8
 export HC_PRODUCT=ZenTerm
 export HC_DATA_DIR=zenterm-server
+# ZenTerm reattaches a pane with at most 10,000 lines, about 10 MB, so more history is memory no pane shows.
+export HC_HISTORY_MB=10
 export HC_ALIAS=
 export HC_RELEASES_URL=
 cd "$root"
