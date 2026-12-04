@@ -1,3 +1,4 @@
+// Modified by Praxis Labs.
 //! Reading a full-screen app's history by scrolling it: glue each page onto
 //! what was already read. Rows are screen rows, each exactly as wide as the screen.
 
@@ -207,12 +208,14 @@ impl Core {
             link.input(id, &held);
         }
         if st.screens.contains_key(&id) {
-            let paint = crate::viewers::first_paint(&st, id, 0);
+            let paints = crate::viewers::paints_for(&st, id, st.viewers.get(&id).into_iter().flatten());
+            let cols = st.screens[&id].size().0;
             let recovering = st.screens[&id].continuation().is_none();
             for v in st.viewers.get_mut(&id).into_iter().flatten() {
                 v.recovering = recovering;
+                let paint = crate::viewers::repaint(&paints, v, cols);
                 v.conn.with(|out| {
-                    out.data(v.channel, &paint);
+                    out.data(v.channel, paint);
                 });
             }
         }

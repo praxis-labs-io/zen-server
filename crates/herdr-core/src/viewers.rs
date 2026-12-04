@@ -1,3 +1,4 @@
+// Modified by Praxis Labs.
 //! Viewers: raw attach streams on framed connections. First paint, live
 //! bytes (minus answered queries), input, and who sets the size.
 
@@ -97,7 +98,8 @@ impl Core {
         if !req.observe {
             self.apply_size(&mut st, id);
         }
-        let paint = first_paint(&st, id, req.history);
+        let viewer = st.viewers[&id].last().expect("viewer just added");
+        let paint = first_paint(&st, id, req.history, reflows(viewer, st.screens[&id].size().0));
         st.viewers.get_mut(&id).unwrap().last_mut().unwrap().repaint_pending = false;
         conn.with(|out| {
             out.open_paused(channel);
@@ -211,14 +213,16 @@ impl Core {
             });
         }
         if !behind.is_empty() {
-            let paint = first_paint(st, id, 0);
+            let paints = paints_for(st, id, behind.iter().map(|&index| &st.viewers[&id][index]));
+            let cols = st.screens[&id].size().0;
             let recovering = st.screens[&id].continuation().is_none();
             let viewers = st.viewers.get_mut(&id).expect("viewers with queued output");
             for index in behind {
                 let v = &mut viewers[index];
                 v.recovering = recovering;
+                let paint = repaint(&paints, v, cols);
                 v.conn.with(|ob| {
-                    ob.data(v.channel, &paint);
+                    ob.data(v.channel, paint);
                 });
             }
         }
@@ -439,11 +443,13 @@ impl Core {
         if !st.viewers.get(&id).into_iter().flatten().any(ready) {
             return;
         }
-        let paint = first_paint(st, id, 0);
+        let paints = paints_for(st, id, st.viewers[&id].iter().filter(|v| ready(v)));
+        let cols = st.screens[&id].size().0;
         let recovering = st.screens[&id].continuation().is_none();
         for v in st.viewers.get_mut(&id).into_iter().flatten().filter(|v| ready(v)) {
+            let paint = repaint(&paints, v, cols);
             v.conn.with(|out| {
-                out.data(v.channel, &paint);
+                out.data(v.channel, paint);
             });
             v.repaint_pending = false;
             v.recovering = recovering;
@@ -493,15 +499,37 @@ fn answering(viewers: Option<&Vec<Viewer>>) -> bool {
 /// program wants win32 key events (both pass through to viewers, so a new one
 /// must see them too; a viewer repainted after falling behind gets the mode
 /// either way).
-pub(crate) fn first_paint(st: &State, id: u32, history: usize) -> Vec<u8> {
+fn first_paint(st: &State, id: u32, history: usize, reflow: bool) -> Vec<u8> {
     #[cfg(test)]
     tests::PAINTS.with(|n| n.set(n.get() + 1));
     let screen = &st.screens[&id];
-    let mut paint = paint_state(st, id, screen.paint(history));
+    let mut paint = paint_state(st, id, screen.paint_with_reflow(history, reflow));
     if let Some(continuation) = screen.continuation() {
         paint.extend(continuation);
     }
     paint
+}
+
+/// Hard breaks keep a wider viewer's rows where the program's later cursor moves expect them.
+fn reflows(v: &Viewer, cols: u16) -> bool {
+    v.resize_notifications || v.size.0 == cols
+}
+
+/// Repaints for `viewers`, each variant serialized once: index 1 keeps soft wraps.
+pub(crate) fn paints_for<'a>(st: &State, id: u32, viewers: impl Iterator<Item = &'a Viewer>) -> [Option<Vec<u8>>; 2] {
+    let cols = st.screens[&id].size().0;
+    let mut paints = [None, None];
+    for v in viewers {
+        let reflow = reflows(v, cols);
+        if paints[usize::from(reflow)].is_none() {
+            paints[usize::from(reflow)] = Some(first_paint(st, id, 0, reflow));
+        }
+    }
+    paints
+}
+
+pub(crate) fn repaint<'a>(paints: &'a [Option<Vec<u8>>; 2], v: &Viewer, cols: u16) -> &'a [u8] {
+    paints[usize::from(reflows(v, cols))].as_deref().expect("painted for this viewer")
 }
 
 fn paint_state(st: &State, id: u32, screen: Vec<u8>) -> Vec<u8> {
