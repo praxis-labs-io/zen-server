@@ -678,10 +678,13 @@ impl Terminal {
     }
 
     /// DECSC and DECRC around the rows keep the formatter's cursor, pending wrap and origin mode.
-    fn prompt_marks(&self) -> Vec<u8> {
+    /// A reflow paint marks a soft-wrapped row as a continuation, so a widened viewer sees one prompt.
+    fn prompt_marks(&self, reflow: bool) -> Vec<u8> {
         let mut rows = Vec::new();
         for y in 0..self.size().1 {
             let kind = match self.row_prompt(y) {
+                0 => continue,
+                _ if reflow && self.continues_wrap(ffi::POINT_ACTIVE, y as u32) => 'c',
                 1 => 'i',
                 2 => 's',
                 _ => continue,
@@ -894,7 +897,7 @@ impl Terminal {
             out.extend(b"\x1b[?7l");
         }
         if !self.alt_screen() {
-            out.extend(self.prompt_marks());
+            out.extend(self.prompt_marks(reflow));
         }
         out.extend(self.cursor_shape());
         let title = self.title();

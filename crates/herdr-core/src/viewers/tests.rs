@@ -1,3 +1,4 @@
+// Modified by Praxis Labs.
 use super::*;
 use crate::wire;
 use std::cell::Cell;
@@ -6,8 +7,7 @@ thread_local! {
     pub(super) static PAINTS: Cell<usize> = const { Cell::new(0) };
 }
 
-#[test]
-fn resize_drags_serialize_nothing_without_observers_and_only_latest_when_stalled() {
+fn core_with_terminal() -> (Arc<Core>, u32, std::path::PathBuf) {
     let root = crate::test_tmp().join(format!("hc-resize-{}", crate::platform::random_hex()));
     let paths = crate::paths::Paths {
         socket: root.join("core.sock"),
@@ -29,15 +29,54 @@ fn resize_drags_serialize_nothing_without_observers_and_only_latest_when_stalled
         st.screens.insert(id, ghostty_vt::Terminal::new(80, 24, 1 << 20));
         id
     };
+    (core, id, root)
+}
+
+fn request(observe: bool, resize_notifications: bool, size: (u16, u16)) -> AttachRequest {
+    AttachRequest { observe, resize_notifications, history: 0, size, display: Display::default(), resumed: false }
+}
+
+fn widened_after_attach(core: &Core, id: u32, observe: bool, size: (u16, u16)) -> String {
+    let conn = Arc::new(Conn::default());
+    let channel = core.attach(&conn, id, request(observe, false, size)).unwrap();
+    let mut viewer = ghostty_vt::Terminal::new(size.0, size.1, 1 << 20);
+    conn.with(|out| {
+        out.resume(channel);
+        while let Some(frame) = out.next_frame() {
+            if frame[4] == wire::DATA {
+                viewer.write(&frame[wire::HEADER..]);
+            }
+        }
+    });
+    viewer.resize(80, size.1);
+    viewer.plain_text()
+}
+
+#[test]
+fn a_viewer_attaching_at_the_terminals_size_after_a_resize_gets_soft_wraps() {
+    let (core, id, root) = core_with_terminal();
     let leader = Arc::new(Conn::default());
-    let request = |observe, resize_notifications| AttachRequest {
-        observe,
-        resize_notifications,
-        history: 0,
-        size: (80, 24),
-        display: Display::default(),
-        resumed: false,
-    };
+    let channel = core.attach(&leader, id, request(false, false, (20, 6))).unwrap();
+    let line = "$ one long line that wraps twice";
+    core.lock().screens.get_mut(&id).unwrap().write(line.as_bytes());
+    core.detach(&leader, Some(channel));
+    assert_ne!(core.lock().screens[&id].size(), (20, 6), "no viewer: the headless size");
+
+    assert_eq!(widened_after_attach(&core, id, false, (20, 6)), line, "attached at its own size");
+    assert_eq!(
+        widened_after_attach(&core, id, true, (40, 6)),
+        "$ one long line that\n wraps twice",
+        "a wider observer that never resizes keeps the terminal's rows"
+    );
+    drop(core);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn resize_drags_serialize_nothing_without_observers_and_only_latest_when_stalled() {
+    let (core, id, root) = core_with_terminal();
+    let leader = Arc::new(Conn::default());
+    let request = |observe, resize_notifications| request(observe, resize_notifications, (80, 24));
     let channel = core.attach(&leader, id, request(false, false)).unwrap();
     PAINTS.set(0);
     for cols in 81..100 {

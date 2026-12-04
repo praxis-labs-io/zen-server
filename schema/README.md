@@ -1,3 +1,4 @@
+<!-- Modified by Praxis Labs. -->
 # herdr-core API
 
 `hc.openrpc.json` is the whole request/response API as an
@@ -67,7 +68,10 @@ Channel 0 carries JSON-RPC both ways. Calls on it run side by side.
 (the current screen, optional history, the latest status report and title,
 and `CSI ?9001h` or `l`: whether the program asked for win32-input-mode,
 as Windows' ConPTY does when it starts), then the program's raw output,
-minus terminal queries the core already answered. The core never encodes
+minus terminal queries the core already answered. A viewer whose width is
+the terminal's, including an observer that follows RESIZE, gets a paint that
+keeps soft wraps, so it can reflow them when it widens. A wider observer gets
+each row ending in a hard line break. The core never encodes
 keys: a viewer that honors 9001 sends key events in that format itself.
 The viewer sends keys as DATA on the same channel, and RESIZE,
 FOCUS and FACTS as it changes. The last active viewer sets the size

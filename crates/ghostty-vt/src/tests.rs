@@ -402,3 +402,21 @@ fn legacy_paint_keeps_wrapped_rows_on_a_wider_viewer() {
     viewer.write(&source.paint(0));
     assert_eq!(viewer.plain_text(), "ABCDE\nFGH");
 }
+
+#[test]
+fn a_wrapped_prompt_repaints_one_prompt_start_and_rejoins_when_widened() {
+    let mut live = Terminal::new(10, 6, 1 << 20);
+    live.write(b"\x1b]133;A\x07$ long-prompt-text \x1b]133;B\x07typed-input");
+    let paint = live.paint_with_reflow(0, true);
+    let start = b"\x1b]133;P;k=i";
+    let starts = paint.windows(start.len()).filter(|w| w == start).count();
+    assert_eq!(starts, 1, "{:?}", String::from_utf8_lossy(&paint));
+    let mut viewer = Terminal::new(10, 6, 1 << 20);
+    viewer.write(&paint);
+    let prompts = |t: &Terminal| (0..6).map(|y| t.row_prompt(y)).collect::<Vec<_>>();
+    assert_eq!(prompts(&viewer), prompts(&live));
+    live.resize(40, 6);
+    viewer.resize(40, 6);
+    assert_eq!(viewer.plain_text(), "$ long-prompt-text typed-input");
+    assert_eq!(prompts(&viewer), prompts(&live));
+}
