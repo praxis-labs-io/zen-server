@@ -440,3 +440,20 @@ fn a_prompt_row_cut_from_its_start_is_not_marked_a_soft_wrap_continuation() {
     assert!(paint.contains("\x1b[1;1H\x1b]133;P;k=s"), "{paint:?}");
     assert!(paint.contains("\x1b[2;1H\x1b]133;P;k=c"), "{paint:?}");
 }
+
+#[test]
+fn a_wrap_with_empty_cells_at_its_edge_repaints_with_hard_breaks_in_its_part_only() {
+    let mut source = Terminal::new(6, 5, 1 << 20);
+    source.write(b"xxxxxxxxxxxxxxxxxx\x1b[2;1H\x1b[K\x1b[4;1Habc");
+    let mut viewer = Terminal::new(6, 5, 1 << 20);
+    viewer.write(&source.paint_with_reflow(0, true));
+    assert_eq!(viewer.screen_rows(), source.screen_rows(), "an empty row inside a wrap");
+
+    let mut source = Terminal::new(6, 3, 1 << 20);
+    source.write(b"\tabc\r\n\r\n\r\n$ 1234567");
+    let mut viewer = Terminal::new(6, 3, 1 << 20);
+    viewer.write(&source.paint_with_reflow(100, true));
+    assert_eq!(viewer.screen_rows(), source.screen_rows());
+    viewer.resize(20, 3);
+    assert!(viewer.plain_text().ends_with("\n$ 1234567"), "the screen still rejoins: {:?}", viewer.plain_text());
+}

@@ -63,6 +63,11 @@ mod ffi {
     pub const DATA_MODE: i32 = 37;
     pub const DATA_CURSOR_AT_PROMPT: i32 = 39;
     pub const ROW_DATA_SEMANTIC_PROMPT: i32 = 6;
+    pub const ROW_DATA_WRAP: i32 = 1;
+    pub const ROW_DATA_WRAP_CONTINUATION: i32 = 2;
+    pub const CELL_DATA_WIDE: i32 = 3;
+    pub const CELL_DATA_HAS_TEXT: i32 = 4;
+    pub const CELL_DATA_HAS_STYLING: i32 = 5;
     pub const RENDER_CURSOR_VISUAL_STYLE: i32 = 10;
     pub const RENDER_CURSOR_BLINKING: i32 = 12;
     pub const FORMAT_PLAIN: i32 = 0;
@@ -229,6 +234,8 @@ mod ffi {
         pub fn ghostty_terminal_grid_ref(t: Terminal, point: Point, out: *mut GridRef) -> i32;
         pub fn ghostty_grid_ref_row(r: *const GridRef, out: *mut u64) -> i32;
         pub fn ghostty_row_get(row: u64, data: i32, out: *mut c_void) -> i32;
+        pub fn ghostty_grid_ref_cell(r: *const GridRef, out: *mut u64) -> i32;
+        pub fn ghostty_cell_get(cell: u64, data: i32, out: *mut c_void) -> i32;
         pub fn ghostty_render_state_new(alloc: *const c_void, out: *mut *mut c_void) -> i32;
         pub fn ghostty_render_state_update(state: *mut c_void, t: Terminal) -> i32;
         pub fn ghostty_render_state_get(state: *mut c_void, data: i32, out: *mut c_void) -> i32;
@@ -737,14 +744,39 @@ impl Terminal {
     }
 
     fn continues_wrap(&self, tag: i32, y: u32) -> bool {
-        const ROW_WRAP_CONTINUATION: i32 = 2;
+        self.row_flag(tag, y, ffi::ROW_DATA_WRAP_CONTINUATION)
+    }
+
+    fn row_flag(&self, tag: i32, y: u32, data: i32) -> bool {
         let Some(grid) = self.grid_ref(tag, 0, y) else { return false };
         let mut row = 0;
-        let mut wrapped = false;
+        let mut set = false;
         unsafe {
             ffi::ghostty_grid_ref_row(&grid, &mut row) == ffi::SUCCESS
-                && ffi::ghostty_row_get(row, ROW_WRAP_CONTINUATION, (&raw mut wrapped).cast()) == ffi::SUCCESS
-                && wrapped
+                && ffi::ghostty_row_get(row, data, (&raw mut set).cast()) == ffi::SUCCESS
+                && set
+        }
+    }
+
+    /// Ghostty's formatter loses empty cells at either end of a soft wrap when it joins rows.
+    fn joins_cleanly(&self, tag: i32, rows: std::ops::Range<u32>) -> bool {
+        let last = self.size().0.saturating_sub(1);
+        rows.into_iter().all(|y| {
+            let wraps = self.row_flag(tag, y, ffi::ROW_DATA_WRAP);
+            (!(wraps || self.continues_wrap(tag, y)) || self.cell_written(tag, 0, y))
+                && (!wraps || self.cell_written(tag, last, y))
+        })
+    }
+
+    fn cell_written(&self, tag: i32, x: u16, y: u32) -> bool {
+        let Some(grid) = self.grid_ref(tag, x, y) else { return true };
+        let (mut cell, mut text, mut styled, mut wide) = (0u64, false, false, 0i32);
+        unsafe {
+            ffi::ghostty_grid_ref_cell(&grid, &mut cell) == ffi::SUCCESS
+                && ffi::ghostty_cell_get(cell, ffi::CELL_DATA_HAS_TEXT, (&raw mut text).cast()) == ffi::SUCCESS
+                && ffi::ghostty_cell_get(cell, ffi::CELL_DATA_HAS_STYLING, (&raw mut styled).cast()) == ffi::SUCCESS
+                && ffi::ghostty_cell_get(cell, ffi::CELL_DATA_WIDE, (&raw mut wide).cast()) == ffi::SUCCESS
+                && (text || styled || wide != 0)
         }
     }
 
@@ -815,6 +847,10 @@ impl Terminal {
     /// Preserve soft wraps for a viewer that paints at the source grid.
     pub fn paint_with_reflow(&self, history: usize, reflow: bool) -> Vec<u8> {
         let (cols, rows) = self.size();
+        let available = self.history_rows();
+        let from = available.saturating_sub(u32::try_from(history).unwrap_or(u32::MAX));
+        let join_history = reflow && !self.alt_screen() && self.joins_cleanly(ffi::POINT_HISTORY, from..available);
+        let join_screen = reflow && self.joins_cleanly(ffi::POINT_ACTIVE, 0..u32::from(rows));
         let last = (cols.saturating_sub(1), rows.saturating_sub(1) as u32);
         // A soft reset leaves mouse, focus, paste, sync and key modes alone: turn
         // them off too, so a viewer that missed their "off" (a dropped backlog)
@@ -836,12 +872,9 @@ impl Terminal {
             primary.write(b"\x18\x1b[?1049l");
             out = primary.paint_with_reflow(history, reflow);
         }
-        let available = self.history_rows();
         let mut wraps_into_screen = false;
         if available > 0 && !self.alt_screen() {
-            let history = u32::try_from(history).unwrap_or(u32::MAX);
-            let from = available.saturating_sub(history);
-            if reflow && from < available && self.continues_wrap(ffi::POINT_ACTIVE, 0) {
+            if join_history && join_screen && from < available && self.continues_wrap(ffi::POINT_ACTIVE, 0) {
                 let mut wrap_start = available - 1;
                 while wrap_start > from && self.continues_wrap(ffi::POINT_HISTORY, wrap_start) {
                     wrap_start -= 1;
@@ -856,7 +889,7 @@ impl Terminal {
                 };
                 if let Some((start, end)) = self.grid_ref(ffi::POINT_HISTORY, 0, from).zip(end) {
                     let sel = ffi::Selection { size: size_of::<ffi::Selection>(), start, end, rectangle: false };
-                    out.extend(self.format_with(ffi::FORMAT_VT, Some(&sel), false, reflow));
+                    out.extend(self.format_with(ffi::FORMAT_VT, Some(&sel), false, join_history));
                     out.extend(b"\x1b[0m\r");
                     if wraps_into_screen {
                         // The first active cell created the soft wrap across the
@@ -878,7 +911,7 @@ impl Terminal {
             }
         }
         if let Some(sel) = self.select(ffi::POINT_ACTIVE, (0, 0), last) {
-            let screen = self.format_with(ffi::FORMAT_VT, Some(&sel), true, reflow);
+            let screen = self.format_with(ffi::FORMAT_VT, Some(&sel), true, join_screen);
             // Alternate-screen aliases can disagree with the active screen. Replay
             // only the screen chosen above, not the formatter's independent mode bits.
             // Synchronized output belongs to the old viewer and would freeze a new one.
@@ -892,7 +925,7 @@ impl Terminal {
             out.extend(b"\x1b[?7l");
         }
         if !self.alt_screen() {
-            let joined_from = if reflow { u16::from(!wraps_into_screen) } else { u16::MAX };
+            let joined_from = if join_screen { u16::from(!wraps_into_screen) } else { u16::MAX };
             out.extend(self.prompt_marks(joined_from));
         }
         out.extend(self.cursor_shape());
