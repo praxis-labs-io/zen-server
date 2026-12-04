@@ -430,6 +430,16 @@ fn a_repaint_without_history_adds_nothing_to_the_viewers_scrollback() {
     viewer.write(&paint);
     viewer.write(&paint);
     assert_eq!(viewer.plain_text(), "FGHIJKLMNOPQ");
+
+    let mut live = Terminal::new(40, 6, 1 << 20);
+    live.write(
+        b"\x1b]133;A\x07$ \x1b]133;B\x07echo hi\r\n\x1b]133;C\x07hi\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07",
+    );
+    let mut at_prompt = Terminal::new(40, 6, 1 << 20);
+    for _ in 0..3 {
+        at_prompt.write(&live.paint(0));
+    }
+    assert_eq!(at_prompt.history_rows(), 0, "{:?}", at_prompt.plain_text());
 }
 
 #[test]
@@ -456,4 +466,35 @@ fn a_wrap_with_empty_cells_at_its_edge_repaints_with_hard_breaks_in_its_part_onl
     assert_eq!(viewer.screen_rows(), source.screen_rows());
     viewer.resize(20, 3);
     assert!(viewer.plain_text().ends_with("\n$ 1234567"), "the screen still rejoins: {:?}", viewer.plain_text());
+}
+
+unsafe extern "C" {
+    fn ghostty_kitty_graphics_get(graphics: *mut c_void, data: i32, out: *mut c_void) -> i32;
+    fn ghostty_kitty_graphics_placement_iterator_new(alloc: *const c_void, out: *mut *mut c_void) -> i32;
+    fn ghostty_kitty_graphics_placement_iterator_free(iterator: *mut c_void);
+    fn ghostty_kitty_graphics_placement_next(iterator: *mut c_void) -> bool;
+}
+
+fn placements(t: &Terminal) -> usize {
+    let mut graphics = ptr::null_mut::<c_void>();
+    assert_eq!(unsafe { ffi::ghostty_terminal_get(t.raw, 30, (&raw mut graphics).cast()) }, ffi::SUCCESS);
+    let mut iterator = ptr::null_mut::<c_void>();
+    assert_eq!(unsafe { ghostty_kitty_graphics_placement_iterator_new(ptr::null(), &mut iterator) }, ffi::SUCCESS);
+    assert_eq!(unsafe { ghostty_kitty_graphics_get(graphics, 1, (&raw mut iterator).cast()) }, ffi::SUCCESS);
+    let mut count = 0;
+    while unsafe { ghostty_kitty_graphics_placement_next(iterator) } {
+        count += 1;
+    }
+    unsafe { ghostty_kitty_graphics_placement_iterator_free(iterator) };
+    count
+}
+
+#[test]
+fn a_repaint_leaves_no_image_the_viewer_placed_before_it() {
+    let live = Terminal::new(40, 6, 1 << 20);
+    let mut viewer = Terminal::new(40, 6, 1 << 20);
+    viewer.write(b"\x1b]133;A\x07$ \x1b]133;B\x07\x1b_Ga=T,f=24,s=1,v=1,c=2,r=1,i=7;/wAA\x1b\\");
+    assert_eq!(placements(&viewer), 1, "the image was not placed");
+    viewer.write(&live.paint(0));
+    assert_eq!(placements(&viewer), 0);
 }

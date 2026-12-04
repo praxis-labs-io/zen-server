@@ -854,10 +854,12 @@ impl Terminal {
         let last = (cols.saturating_sub(1), rows.saturating_sub(1) as u32);
         // A soft reset leaves mouse, focus, paste, sync and key modes alone: turn
         // them off too, so a viewer that missed their "off" (a dropped backlog)
-        // ends up with exactly the screen's own modes, replayed below.
+        // ends up with exactly the screen's own modes, replayed below. ED 2 at a
+        // prompt scrolls the viewer's screen into its scrollback, so clear with ED 0
+        // from home, after deleting the image placements that clear would have taken.
         let mut out = b"\x1b[!p\x1b[?2026l\x1b[?9l\x1b[?1000l\x1b[?1001l\x1b[?1002l\x1b[?1003l\x1b[?1004l\
 \x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[?1016l\x1b[?2004l\x1b[?1l\x1b[?66l\x1b[?2031l\x1b[?2048l\x1b[=0;1u\
-\x1b[?1049l\x1b[?1047l\x1b[?47l\x1b[H\x1b[2J"
+\x1b[?1049l\x1b[?1047l\x1b[?47l\x1b_Ga=d\x1b\\\x1b[H\x1b[J"
             .to_vec();
         if reflow {
             out.extend(b"\x1b[?7h");
@@ -898,7 +900,7 @@ impl Terminal {
                         out.extend(b"\x1b[H");
                     } else {
                         out.extend_from_slice(&b"\n".repeat(rows as usize + 1));
-                        out.extend(b"\x1b[H\x1b[2J");
+                        out.extend(b"\x1b[H\x1b[J");
                     }
                 }
             }
