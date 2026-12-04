@@ -325,6 +325,21 @@ fn paint_keeps_prompt_rows_and_whether_the_cursor_is_at_a_prompt() {
 }
 
 #[test]
+fn paint_keeps_a_bar_or_underline_cursor_and_resets_a_block() {
+    for (set, expect) in [(&b"\x1b[5 q"[..], &b"\x1b[5 q"[..]), (b"\x1b[4 q", b"\x1b[4 q"), (b"\x1b[2 q", b"\x1b[0 q")]
+    {
+        let mut live = Terminal::new(40, 6, 0);
+        live.write(set);
+        let paint = live.paint(0);
+        let found = [b"\x1b[0 q", b"\x1b[5 q", b"\x1b[6 q", b"\x1b[3 q", b"\x1b[4 q"]
+            .into_iter()
+            .find(|q| paint.windows(5).any(|w| w == *q))
+            .map_or(&b""[..], |q| &q[..]);
+        assert_eq!(found, expect, "{:?}", String::from_utf8_lossy(set));
+    }
+}
+
+#[test]
 fn paint_with_prompt_marks_keeps_a_pending_wrap_and_origin_mode() {
     let mut live = Terminal::new(10, 4, 0);
     live.write(b"\x1b]133;A\x07$ \x1b]133;B\x07abcdefgh");

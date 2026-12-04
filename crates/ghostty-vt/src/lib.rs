@@ -62,6 +62,8 @@ mod ffi {
     pub const DATA_MODE: i32 = 37;
     pub const DATA_CURSOR_AT_PROMPT: i32 = 39;
     pub const ROW_DATA_SEMANTIC_PROMPT: i32 = 6;
+    pub const RENDER_CURSOR_VISUAL_STYLE: i32 = 10;
+    pub const RENDER_CURSOR_BLINKING: i32 = 12;
     pub const FORMAT_PLAIN: i32 = 0;
     pub const FORMAT_VT: i32 = 1;
     pub const POINT_ACTIVE: i32 = 0;
@@ -226,6 +228,10 @@ mod ffi {
         pub fn ghostty_terminal_grid_ref(t: Terminal, point: Point, out: *mut GridRef) -> i32;
         pub fn ghostty_grid_ref_row(r: *const GridRef, out: *mut u64) -> i32;
         pub fn ghostty_row_get(row: u64, data: i32, out: *mut c_void) -> i32;
+        pub fn ghostty_render_state_new(alloc: *const c_void, out: *mut *mut c_void) -> i32;
+        pub fn ghostty_render_state_update(state: *mut c_void, t: Terminal) -> i32;
+        pub fn ghostty_render_state_get(state: *mut c_void, data: i32, out: *mut c_void) -> i32;
+        pub fn ghostty_render_state_free(state: *mut c_void);
         pub fn ghostty_formatter_terminal_new(
             alloc: *const c_void,
             out: *mut Formatter,
@@ -690,6 +696,29 @@ impl Terminal {
         [b"\x1b7\x1b[?6l", &rows[..], b"\x1b8", state].concat()
     }
 
+    /// No terminal getter has the cursor's shape, so a throwaway render state reads it.
+    fn cursor_shape(&self) -> Vec<u8> {
+        let (mut style, mut blinking) = (1i32, false);
+        unsafe {
+            let mut state = ptr::null_mut();
+            if ffi::ghostty_render_state_new(ptr::null(), &mut state) != ffi::SUCCESS {
+                return Vec::new();
+            }
+            if ffi::ghostty_render_state_update(state, self.raw) == ffi::SUCCESS {
+                ffi::ghostty_render_state_get(state, ffi::RENDER_CURSOR_VISUAL_STYLE, (&raw mut style).cast());
+                ffi::ghostty_render_state_get(state, ffi::RENDER_CURSOR_BLINKING, (&raw mut blinking).cast());
+            }
+            ffi::ghostty_render_state_free(state);
+        }
+        match (style, blinking) {
+            (0, true) => b"\x1b[5 q".to_vec(),
+            (0, false) => b"\x1b[6 q".to_vec(),
+            (2, true) => b"\x1b[3 q".to_vec(),
+            (2, false) => b"\x1b[4 q".to_vec(),
+            _ => b"\x1b[0 q".to_vec(),
+        }
+    }
+
     fn row_prompt(&self, y: u16) -> i32 {
         let Some(at) = self.grid_ref(ffi::POINT_ACTIVE, 0, y as u32) else { return 0 };
         let (mut row, mut kind) = (0u64, 0i32);
@@ -806,6 +835,7 @@ impl Terminal {
         if !self.alt_screen() {
             out.extend(self.prompt_marks());
         }
+        out.extend(self.cursor_shape());
         let title = self.title();
         if !title.is_empty() {
             out.extend(format!("\x1b]2;{title}\x1b\\").as_bytes());
