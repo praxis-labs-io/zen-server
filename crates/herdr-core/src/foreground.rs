@@ -17,6 +17,9 @@ pub struct Foreground {
     pub argv: Vec<String>,
     /// Its working directory now (resolved by the OS).
     pub cwd: String,
+    /// It reads a password: canonical input with echo off (Unix).
+    #[serde(default)]
+    pub password_input: bool,
 }
 
 /// The facts about `pid`, if it is still there to read.
@@ -27,7 +30,7 @@ pub fn about(pid: i32) -> Option<Foreground> {
     let argv =
         cmdline.split(|b| *b == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
     let cwd = process_cwd(pid)?;
-    Some(Foreground { pid, name, argv, cwd })
+    Some(Foreground { pid, name, argv, cwd, password_input: false })
 }
 
 /// A pseudo console has no foreground group: this is the program the
@@ -89,7 +92,7 @@ pub fn about(pid: i32) -> Option<Foreground> {
         .into_iter()
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
-    Some(Foreground { pid, name, argv, cwd })
+    Some(Foreground { pid, name, argv, cwd, password_input: false })
 }
 
 #[cfg(target_os = "macos")]
@@ -99,7 +102,7 @@ pub fn about(pid: i32) -> Option<Foreground> {
     let name = String::from_utf8_lossy(&name[..n.max(0) as usize]).into_owned();
     let cwd = process_cwd(pid)?;
     let (argv, _) = procargs(pid)?;
-    Some(Foreground { pid, name, argv, cwd })
+    Some(Foreground { pid, name, argv, cwd, password_input: false })
 }
 
 #[cfg(target_os = "linux")]
@@ -180,8 +183,8 @@ impl Core {
             let live: Vec<u32> = self.lock().reg.terminals.values().filter(|t| t.is_live()).map(|t| t.id()).collect();
             for id in live {
                 self.reconcile_resume(id);
-                let pgid = self.foreground(id).await;
-                let now = (pgid > 0).then(|| about(pgid)).flatten();
+                let (pgid, password_input) = self.foreground_facts(id).await;
+                let now = (pgid > 0).then(|| about(pgid)).flatten().map(|f| Foreground { password_input, ..f });
                 let mut st = self.lock();
                 let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.is_live()) else {
                     continue;
@@ -218,7 +221,13 @@ mod tests {
     #[test]
     fn command_flags_keep_shell_roots_from_clearing_live_status() {
         for shell in ["sh", "bash", "zsh", "fish", "nu", "dash", "ksh", "tcsh"] {
-            let mut root = Foreground { pid: 1, name: shell.into(), argv: vec![shell.into()], cwd: "/".into() };
+            let mut root = Foreground {
+                pid: 1,
+                name: shell.into(),
+                argv: vec![shell.into()],
+                cwd: "/".into(),
+                password_input: false,
+            };
             assert!(shell_root(&root), "{shell}");
             for arg in ["-i", "-li", "--login", "--no-config"] {
                 root.argv = vec![shell.into(), arg.into()];

@@ -1089,6 +1089,11 @@ impl Pty {
         super::windows_foreground::in_front(self.job.as_raw_handle() as HANDLE, self.pid) as i32
     }
 
+    /// A pseudo console does not say.
+    pub fn password_input(&self) -> bool {
+        false
+    }
+
     /// Ctrl+C through the console for an interrupt; anything harder ends the
     /// whole job (Windows has no hangup or terminate to ask with).
     pub fn signal(&self, _pid: u32, signal: i32) {

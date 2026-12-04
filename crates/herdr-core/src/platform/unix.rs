@@ -810,6 +810,13 @@ impl Pty {
         unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) }
     }
 
+    /// Canonical input with echo off, as a password prompt sets it.
+    pub fn password_input(&self) -> bool {
+        let mut mode: libc::termios = unsafe { std::mem::zeroed() };
+        let read = unsafe { libc::tcgetattr(self.master.as_raw_fd(), &mut mode) } == 0;
+        read && mode.c_lflag & libc::ICANON != 0 && mode.c_lflag & libc::ECHO == 0
+    }
+
     /// The program's group, plus whatever group is in the foreground.
     pub fn signal(&self, pid: u32, signal: i32) {
         let sid = pid as i32;

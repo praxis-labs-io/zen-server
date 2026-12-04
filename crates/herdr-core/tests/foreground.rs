@@ -37,6 +37,19 @@ fn what_runs_in_a_terminal_and_where_is_on_its_record_and_evented() {
 }
 
 #[test]
+fn a_password_prompt_turns_password_input_on_and_echo_turns_it_off() {
+    let mut s = Session::new();
+    s.env.push(("HC_FOREGROUND_MS".into(), "50".into()));
+    let t = run(&s, &["sh", "-c", &script(&s, "w hide; stty -echo; w show; stty echo; exec sleep 100")]);
+    wait_until("the shell in front", || get(&s, &t)["foreground"]["argv"][0] == "sh");
+    assert_eq!(get(&s, &t)["foreground"]["password_input"], false);
+    touch(&s, "hide");
+    wait_until("echo off", || get(&s, &t)["foreground"]["password_input"] == true);
+    touch(&s, "show");
+    wait_until("echo back on", || get(&s, &t)["foreground"]["password_input"] == false);
+}
+
+#[test]
 fn root_agent_keeps_status_when_a_foreground_tool_returns() {
     let mut s = Session::new();
     s.env.push(("HC_FOREGROUND_MS".into(), "50".into()));
