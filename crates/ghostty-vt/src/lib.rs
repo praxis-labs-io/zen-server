@@ -66,8 +66,8 @@ mod ffi {
     pub const ROW_DATA_WRAP: i32 = 1;
     pub const ROW_DATA_WRAP_CONTINUATION: i32 = 2;
     pub const CELL_DATA_WIDE: i32 = 3;
+    pub const CELL_WIDE_SPACER_HEAD: i32 = 3;
     pub const CELL_DATA_HAS_TEXT: i32 = 4;
-    pub const CELL_DATA_HAS_STYLING: i32 = 5;
     pub const RENDER_CURSOR_VISUAL_STYLE: i32 = 10;
     pub const RENDER_CURSOR_BLINKING: i32 = 12;
     pub const FORMAT_PLAIN: i32 = 0;
@@ -685,14 +685,12 @@ impl Terminal {
     }
 
     /// DECSC and DECRC around the rows keep the formatter's cursor, pending wrap and origin mode.
-    /// A row from `joined_from` down that continues a soft wrap the paint kept is a continuation,
-    /// so a widened viewer sees one prompt.
-    fn prompt_marks(&self, joined_from: u16) -> Vec<u8> {
+    fn prompt_marks(&self, joined: impl Fn(u16) -> bool) -> Vec<u8> {
         let mut rows = Vec::new();
         for y in 0..self.size().1 {
             let kind = match self.row_prompt(y) {
                 0 => continue,
-                _ if y >= joined_from && self.continues_wrap(ffi::POINT_ACTIVE, y as u32) => 'c',
+                _ if joined(y) => 'c',
                 1 => 'i',
                 2 => 's',
                 _ => continue,
@@ -758,26 +756,35 @@ impl Terminal {
         }
     }
 
-    /// Ghostty's formatter loses empty cells at either end of a soft wrap when it joins rows.
-    fn joins_cleanly(&self, tag: i32, rows: std::ops::Range<u32>) -> bool {
+    /// The hard-wrapped paint skips empty cells, so a wrap rejoined over one wraps at another cell.
+    fn joins(&self, (tag, y): (i32, u32), (next_tag, next_y): (i32, u32)) -> bool {
         let last = self.size().0.saturating_sub(1);
-        rows.into_iter().all(|y| {
-            let wraps = self.row_flag(tag, y, ffi::ROW_DATA_WRAP);
-            (!(wraps || self.continues_wrap(tag, y)) || self.cell_written(tag, 0, y))
-                && (!wraps || self.cell_written(tag, last, y))
-        })
+        let spacer_head =
+            self.cell(tag, last, y).and_then(|c| cell_data(c, ffi::CELL_DATA_WIDE)) == Some(ffi::CELL_WIDE_SPACER_HEAD);
+        self.row_flag(tag, y, ffi::ROW_DATA_WRAP)
+            && self.cell_written(tag, last, y)
+            && (!spacer_head || self.cell_written(tag, last.saturating_sub(1), y))
+            && self.cell_written(next_tag, 0, next_y)
+    }
+
+    fn joins_down(&self, y: u32) -> bool {
+        self.joins((ffi::POINT_ACTIVE, y), (ffi::POINT_ACTIVE, y + 1))
     }
 
     fn cell_written(&self, tag: i32, x: u16, y: u32) -> bool {
         let Some(grid) = self.grid_ref(tag, x, y) else { return true };
-        let (mut cell, mut text, mut styled, mut wide) = (0u64, false, false, 0i32);
-        unsafe {
-            ffi::ghostty_grid_ref_cell(&grid, &mut cell) == ffi::SUCCESS
-                && ffi::ghostty_cell_get(cell, ffi::CELL_DATA_HAS_TEXT, (&raw mut text).cast()) == ffi::SUCCESS
-                && ffi::ghostty_cell_get(cell, ffi::CELL_DATA_HAS_STYLING, (&raw mut styled).cast()) == ffi::SUCCESS
-                && ffi::ghostty_cell_get(cell, ffi::CELL_DATA_WIDE, (&raw mut wide).cast()) == ffi::SUCCESS
-                && (text || styled || wide != 0)
-        }
+        let Some(cell) = Self::grid_cell(&grid) else { return false };
+        cell_data(cell, ffi::CELL_DATA_HAS_TEXT) == Some(true)
+            || cell_data(cell, ffi::CELL_DATA_WIDE).is_some_and(|wide: i32| wide != 0)
+    }
+
+    fn cell(&self, tag: i32, x: u16, y: u32) -> Option<u64> {
+        Self::grid_cell(&self.grid_ref(tag, x, y)?)
+    }
+
+    fn grid_cell(grid: &ffi::GridRef) -> Option<u64> {
+        let mut cell = 0u64;
+        (unsafe { ffi::ghostty_grid_ref_cell(grid, &mut cell) } == ffi::SUCCESS).then_some(cell)
     }
 
     fn history_rows(&self) -> u32 {
@@ -849,8 +856,6 @@ impl Terminal {
         let (cols, rows) = self.size();
         let available = self.history_rows();
         let from = available.saturating_sub(u32::try_from(history).unwrap_or(u32::MAX));
-        let join_history = reflow && !self.alt_screen() && self.joins_cleanly(ffi::POINT_HISTORY, from..available);
-        let join_screen = reflow && self.joins_cleanly(ffi::POINT_ACTIVE, 0..u32::from(rows));
         let last = (cols.saturating_sub(1), rows.saturating_sub(1) as u32);
         // A soft reset leaves mouse, focus, paste, sync and key modes alone: turn
         // them off too, so a viewer that missed their "off" (a dropped backlog)
@@ -876,7 +881,7 @@ impl Terminal {
         }
         let mut wraps_into_screen = false;
         if available > 0 && !self.alt_screen() {
-            if join_history && join_screen && from < available && self.continues_wrap(ffi::POINT_ACTIVE, 0) {
+            if reflow && from < available && self.joins((ffi::POINT_HISTORY, available - 1), (ffi::POINT_ACTIVE, 0)) {
                 let mut wrap_start = available - 1;
                 while wrap_start > from && self.continues_wrap(ffi::POINT_HISTORY, wrap_start) {
                     wrap_start -= 1;
@@ -891,7 +896,12 @@ impl Terminal {
                 };
                 if let Some((start, end)) = self.grid_ref(ffi::POINT_HISTORY, 0, from).zip(end) {
                     let sel = ffi::Selection { size: size_of::<ffi::Selection>(), start, end, rectangle: false };
-                    out.extend(self.format_with(ffi::FORMAT_VT, Some(&sel), false, join_history));
+                    let history = self.format_with(ffi::FORMAT_VT, Some(&sel), false, false);
+                    out.extend(rejoin(&history, |k| {
+                        let y = from + k;
+                        let next = if y + 1 < available { (ffi::POINT_HISTORY, y + 1) } else { (ffi::POINT_ACTIVE, 0) };
+                        reflow && (y + 1 < available || wraps_into_screen) && self.joins((ffi::POINT_HISTORY, y), next)
+                    }));
                     out.extend(b"\x1b[0m\r");
                     if wraps_into_screen {
                         // The first active cell created the soft wrap across the
@@ -913,7 +923,8 @@ impl Terminal {
             }
         }
         if let Some(sel) = self.select(ffi::POINT_ACTIVE, (0, 0), last) {
-            let screen = self.format_with(ffi::FORMAT_VT, Some(&sel), true, join_screen);
+            let screen = self.format_with(ffi::FORMAT_VT, Some(&sel), true, false);
+            let screen = rejoin(&screen, |y| reflow && y + 1 < u32::from(rows) && self.joins_down(y));
             // Alternate-screen aliases can disagree with the active screen. Replay
             // only the screen chosen above, not the formatter's independent mode bits.
             // Synchronized output belongs to the old viewer and would freeze a new one.
@@ -927,8 +938,10 @@ impl Terminal {
             out.extend(b"\x1b[?7l");
         }
         if !self.alt_screen() {
-            let joined_from = if join_screen { u16::from(!wraps_into_screen) } else { u16::MAX };
-            out.extend(self.prompt_marks(joined_from));
+            out.extend(self.prompt_marks(|y| match y {
+                0 => wraps_into_screen,
+                _ => reflow && self.joins_down(u32::from(y) - 1),
+            }));
         }
         out.extend(self.cursor_shape());
         let title = self.title();
@@ -984,6 +997,30 @@ impl Drop for Terminal {
     fn drop(&mut self) {
         unsafe { ffi::ghostty_terminal_free(self.raw) }
     }
+}
+
+fn cell_data<T: Default>(cell: u64, data: i32) -> Option<T> {
+    let mut value = T::default();
+    (unsafe { ffi::ghostty_cell_get(cell, data, (&raw mut value).cast()) } == ffi::SUCCESS).then_some(value)
+}
+
+/// Hard-wrapped VT output has one CRLF per row boundary and none in a cell.
+fn rejoin(paint: &[u8], joins: impl Fn(u32) -> bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(paint.len());
+    let (mut row, mut i) = (0, 0);
+    while i < paint.len() {
+        if paint[i..].starts_with(b"\r\n") {
+            if !joins(row) {
+                out.extend(b"\r\n");
+            }
+            row += 1;
+            i += 2;
+        } else {
+            out.push(paint[i]);
+            i += 1;
+        }
+    }
+    out
 }
 
 fn strip(haystack: &[u8], needles: &[&[u8]]) -> Vec<u8> {
