@@ -136,7 +136,7 @@ impl Relay {
                     i += text;
                     continue;
                 }
-                if let Some(seq) = plain_csi(&input[i..]) {
+                if let Some(seq) = non_query_csi(&input[i..]) {
                     if let Some(on) = win32_input(seq) {
                         self.win32_input = Some(on);
                     }
@@ -260,8 +260,7 @@ impl Relay {
     }
 }
 
-/// A whole CSI sequence at the start of `bytes` that can't be a query: it passes like text.
-fn plain_csi(bytes: &[u8]) -> Option<&[u8]> {
+fn non_query_csi(bytes: &[u8]) -> Option<&[u8]> {
     let rest = bytes.strip_prefix(b"\x1b[")?;
     let end = rest.iter().take(MAX_CSI - 2).position(|b| (0x40..=0x7e).contains(b))?;
     (!b"cnpqtu".contains(&rest[end])).then(|| &bytes[..end + 3])
@@ -342,13 +341,12 @@ mod tests {
         for split in [false, true] {
             let mut screen = Screen::new(80, 24, 1 << 20);
             let mut relay = Relay::default();
-            // An image inside the program's own bracketed paste is text: the DA1 after it must not wait.
-            let input =
+            let image_in_a_paste_then_da1 =
                 b"\x1b[1mhi\x1b[0m\x1b[?9001h\x1b[200~\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[201~\x1b[c";
             if split {
-                feed_bytewise(&mut relay, &mut screen, input)
+                feed_bytewise(&mut relay, &mut screen, image_in_a_paste_then_da1)
             } else {
-                relay.feed(&mut screen, input)
+                relay.feed(&mut screen, image_in_a_paste_then_da1)
             };
             assert_eq!(relay.win32_input, Some(true), "split={split}");
             let (now, wait) = relay.take_replies(&mut screen, true);
