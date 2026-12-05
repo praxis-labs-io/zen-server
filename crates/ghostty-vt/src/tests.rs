@@ -498,6 +498,73 @@ fn a_wide_character_wrapped_past_an_empty_cell_keeps_its_row() {
     }
 }
 
+#[test]
+fn a_wrapped_row_with_no_text_keeps_the_row_below_it_in_place() {
+    let mut source = Terminal::new(4, 7, 1 << 20);
+    source.write("\x1b[7mdhtvi\nlnhzvrst\x1b[4C界\x1b[5;1H\x1b[1K\nf".as_bytes());
+    let mut viewer = Terminal::new(4, 7, 1 << 20);
+    viewer.write(&source.paint_with_reflow(0, true));
+    assert_eq!(viewer.screen_rows(), source.screen_rows());
+}
+
+#[test]
+fn a_reflow_paint_keeps_every_row_and_rejoins_every_wrap_it_can() {
+    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next = move |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    for _ in 0..3000 {
+        let cols = 4 + next(12) as u16;
+        let rows = 2 + next(6) as u16;
+        let mut source = Terminal::new(cols, rows, 1 << 20);
+        let mut input = Vec::new();
+        for _ in 0..(5 + next(40)) {
+            let piece: Vec<u8> = match next(11) {
+                0..=2 => (0..1 + next(30)).map(|i| b'a' + ((i + next(26)) % 26) as u8).collect(),
+                3 => "界".as_bytes().to_vec(),
+                4 => b"\r\n".to_vec(),
+                5 => format!("\x1b[{}C", 1 + next(u64::from(cols) + 2)).into_bytes(),
+                6 => format!("\x1b[{};{}H", 1 + next(u64::from(rows)), 1 + next(u64::from(cols))).into_bytes(),
+                7 => format!("\x1b[{}K", next(3)).into_bytes(),
+                8 => b"\t".to_vec(),
+                9 => format!("\x1b[{}m", [0, 1, 31, 42, 7][next(5) as usize]).into_bytes(),
+                _ => {
+                    let size = (cols + 1 + next(30) as u16, rows + next(4) as u16);
+                    source.resize(size.0, size.1);
+                    source.resize(cols, rows);
+                    format!("<resize {}x{}>", size.0, size.1).into_bytes()
+                }
+            };
+            if !piece.starts_with(b"<") {
+                source.write(&piece);
+            }
+            input.extend(piece);
+        }
+        let case = String::from_utf8_lossy(&input);
+        for history in [0, 10_000] {
+            let mut viewer = Terminal::new(cols, rows, 1 << 20);
+            viewer.write(&source.paint_with_reflow(history, true));
+            assert_eq!(viewer.screen_rows(), source.screen_rows(), "{cols}x{rows} {case:?}");
+            if history == 0 || viewer.history_rows() != source.history_rows() {
+                continue;
+            }
+            let at = |y: u32| match y.checked_sub(source.history_rows()) {
+                Some(screen) => (ffi::POINT_ACTIVE, screen),
+                None => (ffi::POINT_HISTORY, y),
+            };
+            for y in 1..source.history_rows() + u32::from(rows) {
+                if source.joins(at(y - 1), at(y)) {
+                    let (tag, row) = at(y - 1);
+                    assert!(viewer.row_flag(tag, row, ffi::ROW_DATA_WRAP), "row {y} {cols}x{rows} {case:?}");
+                }
+            }
+        }
+    }
+}
+
 unsafe extern "C" {
     fn ghostty_kitty_graphics_get(graphics: *mut c_void, data: i32, out: *mut c_void) -> i32;
     fn ghostty_kitty_graphics_placement_iterator_new(alloc: *const c_void, out: *mut *mut c_void) -> i32;
