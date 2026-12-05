@@ -136,15 +136,15 @@ pub fn run(socket: std::path::PathBuf) -> io::Result<()> {
 }
 
 impl Holder {
-    fn exit(&self) -> ! {
-        crate::log::line("holder: exiting, it holds no terminals");
+    fn exit(&self, held: usize) -> ! {
+        crate::log::line(format_args!("holder: exiting; terminals held: {held}"));
         platform::remove_endpoint(&self.socket);
         std::process::exit(0);
     }
 
     fn exit_if_drained(&self) {
         if self.draining.load(std::sync::atomic::Ordering::SeqCst) && self.lock().terms.is_empty() {
-            self.exit();
+            self.exit(0);
         }
     }
 
@@ -329,11 +329,12 @@ impl Holder {
                         }
                         self.to_core(&mut st, &proto::frame(proto::BYE, 0, &[]));
                         let backlog = st.core.as_ref().map(|c| c.backlog.clone());
+                        let held = st.terms.len();
                         drop(st);
                         if let Some(backlog) = backlog {
                             backlog.wait(0, Duration::from_secs(5));
                         }
-                        self.exit();
+                        self.exit(held);
                     }
                     self.to_core(&mut st, &proto::frame(proto::BYE, 0, &[]));
                     self.core_gone(&mut st, "handover");
@@ -483,7 +484,7 @@ impl Holder {
                 continue;
             }
             if st.terms.is_empty() {
-                self.exit();
+                self.exit(0);
             }
             let now = Instant::now();
             st.restarts.retain(|t| now.duration_since(*t) < Duration::from_secs(300));
@@ -491,17 +492,15 @@ impl Holder {
             if st.restarts.last().is_some_and(|t| now.duration_since(*t) < backoff.min(Duration::from_secs(60))) {
                 continue;
             }
+            let waited = st.core_left.elapsed();
             st.restarts.push(now);
             st.core_left = now;
             drop(st);
-            crate::log::line(format_args!(
-                "holder: no core came back within {} ms, starting one",
-                self.grace.as_millis()
-            ));
             if !platform::holder_can_start_core(self.login_session) {
                 crate::log::line("holder: original GUI login unavailable; waiting for a fresh launcher");
                 continue;
             }
+            crate::log::line(format_args!("holder: no core for {} ms, starting one", waited.as_millis()));
             if let Err(e) = crate::client::spawn_core(&self.paths) {
                 crate::log::line(format_args!("holder: cannot start core: {e:?}"));
             }

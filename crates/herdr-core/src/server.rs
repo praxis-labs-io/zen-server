@@ -41,6 +41,14 @@ type Reader = BufReader<platform::AsyncRead>;
 type Writer = platform::AsyncWrite;
 
 pub fn serve() -> io::Result<()> {
+    let served = serve_until_stopped();
+    if let Err(error) = &served {
+        crate::log::line(format_args!("core: stopped on an error: {error}"));
+    }
+    served
+}
+
+fn serve_until_stopped() -> io::Result<()> {
     platform::raise_nofile_limit();
     let paths = Paths::from_env().map_err(|e| io::Error::other(e.message))?;
     paths.create_dirs()?;

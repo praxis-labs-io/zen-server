@@ -574,13 +574,6 @@ pub fn file_identity(m: &std::fs::Metadata) -> String {
 
 // --- Processes -------------------------------------------------------------
 
-/// Always false: logs are not capped on Windows.
-pub fn stderr_is(_path: &Path) -> bool {
-    false
-}
-
-pub fn cap_stderr(_path: &Path, _max: u64) {}
-
 /// Starts `cmd` with no console (no new process group: that would turn off
 /// Ctrl+C for every program the holder starts), out of the job of
 /// the terminal it was started from (ending that terminal won't end it),

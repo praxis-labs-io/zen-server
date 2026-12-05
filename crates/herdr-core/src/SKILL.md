@@ -323,6 +323,10 @@ paths start at your current folder. Prefer explicit paths for remote work.
   If launchd fails, startup falls back to a direct child and logs the reason in
   `core.log`; that core may end with its launching app. A start timeout records
   the job label, failed phase and available spawn state before cleanup.
+- `core.log` and `holder.log` in the state directory hold timestamped lines for
+  each start and stop with its reason, holders linked and lost, each terminal's
+  end, and viewers attaching and leaving. On Linux and macOS a log past 2 MiB
+  moves to `core.log.1` or `holder.log.1`, replacing the one there.
 - On macOS, reopening Herdr after logout/login refreshes an older GUI core's
   login context while keeping surviving terminals. New terminals use the new
   login; existing programs retain their original OS context. An explicit

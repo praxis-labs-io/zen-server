@@ -259,10 +259,14 @@ mod nofile_tests {
 
 /// Whether this process's stderr is the file at `path`.
 pub fn stderr_is(path: &Path) -> bool {
+    fd_is(2, path)
+}
+
+fn fd_is(fd: i32, path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let Ok(file) = std::fs::metadata(path) else { return false };
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    unsafe { libc::fstat(2, &mut st) == 0 && st.st_dev as u64 == file.dev() && st.st_ino as u64 == file.ino() }
+    unsafe { libc::fstat(fd, &mut st) == 0 && st.st_dev as u64 == file.dev() && st.st_ino as u64 == file.ino() }
 }
 
 /// Past `max` bytes, stderr's file becomes `<path>.1` and stderr writes to a new `path`.
@@ -270,6 +274,7 @@ pub fn cap_stderr(path: &Path, max: u64) {
     cap(2, path, max);
 }
 
+// Two writers share a log across a handover: one that finds `path` already moved on only follows it.
 fn cap(fd: i32, path: &Path, max: u64) {
     use std::os::unix::fs::OpenOptionsExt;
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
@@ -278,7 +283,7 @@ fn cap(fd: i32, path: &Path, max: u64) {
     }
     let mut kept = path.as_os_str().to_owned();
     kept.push(".1");
-    if std::fs::rename(path, &kept).is_err() {
+    if fd_is(fd, path) && std::fs::rename(path, &kept).is_err() {
         return;
     }
     if let Ok(fresh) = std::fs::OpenOptions::new().create(true).append(true).mode(0o644).open(path) {
@@ -308,11 +313,20 @@ mod log_cap_tests {
     }
 
     #[test]
-    fn a_file_that_is_not_stderr_is_never_capped() {
-        let path = crate::test_tmp().join(format!("hc-log-not-stderr-{}", std::process::id()));
-        std::fs::write(&path, b"").unwrap();
-        assert!(!stderr_is(&path));
-        std::fs::remove_file(path).unwrap();
+    fn a_second_writer_past_the_cap_follows_the_new_file_and_keeps_the_moved_one() {
+        let dir = crate::test_tmp().join(format!("hc-log-two-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("holder.log");
+        let open = || std::fs::OpenOptions::new().create(true).append(true).open(&path).unwrap();
+        let (mut old, mut new) = (open(), open());
+        old.write_all(b"history past the cap\n").unwrap();
+        cap(old.as_raw_fd(), &path, 10);
+        cap(new.as_raw_fd(), &path, 10);
+        new.write_all(b"new\n").unwrap();
+        old.write_all(b"old\n").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("holder.log.1")).unwrap(), "history past the cap\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\nold\n");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 

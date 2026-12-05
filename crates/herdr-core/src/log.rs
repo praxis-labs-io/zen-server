@@ -58,6 +58,15 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn a_log_file_that_is_not_stderr_is_never_capped() {
+        let path = crate::test_tmp().join(format!("hc-log-not-stderr-{}", std::process::id()));
+        std::fs::write(&path, b"").unwrap();
+        init(&path);
+        assert!(CAPPED.lock().unwrap().is_none(), "a core started from a terminal never moves its log");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn timestamps_are_utc_dates_on_both_sides_of_a_leap_day() {
         let at = |secs| timestamp(UNIX_EPOCH + Duration::from_secs(secs));
         assert_eq!(at(0), "1970-01-01T00:00:00Z");

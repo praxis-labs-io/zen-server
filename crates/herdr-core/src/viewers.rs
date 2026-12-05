@@ -110,6 +110,7 @@ impl Core {
             }
             out.data(channel, &paint);
         });
+        drop(st);
         crate::log::line(format_args!(
             "core: a {} attached to {} at {}x{}, channel {channel}",
             if req.observe { "observer" } else { "viewer" },
@@ -394,16 +395,17 @@ impl Core {
                 touched.push(*id);
             }
         }
+        st.viewers.retain(|_, vs| !vs.is_empty());
+        for id in touched {
+            self.apply_size(&mut st, id);
+        }
+        drop(st);
         for (id, channel, observe) in left {
             crate::log::line(format_args!(
                 "core: a {} left {}, channel {channel}",
                 if observe { "observer" } else { "viewer" },
                 crate::terminals::address(id)
             ));
-        }
-        st.viewers.retain(|_, vs| !vs.is_empty());
-        for id in touched {
-            self.apply_size(&mut st, id);
         }
     }
 

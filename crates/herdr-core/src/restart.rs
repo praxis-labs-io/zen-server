@@ -4,7 +4,7 @@ use crate::paths::Paths;
 use crate::runtime::Core;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -36,10 +36,9 @@ pub(crate) fn prepare(core: &Core, environment: Option<BTreeMap<String, String>>
     drop(state);
     discard(&core.paths);
     if let Err(error) = save(&core.paths, vars, fresh) {
-        let _ = writeln!(
-            io::stderr(),
+        crate::log::line(format_args!(
             "core: cannot preserve restart environment; using the next launcher's environment: {error}"
-        );
+        ));
         discard(&core.paths);
     }
     Ok(())
@@ -136,7 +135,7 @@ pub(crate) unsafe fn restore(paths: &Paths) {
         Ok(Some(env)) => env,
         Ok(None) => return,
         Err(error) => {
-            let _ = writeln!(io::stderr(), "core: ignoring restart environment: {error}");
+            crate::log::line(format_args!("core: ignoring restart environment: {error}"));
             discard(paths);
             return;
         }
@@ -166,7 +165,7 @@ fn remove(path: &Path) {
     if let Err(error) = std::fs::remove_file(path)
         && error.kind() != io::ErrorKind::NotFound
     {
-        let _ = writeln!(io::stderr(), "core: cannot remove {}: {error}", path.display());
+        crate::log::line(format_args!("core: cannot remove {}: {error}", path.display()));
     }
 }
 
@@ -195,7 +194,7 @@ pub(crate) fn discard_if_stopped(paths: &Paths) {
         Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => {
-            let _ = writeln!(io::stderr(), "core: cannot lock restart environment for cleanup: {error}");
+            crate::log::line(format_args!("core: cannot lock restart environment for cleanup: {error}"));
         }
     }
 }
