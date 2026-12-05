@@ -28,7 +28,8 @@ pub const WINDOW: usize = 256 * 1024;
 pub const MAX_PENDING: usize = 4 << 20;
 /// Replies kept for a client that stopped reading; past it, it is dropped.
 pub const MAX_CONTROL: usize = 64 << 20;
-const CHUNK: usize = 16 * 1024;
+/// The most output one frame carries: each frame costs the viewer a wakeup and a credit back.
+const CHUNK: usize = 64 * 1024;
 
 pub fn encode(channel: u32, kind: u8, payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(HEADER + payload.len());
@@ -344,6 +345,15 @@ impl Outbox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bulk_output_reaches_a_viewer_in_frames_of_64_kib() {
+        let mut out = Outbox::default();
+        out.open(1);
+        out.data(1, &vec![b'a'; WINDOW]);
+        let sizes: Vec<usize> = std::iter::from_fn(|| out.next_frame()).map(|f| f.len() - HEADER).collect();
+        assert_eq!(sizes, vec![64 * 1024; WINDOW / (64 * 1024)]);
+    }
 
     #[test]
     fn resize_replaces_stalled_and_partially_sent_paints_atomically() {
