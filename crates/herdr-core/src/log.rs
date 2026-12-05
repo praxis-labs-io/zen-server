@@ -16,7 +16,7 @@ static CAPPED: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// Caps `path` from now on when it is this process's stderr. A process started
 /// from a terminal keeps writing there, uncapped.
 pub fn init(path: &Path) {
-    if crate::platform::stderr_is(path) {
+    if crate::platform::stderr_is_log(path) {
         *CAPPED.lock().unwrap_or_else(|p| p.into_inner()) = Some(path.to_path_buf());
     }
 }

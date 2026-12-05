@@ -126,7 +126,7 @@ pub fn prepare_core() {
 /// Complete the holder's background-app registration before starting threads or terminals.
 /// Always false on Windows, whose logs are not capped.
 #[cfg(windows)]
-pub fn stderr_is(_path: &std::path::Path) -> bool {
+pub fn stderr_is_log(_path: &std::path::Path) -> bool {
     false
 }
 

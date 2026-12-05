@@ -19,6 +19,7 @@ fn the_core_logs_its_life_its_viewers_and_each_terminals_end() {
     drop(framed::Viewer::attach(&s, &viewed, 90, 30, serde_json::json!({})));
     s.json(&["server", "stop"]);
     wait_until("core gone", || !s.connect_ok());
+    wait_for_line(&s, "core.log", "core: stopped");
     let core = log(&s, "core.log");
     let stamped = |line: &str| line.len() > 22 && line.as_bytes()[4] == b'-' && line[19..].starts_with("Z  ");
     for wanted in [
