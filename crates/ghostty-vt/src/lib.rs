@@ -686,8 +686,6 @@ impl Terminal {
     }
 
     /// DECSC and DECRC around the rows keep the formatter's cursor, pending wrap and origin mode.
-    /// A row `joined` says continues a soft wrap the paint kept is a continuation,
-    /// so a widened viewer sees one prompt.
     fn prompt_marks(&self, joined: impl Fn(u16) -> bool) -> Vec<u8> {
         let mut rows = Vec::new();
         for y in 0..self.size().1 {
@@ -759,11 +757,10 @@ impl Terminal {
         }
     }
 
-    /// A rejoined soft wrap must have written cells at both its edges: the hard-wrapped
-    /// paint skips empty ones, so the viewer would wrap at another cell.
+    /// The hard-wrapped paint skips empty cells, so a wrap rejoined over one wraps at another cell.
     fn joins(&self, (tag, y): (i32, u32), (next_tag, next_y): (i32, u32)) -> bool {
         let last = self.size().0.saturating_sub(1);
-        let spacer_head = self.cell_wide(tag, last, y) == ffi::CELL_WIDE_SPACER_HEAD;
+        let spacer_head = self.cell_data(tag, last, y, ffi::CELL_DATA_WIDE) == Some(ffi::CELL_WIDE_SPACER_HEAD);
         self.row_flag(tag, y, ffi::ROW_DATA_WRAP)
             && self.cell_written(tag, last, y)
             && (!spacer_head || self.cell_written(tag, last.saturating_sub(1), y))
@@ -774,27 +771,23 @@ impl Terminal {
         self.joins((ffi::POINT_ACTIVE, y), (ffi::POINT_ACTIVE, y + 1))
     }
 
-    fn cell_wide(&self, tag: i32, x: u16, y: u32) -> i32 {
-        let Some(grid) = self.grid_ref(tag, x, y) else { return 0 };
-        let (mut cell, mut wide) = (0u64, 0i32);
-        unsafe {
-            if ffi::ghostty_grid_ref_cell(&grid, &mut cell) == ffi::SUCCESS {
-                ffi::ghostty_cell_get(cell, ffi::CELL_DATA_WIDE, (&raw mut wide).cast());
-            }
+    fn cell_written(&self, tag: i32, x: u16, y: u32) -> bool {
+        if self.grid_ref(tag, x, y).is_none() {
+            return true;
         }
-        wide
+        self.cell_data(tag, x, y, ffi::CELL_DATA_HAS_TEXT) == Some(true)
+            || self.cell_data(tag, x, y, ffi::CELL_DATA_HAS_STYLING) == Some(true)
+            || self.cell_data(tag, x, y, ffi::CELL_DATA_WIDE).is_some_and(|wide: i32| wide != 0)
     }
 
-    fn cell_written(&self, tag: i32, x: u16, y: u32) -> bool {
-        let Some(grid) = self.grid_ref(tag, x, y) else { return true };
-        let (mut cell, mut text, mut styled, mut wide) = (0u64, false, false, 0i32);
-        unsafe {
+    fn cell_data<T: Default>(&self, tag: i32, x: u16, y: u32, data: i32) -> Option<T> {
+        let grid = self.grid_ref(tag, x, y)?;
+        let (mut cell, mut value) = (0u64, T::default());
+        let read = unsafe {
             ffi::ghostty_grid_ref_cell(&grid, &mut cell) == ffi::SUCCESS
-                && ffi::ghostty_cell_get(cell, ffi::CELL_DATA_HAS_TEXT, (&raw mut text).cast()) == ffi::SUCCESS
-                && ffi::ghostty_cell_get(cell, ffi::CELL_DATA_HAS_STYLING, (&raw mut styled).cast()) == ffi::SUCCESS
-                && ffi::ghostty_cell_get(cell, ffi::CELL_DATA_WIDE, (&raw mut wide).cast()) == ffi::SUCCESS
-                && (text || styled || wide != 0)
-        }
+                && ffi::ghostty_cell_get(cell, data, (&raw mut value).cast()) == ffi::SUCCESS
+        };
+        read.then_some(value)
     }
 
     fn history_rows(&self) -> u32 {
@@ -1009,8 +1002,7 @@ impl Drop for Terminal {
     }
 }
 
-/// Hard-wrapped VT output holds one CRLF per row boundary and a cell never holds
-/// CR or LF, so dropping the CRLF after row `k` where `joins(k)` soft-wraps it again.
+/// Hard-wrapped VT output has one CRLF per row boundary and none in a cell.
 fn rejoin(paint: &[u8], joins: impl Fn(u32) -> bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(paint.len());
     let (mut row, mut i) = (0, 0);
