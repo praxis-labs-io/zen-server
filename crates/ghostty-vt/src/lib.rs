@@ -68,7 +68,6 @@ mod ffi {
     pub const CELL_DATA_WIDE: i32 = 3;
     pub const CELL_WIDE_SPACER_HEAD: i32 = 3;
     pub const CELL_DATA_HAS_TEXT: i32 = 4;
-    pub const CELL_DATA_HAS_STYLING: i32 = 5;
     pub const RENDER_CURSOR_VISUAL_STYLE: i32 = 10;
     pub const RENDER_CURSOR_BLINKING: i32 = 12;
     pub const FORMAT_PLAIN: i32 = 0;
@@ -776,7 +775,6 @@ impl Terminal {
         let Some(grid) = self.grid_ref(tag, x, y) else { return true };
         let Some(cell) = Self::grid_cell(&grid) else { return false };
         cell_data(cell, ffi::CELL_DATA_HAS_TEXT) == Some(true)
-            || cell_data(cell, ffi::CELL_DATA_HAS_STYLING) == Some(true)
             || cell_data(cell, ffi::CELL_DATA_WIDE).is_some_and(|wide: i32| wide != 0)
     }
 
