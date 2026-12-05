@@ -257,6 +257,65 @@ mod nofile_tests {
     }
 }
 
+/// Whether this process's stderr is the file at `path`.
+pub fn stderr_is(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(file) = std::fs::metadata(path) else { return false };
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    unsafe { libc::fstat(2, &mut st) == 0 && st.st_dev as u64 == file.dev() && st.st_ino as u64 == file.ino() }
+}
+
+/// Past `max` bytes, stderr's file becomes `<path>.1` and stderr writes to a new `path`.
+pub fn cap_stderr(path: &Path, max: u64) {
+    cap(2, path, max);
+}
+
+fn cap(fd: i32, path: &Path, max: u64) {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd, &mut st) } != 0 || (st.st_size as u64) <= max {
+        return;
+    }
+    let mut kept = path.as_os_str().to_owned();
+    kept.push(".1");
+    if std::fs::rename(path, &kept).is_err() {
+        return;
+    }
+    if let Ok(fresh) = std::fs::OpenOptions::new().create(true).append(true).mode(0o644).open(path) {
+        unsafe { libc::dup2(fresh.as_raw_fd(), fd) };
+    }
+}
+
+#[cfg(test)]
+mod log_cap_tests {
+    use super::*;
+
+    #[test]
+    fn a_file_past_its_cap_moves_aside_and_its_writer_starts_a_new_one() {
+        let dir = crate::test_tmp().join(format!("hc-log-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("core.log");
+        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&path).unwrap();
+        file.write_all(b"early\n").unwrap();
+        cap(file.as_raw_fd(), &path, 10);
+        assert!(!dir.join("core.log.1").exists(), "under its cap, it stays");
+        file.write_all(b"later than the cap\n").unwrap();
+        cap(file.as_raw_fd(), &path, 10);
+        file.write_all(b"after\n").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("core.log.1")).unwrap(), "early\nlater than the cap\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "after\n");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_is_not_stderr_is_never_capped() {
+        let path = crate::test_tmp().join(format!("hc-log-not-stderr-{}", std::process::id()));
+        std::fs::write(&path, b"").unwrap();
+        assert!(!stderr_is(&path));
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
 /// Starts `cmd` in its own session (ending the terminal it was started from
 /// won't end it), stdin/stdout to /dev/null, stderr to `log`.
 pub fn spawn_detached(mut cmd: Command, log: std::fs::File) -> io::Result<()> {

@@ -12,7 +12,7 @@ use crate::terminals::Registry;
 use crate::viewers::Viewer;
 use ghostty_vt::Terminal as Screen;
 use std::collections::{HashMap, HashSet};
-use std::io::{self, Write};
+use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant, SystemTime};
@@ -176,9 +176,9 @@ impl Core {
         crate::resume::prepare_state(&paths.state, &mut reg);
         let docs_path = paths.state.join("docs.json");
         let docs = read_state(&docs_path).unwrap_or_else(|e| {
-            let _ = writeln!(io::stderr(), "core: cannot load documents, starting empty: {e}");
+            crate::log::line(format_args!("core: cannot load documents, starting empty: {e}"));
             if let Err(e) = std::fs::rename(&docs_path, paths.state.join("docs.json.bad")) {
-                let _ = writeln!(io::stderr(), "core: cannot quarantine documents: {e}");
+                crate::log::line(format_args!("core: cannot quarantine documents: {e}"));
             }
             Default::default()
         });
@@ -410,11 +410,10 @@ impl Core {
             welcome.login_session,
         );
         if welcome.build == build && self.login_session.is_some() && welcome.login_session.is_none() {
-            let _ = writeln!(
-                io::stderr(),
+            crate::log::line(format_args!(
                 "core: holder {} login identity unavailable; retaining build eligibility",
                 welcome.pid
-            );
+            ));
         }
         if require_current && !current {
             io::Write::write_all(&mut stream, &proto::frame(proto::DRAIN, 0, &[]))?;
@@ -446,6 +445,13 @@ impl Core {
             self.save(&st);
             adopted
         };
+        crate::log::line(format_args!(
+            "core: linked holder {} (pid {}, terminals adopted: {}, previous core: {})",
+            welcome.instance,
+            welcome.pid,
+            adopted.len(),
+            welcome.previous
+        ));
         for &id in &adopted {
             self.reconcile_resume(id);
         }
@@ -603,7 +609,7 @@ impl Core {
         let ended =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.holder_frames(&mut stream, &instance)));
         if matches!(ended, Ok(Ok(true))) {
-            return;
+            return crate::log::line(format_args!("core: holder {instance} said goodbye"));
         }
         // Never leave the link open with nobody reading: the holder would wait on us.
         let _ = stream.shutdown(std::net::Shutdown::Both);
@@ -637,6 +643,7 @@ impl Core {
             .filter(|t| t.is_live() && t.holder.as_deref() == Some(instance.as_str()))
             .map(|t| t.id())
             .collect();
+        crate::log::line(format_args!("core: holder {instance} is gone; terminals lost with it: {}", theirs.len()));
         // Its programs may have outlived it (closing the PTY is only a hangup).
         self.sweep_in_background(theirs.iter().filter_map(|id| st.reg.terminals[id].scope.clone()).collect());
         for id in theirs {
@@ -679,13 +686,12 @@ impl Core {
                 Ok(Ok(_))
             );
         if taken {
-            let _ = writeln!(io::stderr(), "core: lost the link to holder {instance}, reconnected");
+            crate::log::line(format_args!("core: lost the link to holder {instance}, reconnected"));
             return;
         }
-        let _ = writeln!(
-            io::stderr(),
+        crate::log::line(format_args!(
             "core: lost the link to holder {instance} for good; its terminals wait for the next core start"
-        );
+        ));
         // Closed, so the holder sees us leave instead of waiting on a link nobody reads.
         if let Ok(ours) = ours {
             let _ = ours.shutdown(std::net::Shutdown::Both);
@@ -805,6 +811,12 @@ impl Core {
             self.status_changed(st, id, change);
         }
         st.reg.finish(id, exit.code, exit.signal, reason, now_ms());
+        crate::log::line(format_args!(
+            "core: {} ended: {reason}, exit code {}, signal {}",
+            crate::terminals::address(id),
+            exit.code.map_or_else(|| "none".into(), |c| c.to_string()),
+            exit.signal.map_or_else(|| "none".into(), |s| s.to_string())
+        ));
         let finished_ms = st.reg.terminals.get(&id).and_then(|t| t.finished_ms);
         let end = serde_json::json!({"reason": reason, "exit_code": exit.code, "signal": exit.signal, "finished_ms": finished_ms});
         let pending = st.reg.terminals[&id].is_live();
@@ -829,7 +841,7 @@ impl Core {
         if let Some(snapshot) = st.screens.remove(&id).and_then(|s| s.snapshot())
             && let Err(e) = write_atomic(&self.snapshot_path(id), &snapshot)
         {
-            let _ = writeln!(io::stderr(), "core: cannot save screen of {}: {e}", crate::terminals::address(id));
+            crate::log::line(format_args!("core: cannot save screen of {}: {e}", crate::terminals::address(id)));
         }
         // `--rm`: gone now, unless its parent is waiting for the exit code.
         let rm = st.reg.terminals.get(&id).is_some_and(|t| {

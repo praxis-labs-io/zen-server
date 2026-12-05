@@ -8,7 +8,7 @@ use crate::rpc::{self, RpcError};
 use crate::runtime::Core;
 use crate::wire::{self, Conn};
 use serde_json::Value;
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -44,6 +44,7 @@ pub fn serve() -> io::Result<()> {
     platform::raise_nofile_limit();
     let paths = Paths::from_env().map_err(|e| io::Error::other(e.message))?;
     paths.create_dirs()?;
+    crate::log::init(&paths.state.join("core.log"));
     let mut lock =
         std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(paths.state.join("core.lock"))?;
     // Someone else holds the lock: they serve (or are handing over to whoever
@@ -67,6 +68,13 @@ pub fn serve() -> io::Result<()> {
     let _shutdown_watch = platform::monitor_host_shutdown();
     // Adopt the holder's terminals before anyone can talk to us.
     let core = Core::start(paths, info)?;
+    crate::log::line(format_args!(
+        "core: serving session {} (pid {}, version {}, live terminals: {})",
+        core.paths.state.file_name().map_or_else(Default::default, |n| n.to_string_lossy()),
+        std::process::id(),
+        env!("CARGO_PKG_VERSION"),
+        core.lock().reg.terminals.values().filter(|t| t.is_live()).count(),
+    ));
     let bound = AsyncListener::bind(&socket)?;
 
     tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
@@ -96,16 +104,27 @@ pub fn serve() -> io::Result<()> {
                     let (read, write) = accepted?;
                     tokio::spawn(connection(core.clone(), read, write));
                 }
-                _ = core.stop.notified() => break,
+                _ = core.stop.notified() => {
+                    let restart = core.restart.load(std::sync::atomic::Ordering::SeqCst);
+                    crate::log::line(if restart { "core: stopping: server restart" } else { "core: stopping: server stop" });
+                    break;
+                }
                 // Keep programs/screens, but only an explicit restart preserves environment.
                 _ = &mut term => {
+                    crate::log::line(if platform::host_shutdown_in_progress() {
+                        "core: stopping: SIGTERM, the host is shutting down"
+                    } else {
+                        "core: stopping: SIGTERM"
+                    });
                     crate::restart::on_sigterm(&core);
                     break;
                 }
             }
         }
         platform::remove_endpoint(&socket);
-        finish(&core).await
+        let finished = finish(&core).await;
+        crate::log::line("core: stopped");
+        finished
     })
 }
 
@@ -115,7 +134,7 @@ pub(crate) async fn finish(core: &Core) -> io::Result<()> {
         core.handover().await?;
     }
     if let Err(e) = core.flush_saved().await {
-        let _ = writeln!(io::stderr(), "core: final registry flush failed: {}", e.message);
+        crate::log::line(format_args!("core: final registry flush failed: {}", e.message));
     }
     Ok(())
 }
@@ -145,10 +164,7 @@ fn load_identity(state: &Path, machine_id: Option<String>) -> io::Result<CoreInf
     let saved: Option<Identity> = crate::paths::read_state(&path)?;
     let info = match saved {
         Some(saved) if saved.machine_id.is_some() && machine_id.is_some() && saved.machine_id != machine_id => {
-            let _ = writeln!(
-                io::stderr(),
-                "core: this disk came from another machine: a new identity, its terminals forgotten"
-            );
+            crate::log::line("core: this disk came from another machine: a new identity, its terminals forgotten");
             // All gone before the new identity is written, or the next start tries again.
             for name in CLONE_FORGETS {
                 let p = state.join(name);
@@ -257,7 +273,7 @@ async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut write: Write
         _ = &mut writer => Ok(()),
         () = conn.end.notified() => Ok(()),
         () = conn.overflowed.notified() => {
-            let _ = writeln!(io::stderr(), "core: a client stopped reading its replies: disconnected");
+            crate::log::line("core: a client stopped reading its replies: disconnected");
             Ok(())
         }
     };
