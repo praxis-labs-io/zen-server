@@ -546,6 +546,37 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_output_thread_runs_at_the_class_a_terminal_reads_its_pty_at() {
+        let class = std::thread::spawn(|| {
+            crate::platform::prioritize_output_thread();
+            let mut class = libc::qos_class_t::QOS_CLASS_UNSPECIFIED;
+            unsafe { libc::pthread_get_qos_class_np(libc::pthread_self(), &mut class, std::ptr::null_mut()) };
+            class as u32
+        });
+        assert_eq!(class.join().unwrap(), libc::qos_class_t::QOS_CLASS_USER_INITIATED as u32);
+    }
+
+    #[test]
+    fn a_bulk_write_reaches_the_reader_in_reads_past_one_tty_buffer() {
+        let env = std::collections::BTreeMap::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]);
+        let argv = ["/bin/sh", "-c", "head -c 1048576 /dev/zero | tr '\\0' x"].map(String::from);
+        let (pty, mut child) = spawn_pty(&argv, &env, "/", 80, 24).unwrap();
+        let mut reader = pty.reader().unwrap();
+        let mut buf = vec![0u8; 64 * 1024];
+        let (mut total, mut largest) = (0, 0);
+        while total < 1 << 20 {
+            let n = reader.read(&mut buf).unwrap();
+            assert!(n > 0, "the output ended after {total} bytes");
+            total += n;
+            largest = largest.max(n);
+        }
+        assert!(largest > 4096, "largest read {largest} bytes");
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
     #[test]
     fn a_display_whose_server_is_gone_is_not_handed_out() {
         let sockets = dir("x11");
@@ -804,31 +835,68 @@ pub struct PtyIo {
 
 impl PtyIo {
     fn ready(&self, events: i16) -> io::Result<bool> {
+        self.ready_within(events, -1).map(|ready| ready.is_some())
+    }
+
+    fn ready_within(&self, events: i16, timeout_ms: i32) -> io::Result<Option<bool>> {
         let mut fds = [
             libc::pollfd { fd: self.master.as_raw_fd(), events, revents: 0 },
             libc::pollfd { fd: self.stop.as_raw_fd(), events: libc::POLLIN, revents: 0 },
         ];
-        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) } < 0 {
+        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout_ms) } < 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(fds[1].revents == 0)
+        Ok((fds[1].revents == 0).then_some(fds[0].revents != 0))
     }
 }
+
+// Ghostty's own reader (termio/Exec.zig) gathers so: a PTY read returns one tty buffer, 1 KiB on macOS.
+const BRIDGE_THRESHOLD: usize = 1024;
+const BRIDGE_SPINS: usize = 16;
+const BRIDGE_WAIT_MS: i32 = 1;
+const GATHER_BUDGET: std::time::Duration = std::time::Duration::from_millis(3);
 
 impl Read for PtyIo {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if buf.is_empty() {
             return Ok(0);
         }
-        loop {
-            if !self.ready(libc::POLLIN)? {
+        let mut filled = 0;
+        let mut spins = 0;
+        let mut bridging: Option<std::time::Instant> = None;
+        while filled < buf.len() {
+            if filled == 0 && !self.ready(libc::POLLIN)? {
                 return Ok(0);
             }
-            match self.master.read(buf) {
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
-                result => return result,
+            match self.master.read(&mut buf[filled..]) {
+                Ok(0) => break,
+                Ok(n) => {
+                    filled += n;
+                    spins = 0;
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    if filled == 0 {
+                        continue;
+                    }
+                    if filled < BRIDGE_THRESHOLD {
+                        break;
+                    }
+                    if spins < BRIDGE_SPINS {
+                        spins += 1;
+                        continue;
+                    }
+                    let start = *bridging.get_or_insert_with(std::time::Instant::now);
+                    if start.elapsed() >= GATHER_BUDGET
+                        || !matches!(self.ready_within(libc::POLLIN, BRIDGE_WAIT_MS), Ok(Some(true)))
+                    {
+                        break;
+                    }
+                }
+                Err(_) if filled > 0 => break,
+                Err(e) => return Err(e),
             }
         }
+        Ok(filled)
     }
 }
 

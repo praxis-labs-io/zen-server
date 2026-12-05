@@ -56,6 +56,29 @@ impl Parser {
         }
     }
 
+    /// Outside any sequence: text bytes change nothing here, so `skip_text` can take a run of them.
+    pub(super) fn at_ground(&self) -> bool {
+        self.state == 0
+    }
+
+    pub(super) fn skip_text(&mut self, text: &[u8]) {
+        debug_assert!(self.state == 0 && !text.contains(&0x1b));
+        if let Some(&last) = text.last() {
+            self.previous = last;
+        }
+    }
+
+    /// A whole CSI sequence met at ground, as `push` would take it byte by byte.
+    pub(super) fn skip_csi(&mut self, seq: &[u8]) {
+        debug_assert!(self.state == 0 && seq.starts_with(b"\x1b[") && seq.len() <= 64);
+        if seq == b"\x1b[200~" {
+            self.paste = true;
+        } else if seq == b"\x1b[201~" {
+            self.paste = false;
+        }
+        self.previous = seq[seq.len() - 1];
+    }
+
     pub(super) fn push(&mut self, byte: u8) -> Option<Vec<u8>> {
         match self.state {
             0 => {

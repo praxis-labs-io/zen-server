@@ -28,7 +28,10 @@ pub const WINDOW: usize = 256 * 1024;
 pub const MAX_PENDING: usize = 4 << 20;
 /// Replies kept for a client that stopped reading; past it, it is dropped.
 pub const MAX_CONTROL: usize = 64 << 20;
-const CHUNK: usize = 16 * 1024;
+// Each frame costs the viewer a wakeup and a credit back, so a stream alone sends large ones.
+const CHUNK: usize = 64 * 1024;
+// Streams sharing a link take turns, so another stream's echo never waits behind a large frame.
+const SHARED_CHUNK: usize = 16 * 1024;
 
 pub fn encode(channel: u32, kind: u8, payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(HEADER + payload.len());
@@ -331,7 +334,8 @@ impl Outbox {
             return Some(encode(channel, RESIZE, &size));
         }
         let boundary = s.resizes.front().map_or(usize::MAX, |(at, _)| *at);
-        let n = s.pending.len().min(s.credit).min(CHUNK).min(boundary);
+        let most = if ready.len() > 1 { SHARED_CHUNK } else { CHUNK };
+        let n = s.pending.len().min(s.credit).min(most).min(boundary);
         for (at, _) in &mut s.resizes {
             *at -= n;
         }
@@ -344,6 +348,29 @@ impl Outbox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streams_sharing_a_link_take_turns_in_frames_of_16_kib() {
+        let mut out = Outbox::default();
+        for channel in [1, 2] {
+            out.open(channel);
+            out.data(channel, &vec![b'a'; 64 * 1024]);
+        }
+        let first: Vec<(u32, usize)> = std::iter::from_fn(|| out.next_frame())
+            .take(4)
+            .map(|f| (u32::from_le_bytes(f[..4].try_into().unwrap()), f.len() - HEADER))
+            .collect();
+        assert_eq!(first, [(1, 16 * 1024), (2, 16 * 1024), (1, 16 * 1024), (2, 16 * 1024)]);
+    }
+
+    #[test]
+    fn bulk_output_reaches_a_viewer_in_frames_of_64_kib() {
+        let mut out = Outbox::default();
+        out.open(1);
+        out.data(1, &vec![b'a'; WINDOW]);
+        let sizes: Vec<usize> = std::iter::from_fn(|| out.next_frame()).map(|f| f.len() - HEADER).collect();
+        assert_eq!(sizes, vec![64 * 1024; WINDOW / (64 * 1024)]);
+    }
 
     #[test]
     fn resize_replaces_stalled_and_partially_sent_paints_atomically() {

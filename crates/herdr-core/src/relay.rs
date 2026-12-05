@@ -125,12 +125,32 @@ impl Relay {
     /// screen produced are left in it for the caller to send to the program.
     pub fn feed(&mut self, screen: &mut Screen, input: &[u8]) -> Vec<u8> {
         let mut out = Vec::with_capacity(input.len());
+        let mut shown = 0;
         let mut run = 0;
-        for (i, &b) in input.iter().enumerate() {
+        let mut i = 0;
+        while i < input.len() {
+            if self.held.is_empty() && self.graphics.at_ground() {
+                let text = input[i..].iter().position(|&b| b == ESC).unwrap_or(input.len() - i);
+                if text > 0 {
+                    self.graphics.skip_text(&input[i..i + text]);
+                    i += text;
+                    continue;
+                }
+                if let Some(seq) = non_query_csi(&input[i..]) {
+                    if let Some(on) = win32_input(seq) {
+                        self.win32_input = Some(on);
+                    }
+                    self.graphics.skip_csi(seq);
+                    i += seq.len();
+                    continue;
+                }
+            }
+            let b = input[i];
+            i += 1;
             let image = self.graphics.push(b);
             if self.held.is_empty() {
                 if b == ESC {
-                    pass(screen, &mut out, &input[run..i]);
+                    out.extend_from_slice(&input[run..i - 1]);
                     self.held.push(b);
                 }
                 continue;
@@ -139,24 +159,28 @@ impl Relay {
             if let Seq::Done { maybe_query } = self.judge() {
                 let seq = std::mem::take(&mut self.held);
                 if maybe_query {
+                    show(screen, &out, &mut shown);
                     let before = screen.pending_responses();
                     screen.write(&seq);
                     if screen.pending_responses() == before {
                         out.extend_from_slice(&seq); // not answered here: the viewer may
+                        shown = out.len();
                     }
                 } else {
                     if let Some(on) = win32_input(&seq) {
                         self.win32_input = Some(on);
                     }
+                    out.extend_from_slice(&seq);
                     if seq == b"\x1b_" {
+                        show(screen, &out, &mut shown);
                         self.apc = Some(screen.pending_responses());
                     }
-                    pass(screen, &mut out, &seq);
                     // An APC ends with ST; whatever the screen answered to it goes,
                     // and an answer means a viewer that shows images answers too.
                     if seq == b"\x1b\\"
                         && let Some(keep) = self.apc.take()
                     {
+                        show(screen, &out, &mut shown);
                         if screen.pending_responses() > keep
                             && let Some(image) = image.filter(|s| graphics::expects_answer(s))
                             && let Some(key) = graphics::key(&image)
@@ -174,12 +198,13 @@ impl Relay {
                         screen.drop_responses_after(keep);
                     }
                 }
-                run = i + 1;
+                run = i;
             }
         }
         if self.held.is_empty() {
-            pass(screen, &mut out, &input[run..]);
+            out.extend_from_slice(&input[run..]);
         }
+        show(screen, &out, &mut shown);
         out
     }
 
@@ -235,6 +260,12 @@ impl Relay {
     }
 }
 
+fn non_query_csi(bytes: &[u8]) -> Option<&[u8]> {
+    let rest = bytes.strip_prefix(b"\x1b[")?;
+    let end = rest.iter().take(MAX_CSI - 2).position(|b| (0x40..=0x7e).contains(b))?;
+    (!b"cnpqtu".contains(&rest[end])).then(|| &bytes[..end + 3])
+}
+
 pub(crate) fn da1_len(bytes: &[u8]) -> Option<usize> {
     let rest = bytes.strip_prefix(b"\x1b[?")?;
     let n = rest.iter().take_while(|b| b.is_ascii_digit() || **b == b';').count();
@@ -269,10 +300,11 @@ fn win32_input(seq: &[u8]) -> Option<bool> {
     params.split(|b| *b == b';').any(|p| p == b"9001").then_some(on)
 }
 
-fn pass(screen: &mut Screen, out: &mut Vec<u8>, bytes: &[u8]) {
-    if !bytes.is_empty() {
-        screen.write(bytes);
-        out.extend_from_slice(bytes);
+/// One screen write per run of output, as a direct pane parses it, instead of one per sequence.
+fn show(screen: &mut Screen, out: &[u8], shown: &mut usize) {
+    if *shown < out.len() {
+        screen.write(&out[*shown..]);
+        *shown = out.len();
     }
 }
 
@@ -301,6 +333,25 @@ mod tests {
             let replies = String::from_utf8_lossy(&screen.take_responses()).into_owned();
             assert!(replies.starts_with("\x1b[?62;22c\x1b]11;rgb:") && replies.ends_with("R"), "{replies:?}");
             assert_eq!(screen.title(), "title");
+        }
+    }
+
+    #[test]
+    fn whole_csi_sequences_still_set_bracketed_paste_and_win32_input() {
+        for split in [false, true] {
+            let mut screen = Screen::new(80, 24, 1 << 20);
+            let mut relay = Relay::default();
+            let image_in_a_paste_then_da1 =
+                b"\x1b[1mhi\x1b[0m\x1b[?9001h\x1b[200~\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[201~\x1b[c";
+            if split {
+                feed_bytewise(&mut relay, &mut screen, image_in_a_paste_then_da1)
+            } else {
+                relay.feed(&mut screen, image_in_a_paste_then_da1)
+            };
+            assert_eq!(relay.win32_input, Some(true), "split={split}");
+            let (now, wait) = relay.take_replies(&mut screen, true);
+            assert!(wait.is_none() && now.ends_with(b"\x1b[?62;22c"), "split={split}: {now:?}");
+            assert_eq!(screen.screen_rows()[0].trim_end(), "hi", "split={split}");
         }
     }
 
