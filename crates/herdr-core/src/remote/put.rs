@@ -112,7 +112,7 @@ pub(super) async fn forward(core: &Core, m: &Machine, params: Value) -> Result<V
                     let r = match tokio::time::timeout(2 * deadline, &mut call).await {
                         Ok(r) => r,
                         Err(_) => {
-                            let _ = writeln!(io::stderr(), "core: {name} never answered a piece: line given up");
+                            crate::log::line(format_args!("core: {name} never answered a piece: line given up"));
                             to.retired.notify_one();
                             call.await
                         }

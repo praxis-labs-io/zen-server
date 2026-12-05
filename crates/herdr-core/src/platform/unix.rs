@@ -257,6 +257,119 @@ mod nofile_tests {
     }
 }
 
+/// Whether this process's stderr is the log at `path`, or the file a rotation moved it to.
+pub fn stderr_is_log(path: &Path) -> bool {
+    is_log(2, path)
+}
+
+fn is_log(fd: i32, path: &Path) -> bool {
+    fd_is(fd, path) || fd_is(fd, &rotated(path))
+}
+
+fn rotated(path: &Path) -> PathBuf {
+    let mut kept = path.as_os_str().to_owned();
+    kept.push(".1");
+    kept.into()
+}
+
+fn fd_is(fd: i32, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(file) = std::fs::metadata(path) else { return false };
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    unsafe { libc::fstat(fd, &mut st) == 0 && st.st_dev as u64 == file.dev() && st.st_ino as u64 == file.ino() }
+}
+
+/// Past `max` bytes, stderr's file becomes `<path>.1` and stderr writes to a new `path`.
+pub fn cap_stderr(path: &Path, max: u64) {
+    cap(2, path, max);
+}
+
+// Two writers share a log across a handover: the file lock lets one move it, and the other then only follows.
+fn cap(fd: i32, path: &Path, max: u64) {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd, &mut st) } != 0 || (st.st_size as u64) <= max {
+        return;
+    }
+    unsafe { libc::flock(fd, libc::LOCK_EX) };
+    let moved = !fd_is(fd, path) || std::fs::rename(path, rotated(path)).is_ok();
+    let fresh = std::fs::OpenOptions::new().create(true).append(true).mode(0o644).open(path);
+    unsafe { libc::flock(fd, libc::LOCK_UN) };
+    if let (true, Ok(fresh)) = (moved, fresh) {
+        unsafe { libc::dup2(fresh.as_raw_fd(), fd) };
+    }
+}
+
+#[cfg(test)]
+mod log_cap_tests {
+    use super::*;
+
+    #[test]
+    fn a_file_past_its_cap_moves_aside_and_its_writer_starts_a_new_one() {
+        let dir = crate::test_tmp().join(format!("hc-log-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("core.log");
+        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&path).unwrap();
+        file.write_all(b"early\n").unwrap();
+        cap(file.as_raw_fd(), &path, 10);
+        assert!(!dir.join("core.log.1").exists(), "under its cap, it stays");
+        file.write_all(b"later than the cap\n").unwrap();
+        cap(file.as_raw_fd(), &path, 10);
+        file.write_all(b"after\n").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("core.log.1")).unwrap(), "early\nlater than the cap\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "after\n");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_second_writer_past_the_cap_follows_the_new_file_and_keeps_the_moved_one() {
+        let dir = crate::test_tmp().join(format!("hc-log-two-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("holder.log");
+        let open = || std::fs::OpenOptions::new().create(true).append(true).open(&path).unwrap();
+        let (mut old, mut new) = (open(), open());
+        old.write_all(b"history past the cap\n").unwrap();
+        cap(old.as_raw_fd(), &path, 10);
+        cap(new.as_raw_fd(), &path, 10);
+        new.write_all(b"new\n").unwrap();
+        old.write_all(b"old\n").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("holder.log.1")).unwrap(), "history past the cap\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\nold\n");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_writer_past_the_cap_waits_while_another_moves_the_log() {
+        let dir = crate::test_tmp().join(format!("hc-log-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("core.log");
+        std::fs::write(&path, b"history past the cap\n").unwrap();
+        let other = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let writer = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        assert_eq!(unsafe { libc::flock(other.as_raw_fd(), libc::LOCK_EX) }, 0);
+        let capping = std::thread::spawn(move || cap(writer.as_raw_fd(), &path, 10));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!dir.join("core.log.1").exists(), "moved the log while another writer held it");
+        unsafe { libc::flock(other.as_raw_fd(), libc::LOCK_UN) };
+        capping.join().unwrap();
+        assert!(dir.join("core.log.1").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_writer_left_on_the_moved_file_still_counts_as_the_log() {
+        let dir = crate::test_tmp().join(format!("hc-log-moved-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("holder.log");
+        let moved = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("holder.log.1")).unwrap();
+        std::fs::write(&path, b"").unwrap();
+        assert!(is_log(moved.as_raw_fd(), &path));
+        let elsewhere = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("other.log")).unwrap();
+        assert!(!is_log(elsewhere.as_raw_fd(), &path));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 /// Starts `cmd` in its own session (ending the terminal it was started from
 /// won't end it), stdin/stdout to /dev/null, stderr to `log`.
 pub fn spawn_detached(mut cmd: Command, log: std::fs::File) -> io::Result<()> {
