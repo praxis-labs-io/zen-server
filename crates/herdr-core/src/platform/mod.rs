@@ -133,10 +133,19 @@ pub fn prepare_core() {
 }
 
 /// Complete the holder's background-app registration before starting threads or terminals.
+/// Always false on Windows, whose logs are not capped.
+#[cfg(windows)]
+pub fn stderr_is_log(_path: &std::path::Path) -> bool {
+    false
+}
+
+#[cfg(windows)]
+pub fn cap_stderr(_path: &std::path::Path, _max: u64) {}
+
 pub fn prepare_holder() {
     #[cfg(target_os = "macos")]
     if let Err(error) = macos_appkit::check_in() {
-        eprintln!("holder: background app registration unavailable: {error}");
+        crate::log::line(format_args!("holder: background app registration unavailable: {error}"));
     }
 }
 

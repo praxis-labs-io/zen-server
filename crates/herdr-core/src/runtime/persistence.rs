@@ -1,6 +1,6 @@
 //! Ordered registry persistence, without disk IO on the core state lock.
 use crate::paths::write_atomic;
-use std::io::{self, Write};
+use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -47,7 +47,7 @@ impl RegistryWriter {
                     drop(pending);
                     let result = write(&bytes);
                     if let Err(e) = &result {
-                        let _ = writeln!(io::stderr(), "core: cannot save terminals: {e}");
+                        crate::log::line(format_args!("core: cannot save terminals: {e}"));
                     }
                     pending = mutex.lock().unwrap();
                     match result {

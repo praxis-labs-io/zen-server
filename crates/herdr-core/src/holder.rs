@@ -96,8 +96,10 @@ pub fn run(socket: std::path::PathBuf) -> io::Result<()> {
     platform::raise_nofile_limit();
     let paths = Paths::from_env().map_err(|e| io::Error::other(e.message))?;
     paths.create_dirs()?;
+    crate::log::init(&paths.state.join("holder.log"));
     // A taken path means another holder lives there; a stale file is removed by the core.
     let listener = platform::listen(&socket)?;
+    crate::log::line(format_args!("holder: started (pid {}) on {}", std::process::id(), socket.display()));
     let grace = std::env::var("HC_HOLDER_GRACE_MS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -126,7 +128,7 @@ pub fn run(socket: std::path::PathBuf) -> io::Result<()> {
         let stream = stream?;
         std::thread::spawn(move || {
             if let Err(e) = holder.serve(stream) {
-                let _ = writeln!(io::stderr(), "holder: core connection: {e}");
+                crate::log::line(format_args!("holder: core connection: {e}"));
             }
         });
     }
@@ -134,14 +136,15 @@ pub fn run(socket: std::path::PathBuf) -> io::Result<()> {
 }
 
 impl Holder {
-    fn exit(&self) -> ! {
+    fn exit(&self, held: usize) -> ! {
+        crate::log::line(format_args!("holder: exiting; terminals held: {held}"));
         platform::remove_endpoint(&self.socket);
         std::process::exit(0);
     }
 
     fn exit_if_drained(&self) {
         if self.draining.load(std::sync::atomic::Ordering::SeqCst) && self.lock().terms.is_empty() {
-            self.exit();
+            self.exit(0);
         }
     }
 
@@ -161,6 +164,7 @@ impl Holder {
     /// holds programs back for it; any other end cuts it off.
     fn core_gone(&self, st: &mut State, how: &'static str) {
         if let Some(core) = st.core.take() {
+            crate::log::line(format_args!("holder: the core left ({how}); terminals held: {}", st.terms.len()));
             match how {
                 "handover" => core.backlog.update(|b| *b = None),
                 _ => drop(core.stream.shutdown(std::net::Shutdown::Both)),
@@ -196,6 +200,11 @@ impl Holder {
                 self.core_gone(&mut st, "crash");
             }
             st.generation += 1;
+            crate::log::line(format_args!(
+                "holder: a core linked (generation {}, terminals held: {})",
+                st.generation,
+                st.terms.len()
+            ));
             let mut ids: Vec<u32> = st.terms.keys().copied().collect();
             ids.sort();
             let legacy_handover = !hello.tail_offsets && st.previous == "handover";
@@ -320,11 +329,12 @@ impl Holder {
                         }
                         self.to_core(&mut st, &proto::frame(proto::BYE, 0, &[]));
                         let backlog = st.core.as_ref().map(|c| c.backlog.clone());
+                        let held = st.terms.len();
                         drop(st);
                         if let Some(backlog) = backlog {
                             backlog.wait(0, Duration::from_secs(5));
                         }
-                        self.exit();
+                        self.exit(held);
                     }
                     self.to_core(&mut st, &proto::frame(proto::BYE, 0, &[]));
                     self.core_gone(&mut st, "handover");
@@ -355,7 +365,7 @@ impl Holder {
         let frame = match started {
             Err(e) => {
                 let error = format!("cannot start {:?}: {e}", spec.argv.first().map_or("", |s| s.as_str()));
-                let _ = writeln!(io::stderr(), "holder: {}: {error}", crate::terminals::address(id));
+                crate::log::line(format_args!("holder: {}: {error}", crate::terminals::address(id)));
                 proto::json_frame(proto::SPAWN_FAILED, id, &proto::SpawnFailed { error })
             }
             Ok((reader, mut writer, pty, child)) => {
@@ -434,11 +444,17 @@ impl Holder {
         let (code, signal) = match platform::wait(&mut child) {
             Ok(ended) => ended,
             Err(e) => {
-                let _ = writeln!(io::stderr(), "holder: wait {}: {e}", crate::terminals::address(id));
+                crate::log::line(format_args!("holder: wait {}: {e}", crate::terminals::address(id)));
                 return;
             }
         };
         let exit = Exit { code, signal };
+        crate::log::line(format_args!(
+            "holder: {} exited, code {}, signal {}",
+            crate::terminals::address(id),
+            code.map_or_else(|| "none".into(), |c| c.to_string()),
+            signal.map_or_else(|| "none".into(), |s| s.to_string())
+        ));
         let exited = Instant::now();
         let mut st = self.lock();
         while let Some(t) = st.terms.get(&id).filter(|t| !t.reader_done) {
@@ -469,7 +485,7 @@ impl Holder {
                 continue;
             }
             if st.terms.is_empty() {
-                self.exit();
+                self.exit(0);
             }
             let now = Instant::now();
             st.restarts.retain(|t| now.duration_since(*t) < Duration::from_secs(300));
@@ -477,15 +493,17 @@ impl Holder {
             if st.restarts.last().is_some_and(|t| now.duration_since(*t) < backoff.min(Duration::from_secs(60))) {
                 continue;
             }
+            let waited = st.core_left.elapsed();
             st.restarts.push(now);
             st.core_left = now;
             drop(st);
             if !platform::holder_can_start_core(self.login_session) {
-                let _ = writeln!(io::stderr(), "holder: original GUI login unavailable; waiting for a fresh launcher");
+                crate::log::line("holder: original GUI login unavailable; waiting for a fresh launcher");
                 continue;
             }
+            crate::log::line(format_args!("holder: no core for {} ms, starting one", waited.as_millis()));
             if let Err(e) = crate::client::spawn_core(&self.paths) {
-                let _ = writeln!(io::stderr(), "holder: cannot start core: {e:?}");
+                crate::log::line(format_args!("holder: cannot start core: {e:?}"));
             }
         }
     }

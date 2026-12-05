@@ -110,6 +110,14 @@ impl Core {
             }
             out.data(channel, &paint);
         });
+        drop(st);
+        crate::log::line(format_args!(
+            "core: a {} attached to {} at {}x{}, channel {channel}",
+            if req.observe { "observer" } else { "viewer" },
+            crate::terminals::address(id),
+            req.size.0,
+            req.size.1
+        ));
         Ok(channel)
     }
 
@@ -372,11 +380,15 @@ impl Core {
         let mut st = self.lock();
         self.unsubscribe(&mut st, conn, channel);
         let mut touched = Vec::new();
+        let mut left = Vec::new();
         for (id, vs) in st.viewers.iter_mut() {
             let mut typing_left = false;
             vs.retain(|v| {
                 let leaves = Arc::ptr_eq(&v.conn, conn) && channel.is_none_or(|c| c == v.channel);
                 typing_left |= leaves && !v.observe;
+                if leaves {
+                    left.push((*id, v.channel, v.observe));
+                }
                 !leaves
             });
             if typing_left {
@@ -386,6 +398,14 @@ impl Core {
         st.viewers.retain(|_, vs| !vs.is_empty());
         for id in touched {
             self.apply_size(&mut st, id);
+        }
+        drop(st);
+        for (id, channel, observe) in left {
+            crate::log::line(format_args!(
+                "core: a {} left {}, channel {channel}",
+                if observe { "observer" } else { "viewer" },
+                crate::terminals::address(id)
+            ));
         }
     }
 
