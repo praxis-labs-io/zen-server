@@ -760,7 +760,8 @@ impl Terminal {
     /// The hard-wrapped paint skips empty cells, so a wrap rejoined over one wraps at another cell.
     fn joins(&self, (tag, y): (i32, u32), (next_tag, next_y): (i32, u32)) -> bool {
         let last = self.size().0.saturating_sub(1);
-        let spacer_head = self.cell_data(tag, last, y, ffi::CELL_DATA_WIDE) == Some(ffi::CELL_WIDE_SPACER_HEAD);
+        let spacer_head =
+            self.cell(tag, last, y).and_then(|c| cell_data(c, ffi::CELL_DATA_WIDE)) == Some(ffi::CELL_WIDE_SPACER_HEAD);
         self.row_flag(tag, y, ffi::ROW_DATA_WRAP)
             && self.cell_written(tag, last, y)
             && (!spacer_head || self.cell_written(tag, last.saturating_sub(1), y))
@@ -772,22 +773,20 @@ impl Terminal {
     }
 
     fn cell_written(&self, tag: i32, x: u16, y: u32) -> bool {
-        if self.grid_ref(tag, x, y).is_none() {
-            return true;
-        }
-        self.cell_data(tag, x, y, ffi::CELL_DATA_HAS_TEXT) == Some(true)
-            || self.cell_data(tag, x, y, ffi::CELL_DATA_HAS_STYLING) == Some(true)
-            || self.cell_data(tag, x, y, ffi::CELL_DATA_WIDE).is_some_and(|wide: i32| wide != 0)
+        let Some(grid) = self.grid_ref(tag, x, y) else { return true };
+        let Some(cell) = Self::grid_cell(&grid) else { return false };
+        cell_data(cell, ffi::CELL_DATA_HAS_TEXT) == Some(true)
+            || cell_data(cell, ffi::CELL_DATA_HAS_STYLING) == Some(true)
+            || cell_data(cell, ffi::CELL_DATA_WIDE).is_some_and(|wide: i32| wide != 0)
     }
 
-    fn cell_data<T: Default>(&self, tag: i32, x: u16, y: u32, data: i32) -> Option<T> {
-        let grid = self.grid_ref(tag, x, y)?;
-        let (mut cell, mut value) = (0u64, T::default());
-        let read = unsafe {
-            ffi::ghostty_grid_ref_cell(&grid, &mut cell) == ffi::SUCCESS
-                && ffi::ghostty_cell_get(cell, data, (&raw mut value).cast()) == ffi::SUCCESS
-        };
-        read.then_some(value)
+    fn cell(&self, tag: i32, x: u16, y: u32) -> Option<u64> {
+        Self::grid_cell(&self.grid_ref(tag, x, y)?)
+    }
+
+    fn grid_cell(grid: &ffi::GridRef) -> Option<u64> {
+        let mut cell = 0u64;
+        (unsafe { ffi::ghostty_grid_ref_cell(grid, &mut cell) } == ffi::SUCCESS).then_some(cell)
     }
 
     fn history_rows(&self) -> u32 {
@@ -1000,6 +999,11 @@ impl Drop for Terminal {
     fn drop(&mut self) {
         unsafe { ffi::ghostty_terminal_free(self.raw) }
     }
+}
+
+fn cell_data<T: Default>(cell: u64, data: i32) -> Option<T> {
+    let mut value = T::default();
+    (unsafe { ffi::ghostty_cell_get(cell, data, (&raw mut value).cast()) } == ffi::SUCCESS).then_some(value)
 }
 
 /// Hard-wrapped VT output has one CRLF per row boundary and none in a cell.
