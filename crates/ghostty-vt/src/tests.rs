@@ -468,6 +468,36 @@ fn a_wrap_with_empty_cells_at_its_edge_repaints_with_hard_breaks_in_its_part_onl
     assert!(viewer.plain_text().ends_with("\n$ 1234567"), "the screen still rejoins: {:?}", viewer.plain_text());
 }
 
+#[test]
+fn a_wrap_with_empty_edge_cells_leaves_the_other_wraps_soft() {
+    for (rows, history) in [(8, 0), (3, 100)] {
+        let mut source = Terminal::new(40, rows, 1 << 20);
+        source.write(b"% \x1b[33Cright\r\n");
+        source.write(&[b'x'; 70]);
+        source.resize(20, rows);
+        let mut viewer = Terminal::new(20, rows, 1 << 20);
+        viewer.write(&source.paint_with_reflow(history, true));
+        assert_eq!(viewer.screen_rows(), source.screen_rows(), "{rows} rows");
+        viewer.resize(80, rows);
+        let text = viewer.plain_text();
+        assert!(text.ends_with(&format!("\n{}", "x".repeat(70))), "{rows} rows with {history} history: {text:?}");
+    }
+}
+
+#[test]
+fn a_wide_character_wrapped_past_an_empty_cell_keeps_its_row() {
+    for (lead, joined) in [(&b"\x1b[39C"[..], false), (&[b'x'; 39][..], true)] {
+        let mut source = Terminal::new(40, 3, 1 << 20);
+        source.write(lead);
+        source.write("界z".as_bytes());
+        let mut viewer = Terminal::new(40, 3, 1 << 20);
+        viewer.write(&source.paint_with_reflow(0, true));
+        assert_eq!(viewer.screen_rows(), source.screen_rows(), "joined {joined}");
+        viewer.resize(80, 3);
+        assert_eq!(viewer.plain_text().lines().count() == 1, joined, "{:?}", viewer.plain_text());
+    }
+}
+
 unsafe extern "C" {
     fn ghostty_kitty_graphics_get(graphics: *mut c_void, data: i32, out: *mut c_void) -> i32;
     fn ghostty_kitty_graphics_placement_iterator_new(alloc: *const c_void, out: *mut *mut c_void) -> i32;
