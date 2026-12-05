@@ -59,7 +59,7 @@ mod tests {
 
     #[test]
     fn a_log_file_that_is_not_stderr_is_never_capped() {
-        let path = crate::test_tmp().join(format!("hc-log-not-stderr-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("hc-log-not-stderr-{}", std::process::id()));
         std::fs::write(&path, b"").unwrap();
         init(&path);
         assert!(CAPPED.lock().unwrap().is_none(), "a core started from a terminal never moves its log");
