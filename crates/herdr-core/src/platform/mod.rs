@@ -54,6 +54,15 @@ pub(crate) fn resume_executable() -> std::io::Result<std::path::PathBuf> {
     Err(std::io::ErrorKind::NotFound.into())
 }
 
+/// Runs the calling thread at the class a terminal app gives its own PTY reader and parser, so the
+/// output path keeps a performance core while other work competes for it.
+pub fn prioritize_output_thread() {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INITIATED, 0);
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod linux_login;
 #[cfg(target_os = "linux")]

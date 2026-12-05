@@ -395,6 +395,7 @@ impl Holder {
 
     /// Always reads, core or not, so programs never stall on a full PTY.
     fn pump(&self, id: u32, mut reader: impl Read) {
+        platform::prioritize_output_thread();
         let mut buf = vec![0u8; 64 * 1024];
         loop {
             let n = match reader.read(&mut buf) {

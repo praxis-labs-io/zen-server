@@ -433,6 +433,18 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_output_thread_runs_at_the_class_a_terminal_reads_its_pty_at() {
+        let class = std::thread::spawn(|| {
+            crate::platform::prioritize_output_thread();
+            let mut class = libc::qos_class_t::QOS_CLASS_UNSPECIFIED;
+            unsafe { libc::pthread_get_qos_class_np(libc::pthread_self(), &mut class, std::ptr::null_mut()) };
+            class as u32
+        });
+        assert_eq!(class.join().unwrap(), libc::qos_class_t::QOS_CLASS_USER_INITIATED as u32);
+    }
+
     #[test]
     fn a_bulk_write_reaches_the_reader_in_reads_far_past_one_kib() {
         let env = std::collections::BTreeMap::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]);
