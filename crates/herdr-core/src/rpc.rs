@@ -208,3 +208,17 @@ macro_rules! methods {
     };
 }
 pub(crate) use methods;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removed_survives_the_wire_and_an_older_error_reads_without_it() {
+        let mut removed = RpcError::new("not_found", "gone", "");
+        removed.removed = true;
+        assert!(RpcError::from_json(&removed.to_json()).removed);
+        let older = json!({"code": -32000, "message": "no terminal", "data": {"kind": "not_found", "hint": ""}});
+        assert!(!RpcError::from_json(&older).removed);
+    }
+}
