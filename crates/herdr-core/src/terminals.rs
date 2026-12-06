@@ -325,17 +325,22 @@ impl Registry {
     }
 
     /// An id means that terminal forever; a name means whoever holds it now,
-    /// else the most recent finished terminal that had it.
+    /// else the most recent finished terminal that had it. An id this registry
+    /// gave out and no longer holds is `not_found` with `removed`: only a
+    /// finished or never-started terminal is ever removed.
     pub fn resolve(&self, local: &str) -> Result<u32, RpcError> {
-        let found = match parse_id(local) {
+        let id = parse_id(local);
+        let found = match id {
             Some(id) => self.terminals.get(&id),
             None => self
                 .live_named(local)
                 .or_else(|| self.terminals.values().rev().find(|t| t.name.as_deref() == Some(local))),
         };
-        found
-            .map(Terminal::id)
-            .ok_or_else(|| RpcError::new("not_found", format!("no terminal {local:?}"), "see `hc ls --all`"))
+        found.map(Terminal::id).ok_or_else(|| {
+            let mut err = RpcError::new("not_found", format!("no terminal {local:?}"), "see `hc ls --all`");
+            err.removed = id.is_some_and(|id| id < self.next_id);
+            err
+        })
     }
 
     pub fn finish(&mut self, id: u32, code: Option<i32>, signal: Option<i32>, reason: &str, now_ms: u64) {
@@ -544,6 +549,21 @@ mod tests {
         r.terminals.remove(&b);
         assert_eq!(r.create(new(None), 3).unwrap(), b + 1);
         assert_eq!(r.resolve("t99").unwrap_err().kind, "not_found");
+    }
+
+    #[test]
+    fn an_issued_id_without_a_record_reads_as_removed() {
+        let mut r = Registry::default();
+        let id = r.create(new(Some("w")), 0).unwrap();
+        r.finish(id, Some(0), None, "exited", 1);
+        for gone in r.expired(RETAIN_MS * 2) {
+            r.terminals.remove(&gone);
+        }
+        let removed = r.resolve(&address(id)).unwrap_err();
+        assert_eq!((removed.kind.as_str(), removed.removed), ("not_found", true));
+        let never = r.resolve(&address(id + 1)).unwrap_err();
+        assert_eq!((never.kind.as_str(), never.removed), ("not_found", false));
+        assert!(!r.resolve("w").unwrap_err().removed, "a name may never have been used");
     }
 
     #[test]
