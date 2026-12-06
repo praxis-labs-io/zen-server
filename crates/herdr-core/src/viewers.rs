@@ -28,6 +28,8 @@ pub struct Display {
     pub cursor: Option<String>,
     /// Cell size in pixels: `[width, height]`.
     pub cell: Option<[u32; 2]>,
+    /// Palette colors as `#rrggbb`, from index 0; later indices keep the built-in palette.
+    pub palette: Option<Vec<String>>,
 }
 
 pub struct Viewer {
@@ -48,12 +50,20 @@ pub struct Viewer {
 impl Display {
     /// Answer the program's color and cell-size queries with these facts.
     pub(crate) fn apply(&self, screen: &mut ghostty_vt::Terminal) {
-        screen.set_display(rgb(&self.fg), rgb(&self.bg), rgb(&self.cursor), self.cell.map(|[w, h]| (w, h)));
+        if let Some(palette) = &self.palette {
+            screen.set_palette(&palette.iter().take(256).map_while(|c| rgb(Some(c))).collect::<Vec<_>>());
+        }
+        screen.set_display(
+            rgb(self.fg.as_deref()),
+            rgb(self.bg.as_deref()),
+            rgb(self.cursor.as_deref()),
+            self.cell.map(|[w, h]| (w, h)),
+        );
     }
 }
 
-fn rgb(hex: &Option<String>) -> Option<Rgb> {
-    let hex = hex.as_deref()?.strip_prefix('#')?;
+fn rgb(hex: Option<&str>) -> Option<Rgb> {
+    let hex = hex?.strip_prefix('#')?;
     let n = u32::from_str_radix(hex, 16).ok().filter(|_| hex.len() == 6)?;
     Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
 }
@@ -348,6 +358,7 @@ impl Core {
         v.display.bg = display.bg.or(v.display.bg.take());
         v.display.cursor = display.cursor.or(v.display.cursor.take());
         v.display.cell = display.cell.or(v.display.cell);
+        v.display.palette = display.palette.or(v.display.palette.take());
         let display = st.viewers[&id]
             .iter()
             .filter(|v| !v.observe)
