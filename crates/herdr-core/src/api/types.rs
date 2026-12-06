@@ -255,6 +255,11 @@ pub struct RunParams {
     #[arg(skip)]
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// With `keep`: the shell, as argv, that comes back when the program is
+    /// lost without a resume command (default: config `shell`, read then).
+    #[arg(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restart_shell: Option<Vec<String>>,
     /// Labels, key=value (repeatable).
     #[arg(long = "label", value_name = "K=V")]
     #[serde(default, with = "label_map")]

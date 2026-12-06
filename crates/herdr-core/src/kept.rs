@@ -59,7 +59,7 @@ impl Core {
             crate::log::line(format_args!("core: kept terminals waiting for a holder: {e}"));
             return;
         }
-        let (shell, restore_screen) = match crate::config::load(&self.paths.config)
+        let (configured, restore_screen) = match crate::config::load(&self.paths.config)
             .and_then(|settings| settings.shell().map(|shell| (shell, settings.restore_screen.unwrap_or(false))))
         {
             Ok(settings) => settings,
@@ -88,6 +88,7 @@ impl Core {
             let Some(holder) = st.current() else { break };
             let instance = holder.instance.clone();
             let t = st.reg.terminals.get_mut(&id).expect("pending");
+            let shell = t.restart_shell.clone().unwrap_or_else(|| configured.clone());
             let env = crate::api::child_env(base_env.clone(), t.restart_env.clone());
             t.identity = crate::api::terminal_identity(&env);
             let cwd = t
@@ -100,11 +101,11 @@ impl Core {
                     env.get("HOME").or_else(|| env.get("USERPROFILE")).cloned().unwrap_or_else(|| "/".into())
                 });
             let mut resume = crate::resume::Resume::new(&self.paths.state);
-            let attempt = t
-                .resume
-                .take()
-                .filter(|_| resume.is_some())
-                .and_then(|old| old.prepare(&self.paths.state, id, &shell, &cwd));
+            let attempt = t.resume.take().filter(|_| resume.is_some()).and_then(|old| {
+                // The resume launcher takes only plain shell options, which a caller's restart shell may not be.
+                old.prepare(&self.paths.state, id, &shell, &cwd)
+                    .or_else(|| old.prepare(&self.paths.state, id, &configured, &cwd))
+            });
             let (launch, argv, cwd) = match attempt {
                 Some((file, argv, cwd)) => (Some(file), argv, cwd),
                 None => (None, shell.clone(), cwd),

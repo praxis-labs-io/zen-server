@@ -93,6 +93,9 @@ pub(super) async fn start(
     p: RunParams,
     template: Option<crate::templates::Template>,
 ) -> Result<Terminal, RpcError> {
+    if p.restart_shell.as_ref().is_some_and(|argv| argv.first().is_none_or(|exe| exe.is_empty())) {
+        return Err(RpcError::invalid_params("restart_shell: give an executable and optional arguments"));
+    }
     not_stopping(&core.lock())?;
     core.ensure_holder().await.map_err(|e| {
         RpcError::new(
@@ -166,6 +169,7 @@ pub(super) async fn start(
         terminal.scope = Some(scope);
         terminal.resume = resume;
         terminal.restart_env = p.env;
+        terminal.restart_shell = p.restart_shell;
         terminal.holder = Some(instance);
         let (tx, rx) = tokio::sync::oneshot::channel();
         st.pending.insert(id, tx);
