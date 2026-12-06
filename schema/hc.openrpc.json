@@ -1959,6 +1959,21 @@
           }
         },
         {
+          "description": "With `keep`: the shell, as argv, that comes back when the program is\nlost without a resume command (default: config `shell`, read then).",
+          "name": "restart_shell",
+          "required": false,
+          "schema": {
+            "description": "With `keep`: the shell, as argv, that comes back when the program is\nlost without a resume command (default: config `shell`, read then).",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        {
           "description": "Remove it right after it exits (once a waiting parent has the exit code).",
           "name": "rm",
           "required": false,

@@ -88,6 +88,7 @@ impl Core {
             let Some(holder) = st.current() else { break };
             let instance = holder.instance.clone();
             let t = st.reg.terminals.get_mut(&id).expect("pending");
+            let shell = t.restart_shell.clone().unwrap_or_else(|| shell.clone());
             let env = crate::api::child_env(base_env.clone(), t.restart_env.clone());
             t.identity = crate::api::terminal_identity(&env);
             let cwd = t

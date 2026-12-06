@@ -26,6 +26,9 @@ pub struct Terminal {
     /// Only caller overrides, never the inherited core environment.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub restart_env: BTreeMap<String, String>,
+    /// The caller's shell for a recovery without a resume command; none means config `shell`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restart_shell: Option<Vec<String>>,
     #[serde(default)]
     pub restart_after_ms: u64,
     #[serde(default)]
@@ -272,6 +275,7 @@ impl Registry {
                 keep: new.keep,
                 last_cwd: None,
                 restart_env: BTreeMap::new(),
+                restart_shell: None,
                 restart_after_ms: 0,
                 restart_delay_ms: 0,
                 program_started_ms: None,
@@ -435,6 +439,7 @@ const PRIVATE: &[&str] = &[
     "afar",
     "last_cwd",
     "restart_env",
+    "restart_shell",
     "restart_after_ms",
     "restart_delay_ms",
     "program_started_ms",

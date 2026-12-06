@@ -93,6 +93,36 @@ fn kept_terminal_survives_core_crash_and_recovers_if_its_holder_is_also_lost() {
 }
 
 #[test]
+fn lost_kept_terminal_comes_back_in_the_restart_shell_its_run_named() {
+    let s = Session::new();
+    let config = s.root.join("config/herdr-core/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, r#"shell = ["/bin/sh", "-c", "echo configured-shell; exec /bin/sh"]"#).unwrap();
+    s.json(&["server", "start"]);
+    let mut conn = s.connect();
+    let bad =
+        conn.call(1, "terminal.run", serde_json::json!({"argv": ["sleep", "100"], "keep": true, "restart_shell": []}));
+    assert_eq!(bad["error"]["data"]["kind"], "invalid_params", "{bad}");
+    let started = conn.call(
+        2,
+        "terminal.run",
+        serde_json::json!({
+            "argv": ["sleep", "100"], "keep": true,
+            "restart_shell": ["/bin/sh", "-c", "echo own-shell:$0; exec /bin/sh", "given-arg"]
+        }),
+    );
+    let t = started["result"]["address"].as_str().unwrap().to_string();
+    let old = get(&s, &t)["pid"].as_i64().unwrap();
+    let holder = s.json(&["server", "status"])["holder"]["pid"].as_i64().unwrap();
+    unsafe {
+        libc::kill(holder as i32, libc::SIGKILL);
+    }
+    wait_until("replacement shell", || get(&s, &t)["pid"].as_i64().is_some_and(|p| p != old));
+    wait_until("its own restart shell", || text(&s, &t).contains("own-shell:given-arg"));
+    assert!(!text(&s, &t).contains("configured-shell"));
+}
+
+#[test]
 fn failed_shell_restart_stays_live_and_retries() {
     use std::os::unix::fs::PermissionsExt;
     let mut s = Session::new();
