@@ -9,14 +9,16 @@ pub struct RpcError {
     pub kind: String,
     pub message: String,
     pub hint: String,
+    /// `not_found` for a terminal this core ran and then removed: its program ended.
+    pub removed: bool,
 }
 
 impl RpcError {
     pub fn new(kind: &str, message: impl Into<String>, hint: impl Into<String>) -> Self {
-        RpcError { code: -32000, kind: kind.into(), message: message.into(), hint: hint.into() }
+        RpcError { code: -32000, kind: kind.into(), message: message.into(), hint: hint.into(), removed: false }
     }
     fn protocol(code: i64, kind: &str, message: impl Into<String>) -> Self {
-        RpcError { code, kind: kind.into(), message: message.into(), hint: "see `hc schema`".into() }
+        RpcError { code, kind: kind.into(), message: message.into(), hint: "see `hc schema`".into(), removed: false }
     }
     pub fn parse_error(message: impl Into<String>) -> Self {
         Self::protocol(-32700, "parse_error", message)
@@ -35,11 +37,15 @@ impl RpcError {
         self
     }
     pub fn internal(message: impl Into<String>) -> Self {
-        RpcError { code: -32603, kind: "internal".into(), message: message.into(), hint: String::new() }
+        RpcError { code: -32603, kind: "internal".into(), message: message.into(), hint: String::new(), removed: false }
     }
 
     pub fn to_json(&self) -> Value {
-        json!({"code": self.code, "message": self.message, "data": {"kind": self.kind, "hint": self.hint}})
+        let mut v = json!({"code": self.code, "message": self.message, "data": {"kind": self.kind, "hint": self.hint}});
+        if self.removed {
+            v["data"]["removed"] = json!(true);
+        }
+        v
     }
 
     pub fn from_json(v: &Value) -> RpcError {
@@ -48,6 +54,7 @@ impl RpcError {
             kind: v["data"]["kind"].as_str().unwrap_or("internal").into(),
             message: v["message"].as_str().unwrap_or_default().into(),
             hint: v["data"]["hint"].as_str().unwrap_or_default().into(),
+            removed: v["data"]["removed"].as_bool().unwrap_or_default(),
         }
     }
 
@@ -201,3 +208,17 @@ macro_rules! methods {
     };
 }
 pub(crate) use methods;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removed_survives_the_wire_and_an_older_error_reads_without_it() {
+        let mut removed = RpcError::new("not_found", "gone", "");
+        removed.removed = true;
+        assert!(RpcError::from_json(&removed.to_json()).removed);
+        let older = json!({"code": -32000, "message": "no terminal", "data": {"kind": "not_found", "hint": ""}});
+        assert!(!RpcError::from_json(&older).removed);
+    }
+}

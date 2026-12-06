@@ -49,6 +49,7 @@ mod ffi {
     pub const OPT_COLOR_FOREGROUND: i32 = 11;
     pub const OPT_COLOR_BACKGROUND: i32 = 12;
     pub const OPT_COLOR_CURSOR: i32 = 13;
+    pub const OPT_COLOR_PALETTE: i32 = 14;
     pub const OPT_SCROLLBACK_MAX_BYTES: i32 = 27;
     pub const OPT_CONTINUATION_MAX_BYTES: i32 = 31;
     pub const OPT_MODE_DEFAULT: i32 = 33;
@@ -60,6 +61,7 @@ mod ffi {
     pub const DATA_COLOR_FOREGROUND_DEFAULT: i32 = 22;
     pub const DATA_COLOR_BACKGROUND_DEFAULT: i32 = 23;
     pub const DATA_COLOR_CURSOR_DEFAULT: i32 = 24;
+    pub const DATA_COLOR_PALETTE_DEFAULT: i32 = 25;
     pub const DATA_MODE: i32 = 37;
     pub const DATA_CURSOR_AT_PROMPT: i32 = 39;
     pub const ROW_DATA_SEMANTIC_PROMPT: i32 = 6;
@@ -635,6 +637,18 @@ impl Terminal {
                 self.hooks.responses.extend_from_slice(&buf[..len]);
             }
         }
+    }
+
+    /// A viewer's palette: `colors` replace indices from 0, and the rest keep Ghostty's built-in palette.
+    /// It answers OSC 4 queries and sends no mode 2031 report.
+    pub fn set_palette(&mut self, colors: &[Rgb]) {
+        unsafe { ffi::ghostty_terminal_set(self.raw, ffi::OPT_COLOR_PALETTE, ptr::null()) };
+        let mut palette: [Rgb; 256] = [[0; 3]; 256];
+        unsafe { ffi::ghostty_terminal_get(self.raw, ffi::DATA_COLOR_PALETTE_DEFAULT, palette.as_mut_ptr().cast()) };
+        for (slot, color) in palette.iter_mut().zip(colors) {
+            *slot = *color;
+        }
+        unsafe { ffi::ghostty_terminal_set(self.raw, ffi::OPT_COLOR_PALETTE, palette.as_ptr().cast()) };
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) {

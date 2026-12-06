@@ -114,6 +114,27 @@ fn finished_terminals_expire_even_when_nothing_else_happens() {
 }
 
 #[test]
+fn a_removed_id_reads_as_removed_over_the_cli_and_rpc_and_a_never_issued_one_does_not() {
+    let mut s = Session::new();
+    s.env.push(("HC_RETAIN_MS".into(), "300".into()));
+    s.json(&["server", "start"]);
+    let t = run(&s, &["true"]);
+    wait_until("finished terminal expired", || {
+        let all = s.json(&["ls", "--all"]);
+        !all["terminals"].as_array().unwrap().iter().any(|record| record["address"] == t)
+    });
+    let (code, err) = s.err(&["--json", "get", &t]);
+    assert_eq!((code, &err["error"]["kind"], &err["error"]["removed"]), (3, &"not_found".into(), &true.into()));
+    let mut conn = s.connect();
+    let reply = conn.call(1, "terminal.get", serde_json::json!({"terminal": t}));
+    assert_eq!(reply["error"]["data"]["kind"], "not_found");
+    assert_eq!(reply["error"]["data"]["removed"], true);
+    let never = conn.call(2, "terminal.get", serde_json::json!({"terminal": "t9z"}));
+    assert_eq!(never["error"]["data"]["kind"], "not_found");
+    assert!(never["error"]["data"].get("removed").is_none(), "{never}");
+}
+
+#[test]
 fn the_public_record_shows_facts_not_bookkeeping() {
     let s = Session::new();
     let t = run(&s, &["sh", "-c", "echo hi; sleep 100"]);

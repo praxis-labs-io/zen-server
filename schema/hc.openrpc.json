@@ -90,6 +90,16 @@
               "string",
               "null"
             ]
+          },
+          "palette": {
+            "description": "Palette colors as `#rrggbb`, from index 0; later indices keep the built-in palette.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "type": "object"
@@ -2506,7 +2516,8 @@
               "bg": null,
               "cell": null,
               "cursor": null,
-              "fg": null
+              "fg": null,
+              "palette": null
             },
             "description": "The viewer's own colors and cell size, used to answer display queries."
           }
