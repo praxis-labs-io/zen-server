@@ -272,7 +272,9 @@ paths start at your current folder. Prefer explicit paths for remote work.
 - `hc keep <t>` (or `run --keep`) brings back a lost terminal in place.
   It uses the running program's OSC 7577 resume command when available,
   and starts a shell otherwise: the API run's `restart_shell` argv if it gave
-  one, else the configured shell. Windows resume requires PowerShell.
+  one, else the configured shell. A resume starts through that shell when its
+  only options are login and interactive, else through the configured shell.
+  Windows resume requires PowerShell.
   Resume requires an unelevated core and a private state directory. On Windows the state directory must be inside the user profile.
   Windows passes the resolved program path as `argv[0]`.
   On Windows a program started as the terminal's first process comes back inside PowerShell from its second resume on.

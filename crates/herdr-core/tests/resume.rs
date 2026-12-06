@@ -322,6 +322,29 @@ fn restart_preserves_the_program_and_stop_restores_a_first_process() {
 }
 
 #[test]
+fn a_restart_shell_the_launcher_cannot_take_still_resumes_the_program() {
+    if !can_resume() {
+        return;
+    }
+    let f = Fixture::new(bash());
+    let s = &f.session;
+    s.json(&["server", "start"]);
+    let started = s.connect().call(
+        1,
+        "terminal.run",
+        serde_json::json!({
+            "argv": [f.reporter, "normal"], "keep": true, "cwd": s.root,
+            "restart_shell": ["/bin/bash", "--posix", "-l", "-i"]
+        }),
+    );
+    let t = started["result"]["address"].as_str().unwrap().to_string();
+    wait_until("report reached core", || text(s, &t).contains("REPORT_WRITTEN"));
+    wait_until("saved command", || f.has_word(&t));
+    f.holder_loss(&t);
+    f.verify_resume(&t);
+}
+
+#[test]
 fn explicit_clear_and_unseen_clear_on_adoption_remove_the_resume_command() {
     if !can_resume() {
         return;
