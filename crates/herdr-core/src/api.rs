@@ -186,7 +186,10 @@ fn resolve(core: &Core, address: &str) -> Result<u32, RpcError> {
 
 fn record(core: &Core, id: u32) -> Result<Terminal, RpcError> {
     core.lock().reg.terminals.get(&id).cloned().ok_or_else(|| {
-        RpcError::new("not_found", format!("{} was removed", crate::terminals::address(id)), "see `hc ls --all`")
+        let mut err =
+            RpcError::new("not_found", format!("{} was removed", crate::terminals::address(id)), "see `hc ls --all`");
+        err.removed = true;
+        err
     })
 }
 
