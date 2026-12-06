@@ -44,6 +44,21 @@ fn display_changes_report_to_subscribers_and_queries_use_the_latest_facts() {
 }
 
 #[test]
+fn a_palette_answers_osc_4_and_leaves_later_indices_built_in() {
+    let mut t = Terminal::new(80, 24, 0);
+    t.write(b"\x1b]4;20;?\x07");
+    let built_in = t.take_responses();
+    t.set_palette(&[[1, 2, 3], [4, 5, 6]]);
+    t.set_palette(&[[7, 8, 9]]);
+    t.write(b"\x1b]4;0;?\x07\x1b]4;20;?\x07");
+    let mut expected = b"\x1b]4;0;rgb:0707/0808/0909\x07".to_vec();
+    expected.extend(built_in);
+    assert_eq!(t.take_responses(), expected);
+    t.write(b"\x1b]4;1;?\x07");
+    assert_ne!(t.take_responses(), b"\x1b]4;1;rgb:0404/0505/0606\x07", "a shorter palette resets the rest");
+}
+
+#[test]
 fn display_changes_do_not_report_without_a_subscription() {
     let mut t = Terminal::new(80, 24, 0);
     t.set_display(None, Some([255; 3]), None, None);

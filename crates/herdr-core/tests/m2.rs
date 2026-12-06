@@ -136,6 +136,33 @@ fn display_changes_notify_an_idle_subscribed_program() {
 }
 
 #[test]
+fn a_detached_terminal_answers_palette_queries_from_the_last_palette_sent() {
+    let s = Session::new();
+    let received = s.root.join("replies");
+    let probe = script(
+        &s,
+        &format!(
+            "stty raw -echo; echo READY; w query; printf '\\033]4;1;?\\007\\033]4;2;?\\007\\033]4;20;?\\007'; cat > {}",
+            received.display()
+        ),
+    );
+    let t = run(&s, &["sh", "-c", &probe]);
+    let mut v = Viewer::attach(&s, &t, 80, 24, json!({"display": {"palette": ["#000000", "#111111", "#222222"]}}));
+    v.shows("READY");
+    v.conn.send(v.channel, wire::FACTS, br##"{"palette":["#000000","#a1b2c3"]}"##);
+    v.conn.call("terminal.get", json!({"terminal": t}));
+    drop(v);
+    wait_until("detached", || size(&s, &t) == (200, 120));
+    touch(&s, "query");
+    let replies = || String::from_utf8_lossy(&std::fs::read(&received).unwrap_or_default()).into_owned();
+    wait_until("three answers", || replies().matches("\x1b]4;").count() == 3);
+    let replies = replies();
+    assert!(replies.contains("\x1b]4;1;rgb:a1a1/b2b2/c3c3"), "{replies:?}");
+    assert!(!replies.contains("2222/2222/2222"), "an index the last palette left out keeps the built-in: {replies:?}");
+    assert!(replies.contains("\x1b]4;20;rgb:0000/0000/d7d7"), "{replies:?}");
+}
+
+#[test]
 fn in_band_resize_reports_belong_to_the_viewer_not_the_core() {
     let s = Session::new();
     let probe = script(
