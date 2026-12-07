@@ -550,9 +550,8 @@ fn each_machine_reports_its_home_shell_os_arch_and_integration() {
     });
     assert_eq!(facts(&s.json(&["machine", "ls"])["machines"][0]), rohan_here);
 
-    s.hc(&["server", "stop"]);
-    let saved = s.root.join("state/herdr-core/test/machines.json");
-    let stale = std::fs::read_to_string(&saved).unwrap().replace(&resources.display().to_string(), "/stale");
-    std::fs::write(&saved, stale).unwrap();
-    wait_until("facts refreshed on the next dial", || facts(&s.json(&["machine", "ls"])["machines"][0]) == rohan_here);
+    std::fs::remove_dir_all(&resources).unwrap();
+    wait_until("a connected machine's facts refreshed", || {
+        s.json(&["machine", "ls"])["machines"][0]["integration"].is_null()
+    });
 }

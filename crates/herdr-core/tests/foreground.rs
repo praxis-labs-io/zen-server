@@ -149,8 +149,8 @@ fn an_app_command_wrapper_clears_status_after_execing_its_interactive_shell() {
     let agent = executable(&s, &format!("#!/bin/sh\n{}", script(&s, "r state=working; w done")));
     let t = run(&s, &["bash", "-lic", "\"$@\"; exec \"$0\" -li", "bash", &agent]);
     wait_until("agent status", || get(&s, &t)["status"]["state"] == "working");
-    touch(&s, "done");
     assert_eq!(get(&s, &t)["foreground"]["shell"], false, "an agent is in front");
+    touch(&s, "done");
     wait_until("interactive shell returned", || get(&s, &t)["foreground"]["argv"] == json!(["bash", "-li"]));
     assert_eq!(get(&s, &t)["foreground"]["shell"], true, "the shell is at its prompt");
     wait_until("status cleared", || get(&s, &t)["status"].is_null());

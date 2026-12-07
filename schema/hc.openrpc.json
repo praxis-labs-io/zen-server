@@ -314,7 +314,7 @@
           },
           "shell": {
             "default": false,
-            "description": "The terminal's own shell is in front, at its prompt: not a job, not a `-c` wrapper (Unix).",
+            "description": "The terminal's own shell process is in front: not a job, not a `-c` wrapper (Unix).",
             "type": "boolean"
           }
         },
@@ -327,11 +327,11 @@
         "type": "object"
       },
       "HelloResult": {
-        "description": "What a machine is, as its own core reports it. Null from a core too old to say.",
+        "description": "Who this core is, what it speaks, and this machine's facts.",
         "properties": {
           "arch": {
             "default": null,
-            "description": "Its CPU: `aarch64` or `x86_64`.",
+            "description": "Its CPU, Rust's `std::env::consts::ARCH` there: `aarch64`, `x86_64`, ...",
             "type": [
               "string",
               "null"
@@ -403,7 +403,7 @@
           },
           "os": {
             "default": null,
-            "description": "`macos`, `linux` or `windows`.",
+            "description": "Rust's `std::env::consts::OS` there: `macos`, `linux`, `windows`, ...",
             "type": [
               "string",
               "null"
@@ -587,11 +587,11 @@
         "type": "object"
       },
       "Machine": {
-        "description": "What a machine is, as its own core reports it. Null from a core too old to say.",
+        "description": "A machine this core added: how it is reached and what it last reported.",
         "properties": {
           "arch": {
             "default": null,
-            "description": "Its CPU: `aarch64` or `x86_64`.",
+            "description": "Its CPU, Rust's `std::env::consts::ARCH` there: `aarch64`, `x86_64`, ...",
             "type": [
               "string",
               "null"
@@ -643,7 +643,7 @@
           },
           "os": {
             "default": null,
-            "description": "`macos`, `linux` or `windows`.",
+            "description": "Rust's `std::env::consts::OS` there: `macos`, `linux`, `windows`, ...",
             "type": [
               "string",
               "null"
@@ -714,7 +714,7 @@
         "properties": {
           "arch": {
             "default": null,
-            "description": "Its CPU: `aarch64` or `x86_64`.",
+            "description": "Its CPU, Rust's `std::env::consts::ARCH` there: `aarch64`, `x86_64`, ...",
             "type": [
               "string",
               "null"
@@ -766,7 +766,7 @@
           },
           "os": {
             "default": null,
-            "description": "`macos`, `linux` or `windows`.",
+            "description": "Rust's `std::env::consts::OS` there: `macos`, `linux`, `windows`, ...",
             "type": [
               "string",
               "null"
@@ -1249,11 +1249,11 @@
         "type": "object"
       },
       "StatusResult": {
-        "description": "What a machine is, as its own core reports it. Null from a core too old to say.",
+        "description": "This core's process, holders and terminal counts, and this machine's facts.",
         "properties": {
           "arch": {
             "default": null,
-            "description": "Its CPU: `aarch64` or `x86_64`.",
+            "description": "Its CPU, Rust's `std::env::consts::ARCH` there: `aarch64`, `x86_64`, ...",
             "type": [
               "string",
               "null"
@@ -1329,7 +1329,7 @@
           },
           "os": {
             "default": null,
-            "description": "`macos`, `linux` or `windows`.",
+            "description": "Rust's `std::env::consts::OS` there: `macos`, `linux`, `windows`, ...",
             "type": [
               "string",
               "null"

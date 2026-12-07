@@ -112,6 +112,7 @@ pub struct HelloParams {
     pub features: Vec<String>,
 }
 
+/// Who this core is, what it speaks, and this machine's facts.
 #[derive(Serialize, JsonSchema)]
 pub struct HelloResult {
     pub generation: u32,
@@ -142,6 +143,7 @@ pub struct HolderInfo {
     pub terminals: usize,
 }
 
+/// This core's process, holders and terminal counts, and this machine's facts.
 #[derive(Serialize, JsonSchema)]
 pub struct StatusResult {
     pub core: CoreInfo,

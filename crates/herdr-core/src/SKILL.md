@@ -72,8 +72,9 @@ it is unknown. JSON keeps `cwd` as the launch folder; `get` also includes the
 current folder in `foreground.cwd`. On Unix, `foreground.password_input` is
 true while the program reads with canonical input and echo off, as a password
 prompt does; Windows always reports false. `foreground.shell` is true while
-the terminal's own shell is in front at its prompt, not a job or a `-c`
-wrapper; Windows always reports false.
+the terminal's own shell process is in front, not a job or a `-c` wrapper. It
+is also true while that shell runs a builtin or a loop itself. Windows always
+reports false.
 
 `read --lines 0` reads only the visible screen. History reads may scroll a
 full-screen app, then restore its view. While its status is `working`,
@@ -198,10 +199,11 @@ every minute. Until the first check finishes, the result is unknown.
 JSON carries `keeps_running_after_logout` (true, false, or null when unknown /
 not applicable) and `logout_linger_user`, also in hello and server.status.
 Each machine also reports `home`, `shell` (its own shell's argv), `os`,
-`arch` and `integration`: `~/.local/share/herdr-core` (under `$XDG_DATA_HOME`
-when set) once ghostty's `shell-integration/` is installed in it, else null.
-hello and server.status report this machine's; null facts come
-from a core too old to say.
+`arch` and `integration`. `integration` is the core's data folder,
+`$XDG_DATA_HOME/herdr-core` or else `~/.local/share/herdr-core`, once
+ghostty's `shell-integration/` is installed in it, else null. hello and
+server.status report this machine's. machine ls refreshes a connected
+machine's every few seconds; null facts come from a core too old to say.
 
 `hc machine ls` lists configured machines; see
 `hc machine --help` to configure SSH or `--via <cmd>` connections.

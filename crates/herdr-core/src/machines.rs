@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
+/// A machine this core added: how it is reached and what it last reported.
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
 pub struct Machine {
     /// What this core calls it: `rohan` in `rohan/t7`.
@@ -42,7 +43,7 @@ pub struct Machine {
     pub facts: MachineFacts,
 }
 
-/// What a machine is, as its own core reports it. Null from a core too old to say.
+/// What a machine is, as its own core reports it. Each is null from a core too old to say.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Default, PartialEq, Debug)]
 #[serde(default)]
 pub struct MachineFacts {
@@ -50,9 +51,9 @@ pub struct MachineFacts {
     pub home: Option<String>,
     /// Its own shell's argv, as a terminal run with no argv starts it.
     pub shell: Option<Vec<String>>,
-    /// `macos`, `linux` or `windows`.
+    /// Rust's `std::env::consts::OS` there: `macos`, `linux`, `windows`, ...
     pub os: Option<String>,
-    /// Its CPU: `aarch64` or `x86_64`.
+    /// Its CPU, Rust's `std::env::consts::ARCH` there: `aarch64`, `x86_64`, ...
     pub arch: Option<String>,
     /// The folder holding ghostty's `shell-integration/`, the shells' GHOSTTY_RESOURCES_DIR.
     /// Null until it is installed in the data folder there.

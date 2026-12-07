@@ -21,7 +21,7 @@ pub struct Foreground {
     /// It reads a password: canonical input with echo off (Unix).
     #[serde(default)]
     pub password_input: bool,
-    /// The terminal's own shell is in front, at its prompt: not a job, not a `-c` wrapper (Unix).
+    /// The terminal's own shell process is in front: not a job, not a `-c` wrapper (Unix).
     #[serde(default)]
     pub shell: bool,
 }
