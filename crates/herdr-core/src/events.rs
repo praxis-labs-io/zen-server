@@ -1,6 +1,7 @@
 //! Events: every fact change, in order, to anyone subscribed. A subscriber
 //! that falls behind gets `missed` plus a fresh snapshot instead of a backlog.
 
+use crate::remote::MachineView;
 use crate::runtime::{Core, State};
 use crate::terminals::Terminal;
 use crate::wire::Conn;
@@ -72,6 +73,12 @@ impl Filter {
     fn wants_terminals(&self) -> bool {
         self.docs.is_empty() || !self.all_terminals()
     }
+
+    /// Machines concern only a subscriber that selected nothing, and never a
+    /// core that dialed in: they are not here.
+    fn wants_machines(&self) -> bool {
+        self.all_terminals() && self.docs.is_empty() && !self.here_only
+    }
 }
 
 /// What a delivered event is about, which is what a subscriber's filter is read
@@ -85,6 +92,7 @@ pub(crate) enum Target<'a> {
     Doc {
         name: &'a str,
     },
+    Machine,
 }
 
 fn record(t: &Terminal) -> Value {
@@ -124,9 +132,21 @@ impl Core {
         here.chain(afar).filter(|r| filter.matches(r)).collect()
     }
 
-    /// Every terminal the filter matches, with the sequence it is current at.
+    /// Every machine this core added, for a subscriber that hears their events.
+    pub fn matching_machines(&self, st: &State, filter: &Filter) -> Vec<MachineView> {
+        match filter.wants_machines() {
+            true => st.machines.iter().map(|m| crate::remote::view(st, m)).collect(),
+            false => Vec::new(),
+        }
+    }
+
+    /// Every terminal and machine the filter matches, with the sequence it is current at.
     pub fn snapshot(&self, st: &State, filter: &Filter) -> Value {
-        json!({"seq": st.events.seq, "terminals": self.matching(st, filter)})
+        json!({
+            "seq": st.events.seq,
+            "terminals": self.matching(st, filter),
+            "machines": self.matching_machines(st, filter),
+        })
     }
 
     pub fn subscribe(&self, st: &mut State, filter: Filter, sink: Sink) {
@@ -184,6 +204,13 @@ impl Core {
         self.deliver_event(st, params, Target::Doc { name });
     }
 
+    /// A machine was added, renamed or removed, or its line changed state: its
+    /// `machine.list` entry, under its name now.
+    pub fn machine_event(&self, st: &mut State, entry: &MachineView) {
+        let params = json!({"type": "machine", "machine": entry.machine.name, "data": entry});
+        self.deliver_event(st, params, Target::Machine);
+    }
+
     fn deliver_event(&self, st: &mut State, mut params: Value, target: Target<'_>) {
         st.events.seq += 1;
         params["seq"] = st.events.seq.into();
@@ -205,6 +232,7 @@ impl Core {
                     (was.is_some() && sub.filter.wants_terminals() && sub.filter.matches(record)).then_some(record),
                 ),
                 Target::Doc { name } => (sub.filter.wants_doc(name), false, None),
+                Target::Machine => (sub.filter.wants_machines(), false, None),
             };
             if !now && !before {
                 return true;

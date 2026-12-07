@@ -207,7 +207,8 @@ pub enum LineState {
 pub struct MachineView {
     #[serde(flatten)]
     pub machine: Machine,
-    /// connecting, connected, needs_login or unreachable.
+    /// connecting, connected, needs_login, needs_update or unreachable; in a
+    /// `machine` event also removed.
     pub state: String,
     /// Since when it is not connected (ms since the epoch).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -227,6 +228,21 @@ pub fn view(st: &State, m: &Machine) -> MachineView {
     MachineView { machine: m.clone(), state: state.into(), since_ms, why }
 }
 
+/// A machine's line is now `state`: subscribers hear it when that changes
+/// what `machine ls` shows.
+fn set_line(core: &Core, st: &mut State, id: &str, state: LineState) {
+    let machine = st.machines.iter().find(|m| m.id == id).cloned();
+    let was = machine.as_ref().map(|m| json!(view(st, m)));
+    st.lines.insert(id.into(), state);
+    if let Some(m) = machine {
+        let now = view(st, &m);
+        if was != Some(json!(now)) {
+            core.machine_event(st, &now);
+        }
+    }
+    core.changed.notify_waiters();
+}
+
 fn reconnect_max() -> Duration {
     Duration::from_millis(std::env::var("HC_RECONNECT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(30_000))
 }
@@ -243,7 +259,7 @@ pub fn start_all(core: &Arc<Core>) {
 /// off to 30 s, or more slowly when a login is needed) until it is removed.
 pub fn keep_up(core: &Arc<Core>, id: String) {
     let mut st = core.lock();
-    st.lines.insert(id.clone(), LineState::Connecting);
+    set_line(core, &mut st, &id, LineState::Connecting);
     let task = tokio::spawn(supervise(core.clone(), id.clone()));
     if let Some(old) = st.line_tasks.insert(id, task.abort_handle()) {
         old.abort();
@@ -288,8 +304,7 @@ async fn supervise(core: Arc<Core>, id: String) {
                 "needs_update" => LineState::NeedsUpdate { since_ms },
                 _ => LineState::Unreachable { since_ms, why },
             };
-            st.lines.insert(id.clone(), state);
-            core.changed.notify_waiters();
+            set_line(&core, st, &id, state);
         };
         let hello = json!({"framed": true, "core": core.info, "calls_you": m.name, "features": crate::api::FEATURES});
         match crate::machines::dial(&core.paths, m.reach(), m.session.as_deref(), hello).await {
@@ -310,8 +325,7 @@ async fn supervise(core: Arc<Core>, id: String) {
                 hold(&core, &m, d).await;
                 // Dial again at once: most drops are a restart there. Calls meanwhile
                 // wait for that dial instead of failing; only a failed one is "down".
-                core.lock().lines.insert(id.clone(), LineState::Connecting);
-                core.changed.notify_waiters();
+                set_line(&core, &mut core.lock(), &id, LineState::Connecting);
                 continue;
             }
             Err(e) if e.kind == "needs_login" => {
@@ -352,12 +366,11 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
     let line = Line::new(frames, &d.hello);
     {
         let mut st = core.lock();
-        st.lines.insert(m.id.clone(), LineState::Connected(line.clone()));
+        set_line(core, &mut st, &m.id, LineState::Connected(line.clone()));
         for message in st.machine_outbox.remove(&m.id).unwrap_or_default() {
             line.message(&message);
         }
     }
-    core.changed.notify_waiters();
     tokio::spawn(reattach(core.clone(), m.clone(), line.clone()));
     let refresh = refresh_status(core, m, &line);
     tokio::pin!(refresh);
@@ -453,7 +466,7 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
     {
         let mut st = core.lock();
         if matches!(st.lines.get(&m.id), Some(LineState::Connected(l)) if Arc::ptr_eq(l, &line)) {
-            st.lines.insert(m.id.clone(), LineState::Connecting);
+            set_line(core, &mut st, &m.id, LineState::Connecting);
         }
     }
     // Calls still waiting on it fail now ("lost the line"), not at their deadline.

@@ -664,7 +664,7 @@
             ]
           },
           "state": {
-            "description": "connecting, connected, needs_login or unreachable.",
+            "description": "connecting, connected, needs_login, needs_update or unreachable; in a\n`machine` event also removed.",
             "type": "string"
           },
           "target": {
@@ -1213,6 +1213,13 @@
               "null"
             ]
           },
+          "machines": {
+            "description": "Added machines as `machine.list` shows them; empty unless nothing is selected.",
+            "items": {
+              "$ref": "#/components/schemas/MachineView"
+            },
+            "type": "array"
+          },
           "seq": {
             "description": "Events after this sequence follow. After a `missed` snapshot, ignore\nevents whose seq is not above the snapshot's.",
             "format": "uint64",
@@ -1229,7 +1236,8 @@
         },
         "required": [
           "seq",
-          "terminals"
+          "terminals",
+          "machines"
         ],
         "type": "object"
       },
@@ -4006,7 +4014,7 @@
       }
     },
     {
-      "description": "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, turn, title, labels, size, doc) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Document-only subscriptions receive empty terminal snapshots.",
+      "description": "Snapshot of matching terminals and, unfiltered, added machines, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, turn, title, labels, size, doc, machine) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Document-only subscriptions receive empty terminal snapshots.",
       "errors": [
         {
           "code": -32000,

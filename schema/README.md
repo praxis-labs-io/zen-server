@@ -118,14 +118,15 @@ terminal record: exited, killed, server_stop, ...).
 
 ## Events
 
-`events.subscribe` replies with a snapshot (`seq`, matching terminals) and,
+`events.subscribe` replies with a snapshot (`seq`, matching terminals,
+`machines`) and,
 in framed mode, a channel; in plain mode the connection then carries only
 notifications. Notifications are JSON-RPC messages without an id:
 
 ```
 {"jsonrpc":"2.0","method":"event","params":{"seq":42,"type":"status","terminal":"t7","data":{...}}}
 {"jsonrpc":"2.0","method":"heartbeat","params":{"seq":42}}
-{"jsonrpc":"2.0","method":"missed","params":{"seq":57,"terminals":[...]}}
+{"jsonrpc":"2.0","method":"missed","params":{"seq":57,"terminals":[...],"machines":[...]}}
 ```
 
 Each event's `data`, and how to apply it to a snapshot:
@@ -150,6 +151,21 @@ seen from here (`rohan/t7`), in the same order and filters (`terminal`,
 `children_of`, labels). When a machine's line comes back, its terminals that
 changed meanwhile arrive as `created` again (replace the record) and those
 that went as `removed`; forgetting the machine removes its terminals.
+
+The machines themselves reach only a subscriber that selected nothing (no
+terminal, parent, label or document): its snapshot and every `missed` carry
+`machines`, each entry as `machine.list` shows it, and it hears
+
+```
+{"jsonrpc":"2.0","method":"event","params":{"seq":44,"type":"machine","machine":"rohan","data":{...}}}
+```
+
+when a machine is added, renamed or removed, and whenever its line's `state`
+changes (connecting, connected, unreachable, needs_login, needs_update).
+`data` is its `machine.list` entry, and `machine` its name now. Key entries by
+`data.id`: a rename keeps the id and brings the new name. Removal sends the
+entry as last seen with `state: "removed"`; drop it. Other subscribers get an
+empty `machines` list. hello's `features` names `machine_events`.
 
 `run --keep` or `terminal.keep {terminal, keep}` keeps a lost terminal live
 without a program until this machine's shell can start in its last observed
