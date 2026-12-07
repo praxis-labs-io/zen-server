@@ -533,8 +533,14 @@ fn subscribers_hear_every_machine_change_and_see_machines_in_snapshots() {
     let hello = events.call(0, "hello", json!({}));
     assert!(hello["result"]["features"].as_array().unwrap().contains(&json!("machine_events")), "{hello}");
     assert_eq!(events.call(1, "events.subscribe", json!({}))["result"]["machines"], json!([]));
-    let mut next =
-        || next_event(&mut events, |m| m["method"] == "event" && m["params"]["type"] == "machine")["params"].clone();
+    let mut step = 0;
+    let mut next = || {
+        step += 1;
+        next_message(&mut events, &s, &format!("machine event {step}"), |m| {
+            m["method"] == "event" && m["params"]["type"] == "machine"
+        })["params"]
+            .clone()
+    };
 
     s.json(&["machine", "add", "rohan"]);
     let added = next();
@@ -556,15 +562,51 @@ fn subscribers_hear_every_machine_change_and_see_machines_in_snapshots() {
     assert_eq!(snapshot["result"]["machines"][0]["state"], "unreachable", "{snapshot}");
     std::fs::remove_file(s.root.join("down")).unwrap();
     assert_eq!(next()["data"]["state"], "connected");
-    let missed = next_event(&mut late, |m| m["method"] == "missed");
+    let missed = next_message(&mut late, &s, "missed", |m| m["method"] == "missed");
     assert_eq!(missed["params"]["machines"][0]["state"], "connected", "{missed}");
 
     s.json(&["machine", "rename", "rohan", "vps"]);
-    let mut next =
-        || next_event(&mut late, |m| m["method"] == "event" && m["params"]["type"] == "machine")["params"].clone();
+    let mut next = || {
+        next_message(&mut late, &s, "late machine event", |m| {
+            m["method"] == "event" && m["params"]["type"] == "machine"
+        })["params"]
+            .clone()
+    };
     let renamed = next();
     assert_eq!((&renamed["machine"], &renamed["data"]["name"]), (&json!("vps"), &json!("vps")), "{renamed}");
     s.json(&["machine", "rm", "vps"]);
     let removed = next();
     assert_eq!((&removed["machine"], &removed["data"]["state"]), (&json!("vps"), &json!("removed")), "{removed}");
+}
+
+fn next_message(
+    conn: &mut Conn,
+    s: &Session,
+    what: &str,
+    want: impl Fn(&serde_json::Value) -> bool,
+) -> serde_json::Value {
+    use std::io::BufRead;
+    let mut seen = Vec::new();
+    loop {
+        let mut line = String::new();
+        if let Err(e) = conn.reader.read_line(&mut line) {
+            let log = std::fs::read_to_string(s.root.join("state/herdr-core/test/core.log")).unwrap_or_default();
+            let ps = std::process::Command::new("ps").args(["-eo", "pid,ppid,args"]).output().unwrap();
+            let ps = String::from_utf8_lossy(&ps.stdout)
+                .lines()
+                .filter(|l| l.contains(&*s.root.to_string_lossy()) || l.contains(" connect"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            panic!(
+                "{what}: {e}\nseen: {seen:#?}\nmachines: {}\nline-pid: {:?}\nps:\n{ps}\nlog:\n{log}",
+                s.json(&["machine", "ls"]),
+                std::fs::read_to_string(s.root.join("line-pid"))
+            );
+        }
+        let msg: serde_json::Value = serde_json::from_str(&line).unwrap();
+        if want(&msg) {
+            return msg;
+        }
+        seen.push(line);
+    }
 }
