@@ -160,8 +160,9 @@ terminal, parent, label or document): its snapshot and every `missed` carry
 {"jsonrpc":"2.0","method":"event","params":{"seq":44,"type":"machine","machine":"rohan","data":{...}}}
 ```
 
-when a machine is added, renamed or removed, and whenever its line's `state`
-changes (connecting, connected, unreachable, needs_login, needs_update).
+when a machine is added, renamed or removed, and whenever its line changes
+its entry: `state` (connecting, connected, unreachable, needs_login,
+needs_update), or `why` while it stays down.
 `data` is its `machine.list` entry, and `machine` its name now. Key entries by
 `data.id`: a rename keeps the id and brings the new name. Removal sends the
 entry as last seen with `state: "removed"`; drop it. Other subscribers get an

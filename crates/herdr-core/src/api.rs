@@ -747,8 +747,7 @@ async fn machine_rm(core: Ctx<'_>, p: MachineParams) -> Result<RemoveResult, Rpc
         .position(|m| m.name == p.machine)
         .ok_or_else(|| crate::machines::unknown(&st.machines, &p.machine))?;
     let gone = st.machines.remove(i);
-    let entry =
-        crate::remote::MachineView { state: "removed".into(), since_ms: None, why: None, machine: gone.clone() };
+    let entry = crate::remote::MachineView { state: "removed".into(), ..crate::remote::view(&st, &gone) };
     crate::remote::forget(core, &mut st, &gone.id);
     core.machine_event(&mut st, &entry);
     crate::machines::save(&core.paths.state, &st.machines);
