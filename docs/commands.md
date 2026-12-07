@@ -493,6 +493,7 @@ Arguments:
 
 Options:
       --json               JSON output even in a terminal
+      --task <TASK>        A first task, sent once the program reports `idle` or `done` (see `first_message`). With a template, it follows the template's body in place of a task in argv
       --name <NAME>        Name, unique among live terminals: 1-32 of a-z 0-9 - _ 
       --cwd <CWD>          Working directory (default: where hc runs; through the API, the core's; with --on, that machine's home)
       --on <MACHINE>       Run it on another machine (see `hc machine ls`); its address is `machine/t7`
