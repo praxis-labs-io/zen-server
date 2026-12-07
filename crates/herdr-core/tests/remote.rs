@@ -21,24 +21,6 @@ fn with_rohan_env(env: &[(&str, &str)]) -> (Session, Session) {
     (rohan, s)
 }
 
-/// A direct connection process whose PID lets a test cut the transport itself.
-fn recording_ssh(local: &Session, remote: &Session) -> (String, std::path::PathBuf) {
-    let ssh = local.root.join("record-ssh");
-    let line_pid = local.root.join("line-pid");
-    let r = remote.root.display();
-    std::fs::write(
-        &ssh,
-        format!(
-            "#!/bin/sh\necho $$ > {}\nexec env -i HOME={r} PATH=/usr/bin:/bin HC_SESSION=test \\
-         XDG_RUNTIME_DIR={r}/run XDG_STATE_HOME={r}/state XDG_CONFIG_HOME={r}/config {BIN} connect\n",
-            line_pid.display(),
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    (ssh.display().to_string(), line_pid)
-}
-
 #[test]
 fn remote_sends_outlive_a_draft_but_not_a_lost_or_frozen_line() {
     use std::time::{Duration, Instant};
