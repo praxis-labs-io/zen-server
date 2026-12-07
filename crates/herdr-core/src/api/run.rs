@@ -8,6 +8,9 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
         Some(name) => crate::templates::load(&core.paths, name)?,
         None => None,
     };
+    if p.task.as_deref().is_some_and(|task| task.trim().is_empty()) {
+        return Err(RpcError::invalid_params("task is blank"));
+    }
     let task = match (p.task.take(), template.is_some() && p.argv.len() > 1) {
         (Some(_), true) => return Err(RpcError::invalid_params("give a template's task in argv or task, not both")),
         (task, true) => task.or_else(|| Some(p.argv[1..].join(" "))),

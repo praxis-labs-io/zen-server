@@ -300,15 +300,21 @@ fn a_task_goes_to_any_program_on_its_first_idle_or_done_report() {
     wait_until("late task typed", || text(&s, &t).contains("got:late"));
 
     let held = [
-        ("blocked", "r state=blocked; read -r l; echo got:$l; sleep 100"),
-        ("not_ready", "r state=working; read -r l; echo got:$l; sleep 100"),
-        ("not_ready", "r state=error; read -r l; echo got:$l; sleep 100"),
-        ("not_ready", "exit 3"),
-        ("no_status", "echo Trust this folder?; read -r l; echo got:$l; sleep 100"),
+        ("blocked", true, "r state=blocked; read -r l; echo got:$l; sleep 100"),
+        ("not_ready", false, "r state=working; read -r l; echo got:$l; sleep 100"),
+        ("not_ready", true, "r state=error; read -r l; echo got:$l; sleep 100"),
+        ("not_ready", true, "exit 3"),
+        ("no_status", false, "echo Trust this folder?; read -r l; echo got:$l; sleep 100"),
     ];
-    for (kind, body) in held {
+    for (kind, at_once, body) in held {
         let program = script(&s, &format!("stty -echo; {body}"));
+        let started = std::time::Instant::now();
         let r = s.json(&["run", "--bg", "--task", "go", "--", "sh", "-c", &program]);
+        assert_eq!(
+            started.elapsed() < Duration::from_millis(1000),
+            at_once,
+            "answered before the ready timeout: {body}"
+        );
         assert_eq!(
             (r["first_message"]["sent"].as_bool(), r["first_message"]["kind"].as_str()),
             (Some(false), Some(kind)),
@@ -325,6 +331,8 @@ fn a_task_goes_to_any_program_on_its_first_idle_or_done_report() {
     template(&s, "reviewer", &format!("---\ncommand: {ECHO_AGENT}\n---\nYou review code.\n"));
     let (_, err) = s.err(&["run", "--bg", "--task", "a", "reviewer", "b"]);
     assert_eq!(err["error"]["kind"], "invalid_params", "{err}");
+    let (_, err) = s.err(&["run", "--bg", "--task", " ", "--", ECHO_AGENT]);
+    assert_eq!(err["error"]["kind"], "invalid_params", "a blank task: {err}");
     let r = s.json(&["run", "--bg", "--task", "review y", "reviewer"]);
     let t = r["address"].as_str().unwrap().to_string();
     assert_eq!(r["first_message"]["sent"], true, "{r}");
@@ -392,6 +400,11 @@ fn hc_flags_after_a_template_task_are_still_hcs() {
     assert_eq!((got["labels"]["k"].as_str(), got["notify"].as_bool()), (Some("v"), Some(false)));
     assert_eq!(got["cwd"], cwd.as_str(), "flags before the template stay too");
     wait_until("task", || text(&s, "r1").contains("got:review x"));
+    let r = s.json(&["run", "--bg", "reviewer", "--task", "review z", "--name", "r3"]);
+    assert_eq!(r["first_message"]["sent"], true, "{r}");
+    wait_until("--task after the template", || text(&s, "r3").contains("got:review z"));
+    let (code, _) = s.err(&["run", "--bg", "--task", "a", "reviewer", "--task", "b"]);
+    assert_eq!(code, 2, "two tasks");
     assert!(!text(&s, "r1").contains("--name"), "{}", text(&s, "r1"));
     // A flag after the task without its value is a mistake, not a program to run.
     let (code, err) = s.err(&["run", "--bg", "reviewer", "review x", "--name"]);

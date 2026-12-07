@@ -342,7 +342,7 @@
           },
           {
             "const": "not_ready",
-            "description": "It reported something other than `idle` or `done`, or exited first.",
+            "description": "It reported `working` or `error`, its output never went quiet, or it exited first.",
             "type": "string"
           },
           {

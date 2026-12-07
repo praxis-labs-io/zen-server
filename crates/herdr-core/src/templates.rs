@@ -117,7 +117,7 @@ pub fn list(paths: &Paths) -> Vec<TemplateInfo> {
 pub enum Held {
     /// It waits on a person, such as a permission ask.
     Blocked,
-    /// It reported something other than `idle` or `done`, or exited first.
+    /// It reported `working` or `error`, its output never went quiet, or it exited first.
     NotReady,
     /// It sent no status report in time.
     NoStatus,
@@ -148,6 +148,7 @@ pub(crate) fn ready_timeout() -> Duration {
 impl Core {
     /// Sends a first message once the program is ready for input: its first
     /// `idle` or `done` report (or, with `ready: quiet`, its output going quiet).
+    /// A `blocked` or `error` report ends the wait unsent.
     /// Without that, nothing is typed: the screen may be a dialog.
     /// From an agent, it says who asked and how to answer.
     pub async fn first_message(&self, id: u32, quiet: bool, text: &str, from: Option<&str>) -> FirstMessage {
@@ -175,8 +176,13 @@ impl Core {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         } else {
-            let ready = |t: &Terminal| t.status.as_ref().is_some_and(|s| matches!(s.state.as_str(), "idle" | "done"));
-            let settled = |st: &State| st.reg.terminals.get(&id).is_none_or(|t| !t.is_live() || ready(t));
+            let word = |t: &Terminal| t.status.as_ref().map(|s| s.state.clone());
+            let ready = |t: &Terminal| matches!(word(t).as_deref(), Some("idle" | "done"));
+            let settled = |st: &State| {
+                st.reg.terminals.get(&id).is_none_or(|t| {
+                    !t.is_live() || matches!(word(t).as_deref(), Some("idle" | "done" | "blocked" | "error"))
+                })
+            };
             self.wait_for(ready_timeout(), settled).await;
             let st = self.lock();
             let Some(t) = st.reg.terminals.get(&id).filter(|t| t.is_live()) else {

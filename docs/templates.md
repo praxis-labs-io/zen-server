@@ -62,6 +62,7 @@ The command runs through `sh`, which must be on PATH on Windows too.
 ## Readiness and input
 
 By default, core waits for the agent to report `idle` or `done` before sending the opening message.
+A `blocked` or `error` report ends the wait, and nothing is typed.
 `hc run --task` gives any program a first message the same way, with or without a template.
 If that does not arrive within 60 seconds, it leaves the screen alone.
 A trust dialog might be waiting for you. Read the screen before sending again.
