@@ -299,11 +299,14 @@ async fn supervise(core: Arc<Core>, id: String) {
             Ok(d) => {
                 backoff = Duration::from_millis(250);
                 login_backoff = Duration::ZERO;
-                // It may have been updated since it was added.
-                if let Some(v) = d.hello["version"].as_str().filter(|v| *v != m.version) {
+                // It may have been updated, or its shell or integration changed, since it was added.
+                let version = d.hello["version"].as_str().unwrap_or(&m.version);
+                let facts: crate::machines::MachineFacts = serde_json::from_value(d.hello.clone()).unwrap_or_default();
+                if version != m.version || facts != m.facts {
                     let mut st = core.lock();
                     if let Some(saved) = st.machines.iter_mut().find(|x| x.id == id) {
-                        saved.version = v.into();
+                        saved.version = version.into();
+                        saved.facts = facts;
                     }
                     crate::machines::save(&core.paths.state, &st.machines);
                 }

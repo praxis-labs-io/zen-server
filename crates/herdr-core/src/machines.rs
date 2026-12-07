@@ -6,7 +6,7 @@ use crate::rpc::RpcError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
@@ -38,6 +38,44 @@ pub struct Machine {
     /// Remote account for loginctl enable-linger, when applicable.
     #[serde(default)]
     pub logout_linger_user: Option<String>,
+    #[serde(flatten)]
+    pub facts: MachineFacts,
+}
+
+/// What a machine is, as its own core reports it. Null from a core too old to say.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Default, PartialEq, Debug)]
+#[serde(default)]
+pub struct MachineFacts {
+    /// Its home folder.
+    pub home: Option<String>,
+    /// Its own shell's argv, as a terminal run with no argv starts it.
+    pub shell: Option<Vec<String>>,
+    /// `macos`, `linux` or `windows`.
+    pub os: Option<String>,
+    /// Its CPU: `aarch64` or `x86_64`.
+    pub arch: Option<String>,
+    /// The folder holding ghostty's `shell-integration/`, the shells' GHOSTTY_RESOURCES_DIR.
+    /// Null until it is installed in the data folder there.
+    pub integration: Option<String>,
+}
+
+impl MachineFacts {
+    /// This machine's facts now.
+    pub fn here() -> MachineFacts {
+        let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+        let home = var("HOME").or_else(|| var("USERPROFILE"));
+        let data = var("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| home.as_ref().map(|h| Path::new(h).join(".local/share")));
+        let integration = data.map(|d| d.join(crate::brand::DATA_DIR)).filter(|d| d.join("shell-integration").is_dir());
+        MachineFacts {
+            home,
+            shell: Some(crate::platform::own_shell()),
+            os: Some(std::env::consts::OS.into()),
+            arch: Some(std::env::consts::ARCH.into()),
+            integration: integration.map(|d| d.display().to_string()),
+        }
+    }
 }
 
 impl Machine {

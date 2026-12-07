@@ -18,6 +18,7 @@ fn what_runs_in_a_terminal_and_where_is_on_its_record_and_evented() {
     // By its argv: the OS names macOS's /bin/sh `bash`, and that's the fact we pass on.
     wait_until("the shell in front", || get(&s, &t)["foreground"]["argv"][0] == "sh");
     let fg = get(&s, &t)["foreground"].clone();
+    assert_eq!(fg["shell"], false, "a -c wrapper is not the shell at its prompt: {fg}");
     assert_eq!(canonical(fg["cwd"].as_str().unwrap()), canonical(get(&s, &t)["cwd"].as_str().unwrap()), "{fg}");
     assert!(fg["pid"].as_i64().unwrap() > 0 && !fg["name"].as_str().unwrap().is_empty(), "{fg}");
 
@@ -33,6 +34,7 @@ fn what_runs_in_a_terminal_and_where_is_on_its_record_and_evented() {
         }
     };
     assert_eq!(event["argv"], json!(["sleep", "100"]));
+    assert_eq!(event["shell"], false);
     assert_eq!(canonical(event["cwd"].as_str().unwrap()), canonical(sub.to_str().unwrap()));
     assert_eq!(get(&s, &t)["foreground"], event, "the record says the same");
 }
@@ -72,6 +74,7 @@ fn root_agent_keeps_status_when_a_foreground_tool_returns() {
         get(&s, &t)["foreground"]["argv"].as_array().is_some_and(|argv| argv.contains(&json!(tool)))
     });
     assert_eq!(get(&s, &t)["status"]["state"], "working");
+    assert_eq!(get(&s, &t)["foreground"]["shell"], false, "a job is in front");
     touch(&s, "finish");
     wait_until("tool returned", || s.root.join("returned").exists());
     wait_until("root foreground", || get(&s, &t)["foreground"]["pid"] == get(&s, &t)["pid"]);
@@ -147,6 +150,8 @@ fn an_app_command_wrapper_clears_status_after_execing_its_interactive_shell() {
     let t = run(&s, &["bash", "-lic", "\"$@\"; exec \"$0\" -li", "bash", &agent]);
     wait_until("agent status", || get(&s, &t)["status"]["state"] == "working");
     touch(&s, "done");
+    assert_eq!(get(&s, &t)["foreground"]["shell"], false, "an agent is in front");
     wait_until("interactive shell returned", || get(&s, &t)["foreground"]["argv"] == json!(["bash", "-li"]));
+    assert_eq!(get(&s, &t)["foreground"]["shell"], true, "the shell is at its prompt");
     wait_until("status cleared", || get(&s, &t)["status"].is_null());
 }

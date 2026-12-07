@@ -128,6 +128,8 @@ pub struct HelloResult {
     pub keeps_running_after_logout: Option<bool>,
     /// Account for the administrator's loginctl enable-linger command.
     pub logout_linger_user: Option<String>,
+    #[serde(flatten)]
+    pub facts: crate::machines::MachineFacts,
 }
 
 #[derive(Serialize, JsonSchema, Clone)]
@@ -161,6 +163,8 @@ pub struct StatusResult {
     pub keeps_running_after_logout: Option<bool>,
     /// Account for the administrator's loginctl enable-linger command.
     pub logout_linger_user: Option<String>,
+    #[serde(flatten)]
+    pub facts: crate::machines::MachineFacts,
 }
 
 #[derive(Deserialize, JsonSchema)]
