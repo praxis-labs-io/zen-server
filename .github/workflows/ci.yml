@@ -162,11 +162,38 @@ jobs:
           if [ -z "$tag" ]; then echo "no release yet: nothing to upgrade from"; exit 0; fi
           scripts/upgrade-test.sh "$tag"
 
+  # Tests that branch on the brand, built with the HC_* settings scripts/zenterm-server exports.
+  zenterm:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: zenterm-dev
+          cache-workspace-crates: true
+          cache-bin: false
+          save-if: ${{ env.SAVE_CACHES }}
+      - name: Brand tests
+        shell: bash
+        run: |
+          eval "$(grep '^export HC_' scripts/zenterm-server)"
+          cargo test --locked -p herdr-core --test machines a_mac_whose_server_is_inside_its_host_app
+
   # Keep the required check name stable; every platform and upgrade must pass.
   ci-ok:
-    needs: [lint, test, upgrade]
+    needs: [lint, test, upgrade, zenterm]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - run: '[ "${{ needs.lint.result }}" = success ] && [ "${{ needs.test.result }}" = success ] && [ "${{ needs.upgrade.result }}" = success ]'
+      - run: '[ "${{ needs.lint.result }}" = success ] && [ "${{ needs.test.result }}" = success ] && [ "${{ needs.upgrade.result }}" = success ] && [ "${{ needs.zenterm.result }}" = success ]'
