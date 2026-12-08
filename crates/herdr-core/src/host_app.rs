@@ -43,21 +43,41 @@ fn in_app(applications: &str, app: &str) -> String {
     }
 }
 
-/// sh that succeeds when the pipe there runs the host app's server; None when
-/// the build names no host app.
+/// Apart from the exits of ssh (255), sh (1, 2, 126, 127) and signals (128 and up).
+const NOT_APP: i32 = 41;
+
+/// sh that exits 0 when the pipe there runs the host app's server and
+/// NOT_APP when it runs another; None when the build names no host app.
 pub fn serves_from_app() -> Option<String> {
     (!HOST_APP.is_empty())
-        .then(|| format!("sh -c '{}case \"$p\" in */\"{}\") exit 0;; esac; exit 1'", lookup(), login_item()))
+        .then(|| format!("sh -c '{}case \"$p\" in */\"{}\") exit 0;; esac; exit {NOT_APP}'", lookup(), login_item()))
 }
 
-/// The error for a Mac whose server is the host app's: updating it is the app's job.
-pub fn managed(target: &str) -> RpcError {
+/// Ok only when `exit`, what `serves_from_app()` exited with on `target`,
+/// says its server is not the host app's. `app_managed` when it is,
+/// `install_failed` naming `why` (its last stderr line) on any other exit.
+pub fn not_app(target: &str, exit: Option<i32>, why: &str) -> Result<(), RpcError> {
     let app = HOST_APP.trim_end_matches(".app");
-    RpcError::new(
-        "app_managed",
-        format!("{target} runs the server inside {app}"),
-        format!("update {app} on {target}; it updates its own server"),
-    )
+    match exit {
+        Some(NOT_APP) => Ok(()),
+        Some(0) => Err(RpcError::new(
+            "app_managed",
+            format!("{target} runs the server inside {app}"),
+            format!("update {app} on {target}; it updates its own server"),
+        )),
+        _ => Err(RpcError::new(
+            "install_failed",
+            format!(
+                "could not check whether {target} runs the server inside {app}: {}",
+                match (why, exit) {
+                    ("", Some(code)) => format!("the check exited {code}"),
+                    ("", None) => "the check was stopped by a signal".to_string(),
+                    (why, _) => why.to_string(),
+                }
+            ),
+            "the check could not run there, so nothing was changed; try again",
+        )),
+    }
 }
 
 #[cfg(test)]
