@@ -42,6 +42,39 @@ pub const ALIAS: &str = setting!("HC_ALIAS", "hc");
 pub const AGENT_CLI: &str = setting!("HC_AGENT_CLI", "hc");
 const _: () = assert!(matches!(AGENT_CLI.as_bytes(), b"hc" | b"zen"), "HC_AGENT_CLI is hc or zen");
 
+/// [`AGENT_CLI`] as a value, so a test can build either CLI's words.
+#[derive(Clone, Copy)]
+pub enum Cli {
+    Hc,
+    Zen,
+}
+
+impl Cli {
+    /// The CLI this build was made for.
+    pub fn of_build() -> Cli {
+        match AGENT_CLI {
+            "zen" => Cli::Zen,
+            _ => Cli::Hc,
+        }
+    }
+
+    /// The command name, also the message tag.
+    pub fn tag(self) -> &'static str {
+        match self {
+            Cli::Hc => "hc",
+            Cli::Zen => "zen",
+        }
+    }
+
+    /// The command that reads terminal `address`.
+    pub fn read(self, address: &str) -> String {
+        match self {
+            Cli::Hc => format!("hc read {address}"),
+            Cli::Zen => format!("zen pane read --pane {address}"),
+        }
+    }
+}
+
 /// Where released builds are downloaded from; empty means this build never downloads one.
 pub const RELEASES_URL: &str = setting!("HC_RELEASES_URL", "https://releases.herdr.dev");
 

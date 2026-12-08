@@ -1,3 +1,4 @@
+// Modified by Praxis Labs.
 //! Terminal records: ids, names, labels, lifecycle facts and retention.
 //! Pure state, no IO; the core persists `Registry` as JSON.
 
@@ -341,7 +342,8 @@ impl Registry {
                 .or_else(|| self.terminals.values().rev().find(|t| t.name.as_deref() == Some(local))),
         };
         found.map(Terminal::id).ok_or_else(|| {
-            let mut err = RpcError::new("not_found", format!("no terminal {local:?}"), "see `hc ls --all`");
+            let mut err =
+                RpcError::new("not_found", format!("no terminal {local:?}"), crate::hints::Hint::Terminals.say());
             err.removed = id.is_some_and(|id| id < self.next_id);
             err
         })

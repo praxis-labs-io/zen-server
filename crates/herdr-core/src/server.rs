@@ -1,3 +1,4 @@
+// Modified by Praxis Labs.
 //! The core daemon: one per session, guarded by a lock, serving a local socket
 //! (a named pipe on Windows).
 
@@ -549,11 +550,9 @@ async fn handle(
         _ if method == "$/orphaned" => crate::remote::orphaned(core, conn, &params).await,
         Ok(Some((crate::remote::To::Machine(machine), params))) if method == "terminal.attach" => match conn {
             Some(conn) => crate::remote::attach(core, conn, &machine, params).await,
-            None => Err(RpcError::new(
-                "needs_framed",
-                "attach needs a framed connection",
-                "send hello with framed: true first, or use `hc attach`",
-            )),
+            None => {
+                Err(RpcError::new("needs_framed", "attach needs a framed connection", crate::hints::Hint::Framed.say()))
+            }
         },
         Ok(Some((to, params))) => crate::remote::forward_to(core, &to, method, params).await,
         Ok(None) => api::dispatch(&call, method, params).await,

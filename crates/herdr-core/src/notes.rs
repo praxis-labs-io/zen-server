@@ -1,6 +1,8 @@
+// Modified by Praxis Labs.
 //! Parents and children: news about a child is typed into its parent agent
 //! as a marked note, only when the parent can take it and hasn't seen it.
 
+use crate::brand::Cli;
 use crate::input::{Step, paste};
 use crate::rpc::RpcError;
 use crate::runtime::{Core, State, now_ms};
@@ -66,34 +68,7 @@ pub fn who(t: &Terminal) -> String {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Cli {
-    Hc,
-    Zen,
-}
-
 impl Cli {
-    fn of_build() -> Cli {
-        match crate::brand::AGENT_CLI {
-            "zen" => Cli::Zen,
-            _ => Cli::Hc,
-        }
-    }
-
-    fn tag(self) -> &'static str {
-        match self {
-            Cli::Hc => "hc",
-            Cli::Zen => "zen",
-        }
-    }
-
-    fn read(self, address: &str) -> String {
-        match self {
-            Cli::Hc => format!("hc read {address}"),
-            Cli::Zen => format!("zen pane read --pane {address}"),
-        }
-    }
-
     fn envelope(self, from: &str, reach: Option<&str>, text: &str) -> String {
         let tag = self.tag();
         let reach = match (self, reach) {

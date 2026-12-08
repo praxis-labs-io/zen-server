@@ -28,7 +28,7 @@ fn base() -> Result<String, RpcError> {
         return Err(RpcError::new(
             "refused",
             "this build does not download releases",
-            "it is updated with the app that ships it, or with hc update --from",
+            crate::hints::Hint::UpdatedWithApp.say(),
         ));
     }
     Ok(std::env::var("HERDR_RELEASES_URL")
@@ -118,7 +118,11 @@ pub fn download(m: &Manifest, target: &str, scratch: &Path, bundle: bool) -> Res
 pub fn fetch(m: &Manifest, target: &str, scratch: &Path) -> Result<PathBuf, RpcError> {
     base()?;
     let t = m.targets.get(target).ok_or_else(|| {
-        RpcError::new("refused", format!("hc {} has no build for {target}", m.version), "install hc there yourself")
+        RpcError::new(
+            "refused",
+            format!("hc {} has no build for {target}", m.version),
+            crate::hints::Hint::InstallYourself.say(),
+        )
     })?;
     let archive = if target.starts_with("windows") { "zip" } else { "tar.gz" };
     let file = scratch.join(format!("herdr-core-{target}.{archive}"));

@@ -10,6 +10,7 @@ pub mod events;
 pub mod exec;
 pub mod files;
 pub mod foreground;
+pub mod hints;
 pub mod holder;
 pub mod holder_proto;
 mod host_app;

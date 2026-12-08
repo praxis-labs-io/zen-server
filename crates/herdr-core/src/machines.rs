@@ -146,11 +146,8 @@ impl Reach<'_> {
 /// No machine by that name: the error lists the ones there are.
 pub fn unknown(machines: &[Machine], name: &str) -> crate::rpc::RpcError {
     let names: Vec<&str> = machines.iter().map(|m| m.name.as_str()).collect();
-    let hint = if names.is_empty() {
-        "no machines yet: hc machine add <ssh-target>".into()
-    } else {
-        format!("machines: {}", names.join(", "))
-    };
+    let hint =
+        if names.is_empty() { crate::hints::Hint::NoMachines.say() } else { format!("machines: {}", names.join(", ")) };
     crate::rpc::RpcError::new("machine_unknown", format!("unknown machine {name:?}"), hint)
 }
 
@@ -437,7 +434,7 @@ async fn dial_once(
                 return Err(RpcError::new(
                     "hc_missing",
                     format!("hc is not installed on {target}"),
-                    format!("in a terminal, `{}` offers to copy this hc there", to.add()),
+                    crate::hints::Hint::AddToInstall(&to.add()).say(),
                 ));
             }
             if wants_login(&err) {
@@ -451,7 +448,7 @@ async fn dial_once(
                 return Err(RpcError::new(
                     "needs_login",
                     format!("{target} wants a login typed by a person (a password or a code)"),
-                    format!("run `{}` in a terminal", to.add()),
+                    crate::hints::Hint::AddToLogin(&to.add()).say(),
                 ));
             }
             let why = err.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("the connection closed");
@@ -465,7 +462,7 @@ async fn dial_once(
         Some(e) if e["data"]["kind"] == "unsupported_generation" => Err(RpcError::new(
             "incompatible",
             format!("hc on {target} speaks another protocol generation"),
-            format!("in a terminal, `{}` offers to update it", to.add()),
+            crate::hints::Hint::AddToUpdate(&to.add()).say(),
         )),
         Some(e) => Err(RpcError::from_json(e)),
         None => Ok(Dialed { child, stdin, stdout: lines, stderr, hello: reply["result"].clone() }),
@@ -546,7 +543,11 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
     };
     if windows {
         if to.via {
-            return Err(RpcError::new("install_failed", format!("{target} runs Windows"), "install hc there yourself"));
+            return Err(RpcError::new(
+                "install_failed",
+                format!("{target} runs Windows"),
+                crate::hints::Hint::InstallYourself.say(),
+            ));
         }
         WINDOWS.lock().unwrap_or_else(|p| p.into_inner()).push(target.to_string());
         return install_windows(paths, target, session);
@@ -579,7 +580,7 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
             RpcError::new(
                 "install_failed",
                 format!("{target} is {there}, and hc {version} has no release to download"),
-                "install hc there yourself",
+                crate::hints::Hint::InstallYourself.say(),
             )
         };
         let m = crate::releases::manifest(Some(version), &scratch.0).map_err(not_released)?;
@@ -658,7 +659,7 @@ fn install_windows(paths: &crate::paths::Paths, target: &str, session: Option<&s
         RpcError::new(
             "install_failed",
             format!("{target} runs Windows, and hc {version} has no release to download"),
-            "install hc there yourself",
+            crate::hints::Hint::InstallYourself.say(),
         )
     })?;
     let zip = crate::releases::fetch(&m, "windows-x86_64", &scratch.0)?;

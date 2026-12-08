@@ -33,7 +33,7 @@ impl Core {
             RpcError::new(
                 "no_task",
                 format!("{address} has had no task or message sent since this core started"),
-                format!("read it without since: hc read {address}"),
+                crate::hints::Hint::ReadWithoutSince(&address).say(),
             )
         })?;
         let unreadable = || RpcError::new("unavailable", format!("{address} has no screen to read"), "try again");
