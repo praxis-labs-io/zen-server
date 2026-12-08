@@ -920,11 +920,18 @@
             "type": "boolean"
           },
           "how": {
-            "description": "\"screen\", \"history\", or \"stitched\" (a full-screen app, read by scrolling it).",
+            "description": "\"screen\", \"history\", \"stitched\" (a full-screen app, read by scrolling\nit), or \"since\" (from the last task or send).",
             "type": "string"
           },
           "text": {
             "type": "string"
+          },
+          "truncated": {
+            "description": "With `since`: the start scrolled out of history (read from the oldest\nrow kept), or is on the screen not showing (read the screen showing).",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "why": {
             "description": "Why only the screen: \"working\", \"blocked\" or \"error\" (a full-screen app\nis not scrolled in these states).",
@@ -1239,6 +1246,12 @@
           "turn"
         ],
         "type": "object"
+      },
+      "Since": {
+        "enum": [
+          "task"
+        ],
+        "type": "string"
       },
       "Status": {
         "description": "One 7501 record. Words are the program's own; nothing is translated.",
@@ -2651,6 +2664,22 @@
             "format": "uint",
             "minimum": 0,
             "type": "integer"
+          }
+        },
+        {
+          "description": "`task`: from the row the last task or send went in on, to the end.",
+          "name": "since",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Since"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`task`: from the row the last task or send went in on, to the end."
           }
         },
         {

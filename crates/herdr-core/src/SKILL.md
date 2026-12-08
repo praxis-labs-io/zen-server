@@ -64,6 +64,7 @@ hc get review                      # one terminal's observed state/status
 hc send review "Focus on the first bug"
 hc send --wait review "Recheck the fix"
 hc read --lines 100 review          # screen plus history; waits return status only
+hc read --since task review         # from where the last send or task went in; truncated: its start is gone
 hc interrupt review                # stop its current turn, not the process
 ```
 

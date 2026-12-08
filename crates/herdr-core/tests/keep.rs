@@ -524,3 +524,19 @@ fn a_saved_screen_comes_back_once_not_after_a_later_loss_that_saved_nothing() {
     wait_until("new shell answers", || text(&s, &t).contains("after-2"));
     assert!(!text(&s, &t).contains("before-the-update"), "a screen from before the update came back");
 }
+
+#[test]
+fn a_kept_terminal_that_comes_back_has_no_task_to_read_since() {
+    let mut s = Session::new();
+    s.env.push(("HC_QUIET_MS".into(), "0".into()));
+    let t = run(&s, &["--keep", "sh"]);
+    s.json(&["send", &t, "echo marked"]);
+    wait_until("marked", || s.json(&["read", &t, "--since", "task"])["text"].as_str().unwrap().contains("\nmarked"));
+    let old = get(&s, &t)["pid"].as_i64().unwrap();
+    unsafe {
+        libc::kill(old as i32, libc::SIGKILL);
+    }
+    wait_until("fresh shell", || get(&s, &t)["pid"].as_i64().is_some_and(|p| p != old));
+    let (_, err) = s.err(&["read", &t, "--since", "task"]);
+    assert_eq!(err["error"]["kind"], "no_task", "a task to the old program is not this one's: {err}");
+}

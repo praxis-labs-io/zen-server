@@ -194,3 +194,26 @@ fn a_send_that_did_not_start_work_is_never_reported_finished() {
     let r = waiting.join().unwrap();
     assert_eq!((r["ended"].as_bool(), r["status"].as_str(), r["turn"].as_u64()), (Some(true), Some("done"), Some(1)));
 }
+
+#[test]
+fn a_read_since_task_starts_at_the_last_send_and_outlives_the_program() {
+    let s = session();
+    let body =
+        "stty -echo; echo before; r state=idle; while read -r l; do echo \"got:$l\"; [ \"$l\" = bye ] && exit 0; done";
+    let t = agent(&s, body);
+    wait_until("idle", || state(&s, &t) == "idle");
+    let (_, err) = s.err(&["read", &t, "--since", "task"]);
+    assert_eq!(err["error"]["kind"], "no_task", "{err}");
+    let since = || s.json(&["read", &t, "--since", "task"]);
+    s.json(&["send", &t, "one"]);
+    wait_until("one", || text(&s, &t).contains("got:one"));
+    let r = since();
+    assert_eq!(
+        (r["text"].as_str(), r["truncated"].as_bool(), r["complete"].as_bool()),
+        (Some("got:one"), Some(false), Some(true))
+    );
+    s.json(&["send", &t, "bye"]);
+    wait_until("exited", || get(&s, &t)["exit_code"] == 0);
+    let r = since();
+    assert_eq!((r["text"].as_str(), r["truncated"].as_bool()), (Some("got:bye"), Some(false)), "{r}");
+}
