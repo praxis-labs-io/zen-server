@@ -413,7 +413,7 @@ impl Core {
                         RpcError::new(
                             "finished",
                             format!("{} has finished", crate::terminals::address(id)),
-                            format!("hc read {}", crate::terminals::address(id)),
+                            crate::hints::Hint::Read(&crate::terminals::address(id)).say(),
                         )
                     })?;
                     t.check_program()?;
@@ -505,10 +505,7 @@ impl Core {
                             crate::terminals::address(id),
                             t.status.as_ref().and_then(|s| s.kind.as_deref()).unwrap_or("waiting")
                         ),
-                        format!(
-                            "typing would answer its dialog; read its screen first (hc read {}), or --force",
-                            crate::terminals::address(id)
-                        ),
+                        crate::hints::Hint::ReadBeforeTyping(&crate::terminals::address(id)).say(),
                     ));
                 }
                 if let Some(want) = only_if
@@ -574,7 +571,7 @@ impl Core {
                 return Err(RpcError::new(
                     "unavailable",
                     format!("{} is still starting: its output has not settled", crate::terminals::address(id)),
-                    format!("nothing was typed; check hc read {}, then retry", crate::terminals::address(id)),
+                    crate::hints::Hint::ReadThenRetry(&crate::terminals::address(id)).say(),
                 ));
             }
             tokio::time::sleep(Duration::from_millis(50)).await;

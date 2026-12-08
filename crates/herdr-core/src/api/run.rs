@@ -1,3 +1,4 @@
+// Modified by Praxis Labs.
 //! `terminal.run`: start a program or template, hand it a first task, and with `wait` see it through like a shell.
 
 use super::*;
@@ -86,8 +87,8 @@ pub(crate) fn tail(text: String, id: u32) -> String {
     }
     let from = text[from..].find('\n').map_or(from, |at| from + at + 1);
     format!(
-        "[hc] earlier output cut: hc read {} --lines {FINISHED_LINES}\n{}",
-        crate::terminals::address(id),
+        "{}\n{}",
+        crate::hints::Hint::OutputCut(&crate::terminals::address(id), FINISHED_LINES).say(),
         &text[from..]
     )
 }
@@ -110,11 +111,7 @@ pub(super) async fn start(
     }
     not_stopping(&core.lock())?;
     core.ensure_holder().await.map_err(|e| {
-        RpcError::new(
-            "unavailable",
-            format!("no holder: {e}"),
-            "run hc server restart on this machine, then retry; see holder.log and core.log in the state directory",
-        )
+        RpcError::new("unavailable", format!("no holder: {e}"), crate::hints::Hint::RestartServer.say())
     })?;
     let settings = crate::config::load(&core.paths.config)?;
     let (cols, rows) = match p.size {
@@ -148,7 +145,7 @@ pub(super) async fn start(
                 RpcError::new(
                     "unavailable",
                     "no holder: the holder disconnected before the terminal could start",
-                    "retry; if it keeps failing, run hc server restart on this machine and check holder.log",
+                    crate::hints::Hint::RetryThenRestart.say(),
                 )
             })?
             .instance
@@ -315,7 +312,7 @@ mod tests {
     fn a_long_output_keeps_whole_lines_from_its_end_even_mid_character() {
         let text = "é".repeat(30_000) + "\nlast line";
         let cut = super::tail(text, 7);
-        assert!(cut.starts_with("[hc] earlier output cut: hc read t7") && cut.ends_with("\nlast line"));
+        assert!(cut.contains("] earlier output cut: ") && cut.ends_with("\nlast line"), "{cut}");
         assert_eq!(super::tail("short".into(), 7), "short");
     }
 }

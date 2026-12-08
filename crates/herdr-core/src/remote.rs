@@ -1,3 +1,4 @@
+// Modified by Praxis Labs.
 //! Lines to other machines: the core keeps one framed connection open to each
 //! machine it added, and calls naming `machine/…` go over it. The other way,
 //! a core that dialed in (a peer) may have parents of terminals here: they
@@ -152,17 +153,18 @@ impl Line {
             pending.insert(id, (tx, sink));
         }
         let _asked = Asked { line: self, id };
+        let late = if method == "terminal.send" {
+            crate::hints::Hint::ReadBeforeRetry
+        } else {
+            crate::hints::Hint::BusyOrStuck
+        };
         self.frames.send(wire::encode(0, wire::DATA, req.as_bytes())).map_err(|_| lost())?;
         let reply = tokio::select! {
             reply = tokio::time::timeout(deadline, rx) => reply.map_err(|_| {
                 RpcError::new(
                     "unavailable",
                     format!("{machine} didn't answer within {} s", deadline.as_secs()),
-                    if method == "terminal.send" {
-                        "it may still have been typed; check with hc read before retrying"
-                    } else {
-                        "it may be busy or stuck; hc machine ls shows its line"
-                    },
+                    late.say(),
                 )
             })?,
             err = crate::server::send_cancelled(), if method == "terminal.send" => return Err(err),
@@ -807,21 +809,17 @@ async fn line(core: &Core, m: &Machine) -> Result<Arc<Line>, RpcError> {
         Some(LineState::NeedsLogin { .. }) => Err(RpcError::new(
             "unavailable",
             format!("{} needs a login typed by a person", m.name),
-            if cfg!(windows) {
-                format!("set up its SSH keys, then: hc machine login {}", m.name)
-            } else {
-                format!("in a terminal: hc machine login {}", m.name)
-            },
+            crate::hints::Hint::Login(&m.name).say(),
         )),
         Some(LineState::NeedsUpdate { .. }) => Err(RpcError::new(
             "needs_update",
             format!("{}'s hc speaks another protocol generation", m.name),
-            format!("hc machine update {}", m.name),
+            crate::hints::Hint::Update(&m.name).say(),
         )),
         Some(LineState::Unreachable { why, .. }) => Err(RpcError::new(
             "unavailable",
             format!("{} is unreachable: {why}", m.name),
-            "hc machine ls shows when it comes back",
+            crate::hints::Hint::ComesBack.say(),
         )),
         _ => Err(RpcError::new("unavailable", format!("still connecting to {}", m.name), "try again in a moment")),
     }

@@ -1,3 +1,4 @@
+// Modified by Praxis Labs.
 //! Templates: `~/.config/herdr-core/templates/<name>.md`, read fresh on every
 //! use. Frontmatter says how to start the agent; the body is its first message.
 
@@ -81,9 +82,9 @@ pub fn load(paths: &Paths, name: &str) -> Result<Option<Template>, RpcError> {
     }
     let path = dir(paths).join(format!("{name}.md"));
     match std::fs::read_to_string(&path) {
-        Ok(text) => parse(name, &text)
-            .map(Some)
-            .map_err(|e| RpcError::new("invalid_template", format!("{}: {e}", path.display()), "see hc templates")),
+        Ok(text) => parse(name, &text).map(Some).map_err(|e| {
+            RpcError::new("invalid_template", format!("{}: {e}", path.display()), crate::hints::Hint::Templates.say())
+        }),
         Err(_) => Ok(None),
     }
 }
@@ -162,7 +163,7 @@ impl Core {
         let exited = || not_sent(Held::NotReady, "it exited before it was ready".into());
         let live = |st: &State| st.reg.terminals.get(&id).is_some_and(|t| t.is_live());
         let address = crate::terminals::address(id);
-        let look = format!("check its screen (hc read {address}), then hc send {address}");
+        let look = crate::hints::Hint::ReadThenSend(&address).say();
         let deadline = tokio::time::Instant::now() + ready_timeout();
         if quiet {
             loop {

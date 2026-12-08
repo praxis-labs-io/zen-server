@@ -1,3 +1,4 @@
+// Modified by Praxis Labs.
 //! The method table: every method's description, errors and handler. Its
 //! params and results are in `api/types.rs`; `run` and the waits have their
 //! own files.
@@ -188,8 +189,11 @@ fn resolve(core: &Core, address: &str) -> Result<u32, RpcError> {
 
 fn record(core: &Core, id: u32) -> Result<Terminal, RpcError> {
     core.lock().reg.terminals.get(&id).cloned().ok_or_else(|| {
-        let mut err =
-            RpcError::new("not_found", format!("{} was removed", crate::terminals::address(id)), "see `hc ls --all`");
+        let mut err = RpcError::new(
+            "not_found",
+            format!("{} was removed", crate::terminals::address(id)),
+            crate::hints::Hint::Terminals.say(),
+        );
         err.removed = true;
         err
     })
@@ -353,7 +357,7 @@ async fn terminal_rm(core: Ctx<'_>, p: TerminalParams) -> Result<RemoveResult, R
             return Err(RpcError::new(
                 "live",
                 format!("{} is still running", crate::terminals::address(id)),
-                format!("kill it first: hc kill {}", crate::terminals::address(id)),
+                crate::hints::Hint::Kill(&crate::terminals::address(id)).say(),
             ));
         }
         core.remove(&mut st, id);
@@ -474,7 +478,7 @@ async fn terminal_attach(core: Ctx<'_>, p: AttachParams) -> Result<AttachResult,
         return Err(RpcError::new(
             "needs_framed",
             "attach needs a framed connection",
-            "send hello with framed: true first, or use `hc attach`",
+            crate::hints::Hint::Framed.say(),
         ));
     };
     let id = resolve(core, &p.terminal)?;
@@ -700,13 +704,13 @@ async fn machine_add(core: Ctx<'_>, p: MachineAddParams) -> Result<crate::machin
             return Err(RpcError::new(
                 "already_added",
                 format!("{} answers as {}'s core: it looks like a copy of {}", machine.target, m.name, m.name),
-                "on the copy, stop hc and delete its core.json in hc's state folder, then add it again",
+                crate::hints::Hint::CopiedCore.say(),
             ));
         }
         return Err(RpcError::new(
             "already_added",
             format!("that core is already added as {}", m.name),
-            format!("rename it: hc machine rename {} <name>", m.name),
+            crate::hints::Hint::Rename(&m.name).say(),
         ));
     }
     st.machines.push(machine.clone());

@@ -1,3 +1,4 @@
+// Modified by Praxis Labs.
 //! Forward a call after granting a remote run access to its local parent.
 
 use super::*;
@@ -87,7 +88,7 @@ pub(super) async fn forward_once(core: &Core, m: &Machine, method: &str, mut par
         return Err(RpcError::new(
             "needs_update",
             format!("{}'s hc is older and can't pick its own shell", m.name),
-            format!("hc machine update {}", m.name),
+            crate::hints::Hint::Update(&m.name).say(),
         ));
     }
     let grant = RunGrant::start(core, m, method, &params);
@@ -99,7 +100,7 @@ pub(super) async fn forward_once(core: &Core, m: &Machine, method: &str, mut par
         "unknown_method" => RpcError::new(
             "needs_update",
             format!("{}'s hc is older and has no {method}", m.name),
-            format!("hc machine update {}", m.name),
+            crate::hints::Hint::Update(&m.name).say(),
         ),
         _ => e,
     })?;

@@ -88,7 +88,7 @@ impl Core {
             return Err(RpcError::new(
                 "finished",
                 format!("{} has finished", crate::terminals::address(id)),
-                format!("read what it left: hc read {}", crate::terminals::address(id)),
+                crate::hints::Hint::ReadWhatItLeft(&crate::terminals::address(id)).say(),
             ));
         }
         let channel = conn.new_channel();

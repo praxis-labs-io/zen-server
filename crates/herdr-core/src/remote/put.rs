@@ -1,3 +1,4 @@
+// Modified by Praxis Labs.
 //! A put to another machine, in acknowledged pieces: a line carries one
 //! piece at a time, so typing, credit and other calls cross between them.
 //! Concurrent puts take turns. A core without pieces gets one whole put.
@@ -25,7 +26,7 @@ fn late(machine: &str, what: &str, deadline: Duration) -> RpcError {
     RpcError::new(
         "unavailable",
         format!("{machine} didn't answer {what} within {} s", deadline.as_secs()),
-        "it may be busy or stuck; hc machine ls shows its line",
+        crate::hints::Hint::BusyOrStuck.say(),
     )
 }
 

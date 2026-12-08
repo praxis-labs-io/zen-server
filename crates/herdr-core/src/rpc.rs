@@ -1,3 +1,4 @@
+// Modified by Praxis Labs.
 //! JSON-RPC 2.0 envelopes, errors with stable kinds, and the method table macro.
 
 use serde::de::DeserializeOwned;
@@ -18,7 +19,13 @@ impl RpcError {
         RpcError { code: -32000, kind: kind.into(), message: message.into(), hint: hint.into(), removed: false }
     }
     fn protocol(code: i64, kind: &str, message: impl Into<String>) -> Self {
-        RpcError { code, kind: kind.into(), message: message.into(), hint: "see `hc schema`".into(), removed: false }
+        RpcError {
+            code,
+            kind: kind.into(),
+            message: message.into(),
+            hint: crate::hints::Hint::Schema.say(),
+            removed: false,
+        }
     }
     pub fn parse_error(message: impl Into<String>) -> Self {
         Self::protocol(-32700, "parse_error", message)
