@@ -133,6 +133,8 @@ pub struct Conn {
     pub end: tokio::sync::Notify,
     /// A viewer on it may have a resize repaint waiting, so its writer must look in the state.
     pub repaints: std::sync::atomic::AtomicBool,
+    /// Its hello asked for no line-loss text in relayed streams.
+    pub quiet_loss: std::sync::atomic::AtomicBool,
 }
 
 impl Conn {

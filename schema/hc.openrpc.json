@@ -1918,6 +1918,16 @@
               "null"
             ]
           }
+        },
+        {
+          "description": "With `framed`, in the hello that switches to frames: relayed streams on\nthis connection get no text when this core's line to their machine\ndrops (the `machine` event says so); they still resume.",
+          "name": "quiet_loss",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "With `framed`, in the hello that switches to frames: relayed streams on\nthis connection get no text when this core's line to their machine\ndrops (the `machine` event says so); they still resume.",
+            "type": "boolean"
+          }
         }
       ],
       "result": {

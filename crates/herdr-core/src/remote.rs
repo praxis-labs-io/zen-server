@@ -483,9 +483,11 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
     // running there, and the viewers get them back with the line.
     let notice = lost_notice(&m.name);
     for (_, (conn, here)) in lock(&line.streams).drain() {
-        conn.with(|out| {
-            out.data(here, notice.as_bytes());
-        });
+        if !conn.quiet_loss.load(Ordering::Relaxed) {
+            conn.with(|out| {
+                out.data(here, notice.as_bytes());
+            });
+        }
     }
     // Killed, not waited for: a Mac core once never heard the old ssh had
     // died and stayed "connecting" for good. It is reaped in the background.

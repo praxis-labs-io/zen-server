@@ -20,11 +20,15 @@ pub struct Framed {
 
 impl Framed {
     pub fn open(s: &Session) -> Framed {
+        Framed::open_with(s, json!({"framed": true}))
+    }
+
+    pub fn open_with(s: &Session, hello: Value) -> Framed {
         s.json(&["server", "start"]);
         let stream = UnixStream::connect(s.socket()).unwrap();
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let mut writer = stream;
-        writeln!(writer, r#"{{"jsonrpc":"2.0","id":0,"method":"hello","params":{{"framed":true}}}}"#).unwrap();
+        writeln!(writer, "{}", json!({"jsonrpc": "2.0", "id": 0, "method": "hello", "params": hello})).unwrap();
         let mut line = String::new();
         reader.read_line(&mut line).unwrap();
         Framed { reader, writer, next_id: 1, stash: VecDeque::new() }
@@ -80,7 +84,10 @@ pub struct Viewer {
 
 impl Viewer {
     pub fn attach(s: &Session, terminal: &str, cols: u16, rows: u16, extra: Value) -> Viewer {
-        let mut conn = Framed::open(s);
+        Viewer::attach_on(Framed::open(s), terminal, cols, rows, extra)
+    }
+
+    pub fn attach_on(mut conn: Framed, terminal: &str, cols: u16, rows: u16, extra: Value) -> Viewer {
         let mut params = json!({"terminal": terminal, "cols": cols, "rows": rows});
         params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         let reply = conn.call("terminal.attach", params);

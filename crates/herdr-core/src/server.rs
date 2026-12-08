@@ -273,6 +273,8 @@ async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut write: Write
     let mut writer = tokio::spawn(write_frames(core.clone(), conn.clone(), write));
     // Another core dialing in says who it is in its hello.
     let hello: Value = serde_json::from_str(&line).unwrap_or_default();
+    let quiet_loss = serde_json::from_value::<api::HelloParams>(hello["params"].clone()).is_ok_and(|p| p.quiet_loss);
+    conn.quiet_loss.store(quiet_loss, std::sync::atomic::Ordering::Relaxed);
     crate::remote::peer_joined(&core, &conn, &hello["params"]);
     // It ends when it closes, can't be written to, or stopped reading so long
     // that its replies passed `MAX_CONTROL`.
