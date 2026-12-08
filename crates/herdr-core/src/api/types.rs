@@ -112,6 +112,7 @@ pub struct HelloParams {
     pub features: Vec<String>,
 }
 
+/// Who this core is, what it speaks, and this machine's facts.
 #[derive(Serialize, JsonSchema)]
 pub struct HelloResult {
     pub generation: u32,
@@ -128,6 +129,8 @@ pub struct HelloResult {
     pub keeps_running_after_logout: Option<bool>,
     /// Account for the administrator's loginctl enable-linger command.
     pub logout_linger_user: Option<String>,
+    #[serde(flatten)]
+    pub facts: crate::machines::MachineFacts,
 }
 
 #[derive(Serialize, JsonSchema, Clone)]
@@ -140,6 +143,7 @@ pub struct HolderInfo {
     pub terminals: usize,
 }
 
+/// This core's process, holders and terminal counts, and this machine's facts.
 #[derive(Serialize, JsonSchema)]
 pub struct StatusResult {
     pub core: CoreInfo,
@@ -161,6 +165,8 @@ pub struct StatusResult {
     pub keeps_running_after_logout: Option<bool>,
     /// Account for the administrator's loginctl enable-linger command.
     pub logout_linger_user: Option<String>,
+    #[serde(flatten)]
+    pub facts: crate::machines::MachineFacts,
 }
 
 #[derive(Deserialize, JsonSchema)]

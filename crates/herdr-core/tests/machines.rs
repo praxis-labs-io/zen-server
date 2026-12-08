@@ -518,6 +518,45 @@ fn adding_says_what_went_wrong_and_saves_nothing() {
 }
 
 #[test]
+fn each_machine_reports_its_home_shell_os_arch_and_integration() {
+    let rohan = Session::new();
+    let resources = rohan.root.join(".local/share").join(option_env!("HC_DATA_DIR").unwrap_or("herdr-core"));
+    std::fs::create_dir_all(resources.join("shell-integration")).unwrap();
+    let mut s = Session::new();
+    s.env.push(fake_ssh(&s, &[("rohan", &rohan)]));
+    s.env.push(("SHELL".into(), "/bin/zsh".into()));
+    let here = json!({
+        "home": s.root,
+        "shell": if cfg!(target_os = "macos") { json!(["/bin/zsh", "-l"]) } else { json!(["/bin/zsh"]) },
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "integration": null,
+    });
+    let facts = |v: &serde_json::Value| {
+        json!({
+            "home": v["home"], "shell": v["shell"], "os": v["os"], "arch": v["arch"], "integration": v["integration"],
+        })
+    };
+    assert_eq!(facts(&s.json(&["server", "status"])), here);
+    assert_eq!(facts(&s.connect().call(1, "hello", json!({}))["result"]), here);
+
+    s.json(&["machine", "add", "rohan"]);
+    let rohan_here = json!({
+        "home": rohan.root,
+        "shell": if cfg!(target_os = "macos") { json!(["/bin/sh", "-l"]) } else { json!(["/bin/sh"]) },
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "integration": resources,
+    });
+    assert_eq!(facts(&s.json(&["machine", "ls"])["machines"][0]), rohan_here);
+
+    std::fs::remove_dir_all(&resources).unwrap();
+    wait_until("a connected machine's facts refreshed", || {
+        s.json(&["machine", "ls"])["machines"][0]["integration"].is_null()
+    });
+}
+
+#[test]
 fn subscribers_hear_every_machine_change_and_see_machines_in_snapshots() {
     let rohan = Session::new();
     let mut s = Session::new();

@@ -213,6 +213,7 @@ async fn hello(core: Ctx<'_>, p: HelloParams) -> Result<HelloResult, RpcError> {
         login_session: core.login_session,
         keeps_running_after_logout,
         logout_linger_user,
+        facts: crate::machines::MachineFacts::here(),
     })
 }
 
@@ -247,6 +248,7 @@ async fn server_status(core: Ctx<'_>, _: Empty) -> Result<StatusResult, RpcError
         installed_by: crate::client::installed_by().map(String::from),
         keeps_running_after_logout,
         logout_linger_user,
+        facts: crate::machines::MachineFacts::here(),
     })
 }
 
@@ -666,6 +668,7 @@ async fn machine_add(core: Ctx<'_>, p: MachineAddParams) -> Result<crate::machin
         version: hello["version"].as_str().unwrap_or_default().into(),
         keeps_running_after_logout: hello["keeps_running_after_logout"].as_bool(),
         logout_linger_user: hello["logout_linger_user"].as_str().map(String::from),
+        facts: serde_json::from_value(hello.clone()).unwrap_or_default(),
     };
     if machine.id == core.info.id {
         return Err(RpcError::invalid_params(format!("{} is this core", machine.target))

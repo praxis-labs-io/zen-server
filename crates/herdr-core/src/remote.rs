@@ -360,6 +360,10 @@ async fn refresh_status(core: &Arc<Core>, m: &Machine, line: &Arc<Line>) {
             let Some(saved) = st.machines.iter_mut().find(|saved| saved.id == m.id) else { return };
             saved.keeps_running_after_logout = status["keeps_running_after_logout"].as_bool();
             saved.logout_linger_user = status["logout_linger_user"].as_str().map(String::from);
+            if let Some(facts) = serde_json::from_value(status).ok().filter(|facts| *facts != saved.facts) {
+                saved.facts = facts;
+                crate::machines::save(&core.paths.state, &st.machines);
+            }
         }
         tokio::time::sleep(Duration::from_secs(3)).await;
     }
@@ -717,7 +721,7 @@ const ON_A_TERMINAL: &[&str] = &[
 /// Where a call goes when it isn't here.
 pub enum To {
     /// A machine this core added.
-    Machine(Machine),
+    Machine(Box<Machine>),
     /// A core that dialed in: only to the parents of its terminals here.
     Peer { id: String, name: String },
 }
@@ -728,7 +732,7 @@ fn named(core: &Core, st: &State, prefix: &str) -> Result<Option<To>, RpcError> 
         return Ok(None);
     }
     if let Some(m) = st.machines.iter().find(|m| m.name == prefix || m.id == prefix) {
-        return Ok(Some(To::Machine(m.clone())));
+        return Ok(Some(To::Machine(Box::new(m.clone()))));
     }
     match st.peers.iter().find(|(id, p)| *id == prefix || p.name == prefix) {
         Some((id, p)) => Ok(Some(To::Peer { id: id.clone(), name: p.name.clone() })),

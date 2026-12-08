@@ -21,6 +21,9 @@ pub struct Foreground {
     /// It reads a password: canonical input with echo off (Unix).
     #[serde(default)]
     pub password_input: bool,
+    /// The terminal's own shell process is in front: not a job, not a `-c` wrapper (Unix).
+    #[serde(default)]
+    pub shell: bool,
 }
 
 /// The facts about `pid`, if it is still there to read.
@@ -31,7 +34,7 @@ pub fn about(pid: i32) -> Option<Foreground> {
     let argv =
         cmdline.split(|b| *b == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
     let cwd = process_cwd(pid)?;
-    Some(Foreground { pid, name, argv, cwd, password_input: false })
+    Some(Foreground { pid, name, argv, cwd, password_input: false, shell: false })
 }
 
 /// A pseudo console has no foreground group: this is the program the
@@ -93,7 +96,7 @@ pub fn about(pid: i32) -> Option<Foreground> {
         .into_iter()
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
-    Some(Foreground { pid, name, argv, cwd, password_input: false })
+    Some(Foreground { pid, name, argv, cwd, password_input: false, shell: false })
 }
 
 #[cfg(target_os = "macos")]
@@ -103,7 +106,7 @@ pub fn about(pid: i32) -> Option<Foreground> {
     let name = String::from_utf8_lossy(&name[..n.max(0) as usize]).into_owned();
     let cwd = process_cwd(pid)?;
     let (argv, _) = procargs(pid)?;
-    Some(Foreground { pid, name, argv, cwd, password_input: false })
+    Some(Foreground { pid, name, argv, cwd, password_input: false, shell: false })
 }
 
 #[cfg(target_os = "linux")]
@@ -185,13 +188,16 @@ impl Core {
             for id in live {
                 self.reconcile_resume(id);
                 let (pgid, password_input) = self.foreground_facts(id).await;
-                let now = (pgid > 0).then(|| about(pgid)).flatten().map(|f| Foreground { password_input, ..f });
+                let mut now = (pgid > 0).then(|| about(pgid)).flatten().map(|f| Foreground { password_input, ..f });
                 let mut st = self.lock();
                 let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.is_live()) else {
                     continue;
                 };
                 let at_shell = crate::platform::foreground_tracks_jobs()
                     && now.as_ref().is_some_and(|n| Some(n.pid as u32) == t.pid && shell_root(n));
+                if let Some(n) = &mut now {
+                    n.shell = at_shell;
+                }
                 let change = (at_shell && (t.status.is_some() || !t.records.is_empty())).then(|| {
                     t.first_task_turn = None;
                     crate::status::reset(t)
@@ -228,6 +234,7 @@ mod tests {
                 argv: vec![shell.into()],
                 cwd: "/".into(),
                 password_input: false,
+                shell: false,
             };
             assert!(shell_root(&root), "{shell}");
             for arg in ["-i", "-li", "--login", "--no-config"] {

@@ -322,6 +322,11 @@
             "description": "The foreground process group's leader.",
             "format": "int32",
             "type": "integer"
+          },
+          "shell": {
+            "default": false,
+            "description": "The terminal's own shell process is in front: not a job, not a `-c` wrapper (Unix).",
+            "type": "boolean"
           }
         },
         "required": [
@@ -353,7 +358,16 @@
         ]
       },
       "HelloResult": {
+        "description": "Who this core is, what it speaks, and this machine's facts.",
         "properties": {
+          "arch": {
+            "default": null,
+            "description": "Its CPU, Rust's `std::env::consts::ARCH` there: `aarch64`, `x86_64`, ...",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "core": {
             "$ref": "#/components/schemas/CoreInfo"
           },
@@ -370,6 +384,22 @@
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
+          },
+          "home": {
+            "default": null,
+            "description": "Its home folder.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "integration": {
+            "default": null,
+            "description": "The folder holding ghostty's `shell-integration/`, the shells' GHOSTTY_RESOURCES_DIR.\nNull until it is installed in the data folder there.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "keeps_running_after_logout": {
             "description": "True: systemd lingering is enabled; false: programs stop at last logout.\nNull: unsupported, not applicable or unknown.",
@@ -401,6 +431,25 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "os": {
+            "default": null,
+            "description": "Rust's `std::env::consts::OS` there: `macos`, `linux`, `windows`, ...",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shell": {
+            "default": null,
+            "description": "Its own shell's argv, as a terminal run with no argv starts it.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "version": {
             "type": "string"
@@ -569,7 +618,24 @@
         "type": "object"
       },
       "Machine": {
+        "description": "A machine this core added: how it is reached and what it last reported.",
         "properties": {
+          "arch": {
+            "default": null,
+            "description": "Its CPU, Rust's `std::env::consts::ARCH` there: `aarch64`, `x86_64`, ...",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "home": {
+            "default": null,
+            "description": "Its home folder.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "host": {
             "description": "What that core calls itself (its hostname).",
             "type": "string"
@@ -577,6 +643,14 @@
           "id": {
             "description": "The other core's permanent id.",
             "type": "string"
+          },
+          "integration": {
+            "default": null,
+            "description": "The folder holding ghostty's `shell-integration/`, the shells' GHOSTTY_RESOURCES_DIR.\nNull until it is installed in the data folder there.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "keeps_running_after_logout": {
             "default": null,
@@ -598,10 +672,29 @@
             "description": "What this core calls it: `rohan` in `rohan/t7`.",
             "type": "string"
           },
+          "os": {
+            "default": null,
+            "description": "Rust's `std::env::consts::OS` there: `macos`, `linux`, `windows`, ...",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "session": {
             "description": "The hc session there (null: its default).",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "shell": {
+            "default": null,
+            "description": "Its own shell's argv, as a terminal run with no argv starts it.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
               "null"
             ]
           },
@@ -650,6 +743,22 @@
       "MachineView": {
         "description": "A machine as `machine ls` and `ls` show it: its profile and its line now.",
         "properties": {
+          "arch": {
+            "default": null,
+            "description": "Its CPU, Rust's `std::env::consts::ARCH` there: `aarch64`, `x86_64`, ...",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "home": {
+            "default": null,
+            "description": "Its home folder.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "host": {
             "description": "What that core calls itself (its hostname).",
             "type": "string"
@@ -657,6 +766,14 @@
           "id": {
             "description": "The other core's permanent id.",
             "type": "string"
+          },
+          "integration": {
+            "default": null,
+            "description": "The folder holding ghostty's `shell-integration/`, the shells' GHOSTTY_RESOURCES_DIR.\nNull until it is installed in the data folder there.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "keeps_running_after_logout": {
             "default": null,
@@ -678,10 +795,29 @@
             "description": "What this core calls it: `rohan` in `rohan/t7`.",
             "type": "string"
           },
+          "os": {
+            "default": null,
+            "description": "Rust's `std::env::consts::OS` there: `macos`, `linux`, `windows`, ...",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "session": {
             "description": "The hc session there (null: its default).",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "shell": {
+            "default": null,
+            "description": "Its own shell's argv, as a terminal run with no argv starts it.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
               "null"
             ]
           },
@@ -1144,7 +1280,16 @@
         "type": "object"
       },
       "StatusResult": {
+        "description": "This core's process, holders and terminal counts, and this machine's facts.",
         "properties": {
+          "arch": {
+            "default": null,
+            "description": "Its CPU, Rust's `std::env::consts::ARCH` there: `aarch64`, `x86_64`, ...",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "core": {
             "$ref": "#/components/schemas/CoreInfo"
           },
@@ -1171,8 +1316,24 @@
             },
             "type": "array"
           },
+          "home": {
+            "default": null,
+            "description": "Its home folder.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "installed_by": {
             "description": "The package manager this hc came from (homebrew, nix, mise, or\nsystem package manager): it updates hc, `hc update` won't.\nNull for a replaceable plain install.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "integration": {
+            "default": null,
+            "description": "The folder holding ghostty's `shell-integration/`, the shells' GHOSTTY_RESOURCES_DIR.\nNull until it is installed in the data folder there.",
             "type": [
               "string",
               "null"
@@ -1197,10 +1358,29 @@
               "null"
             ]
           },
+          "os": {
+            "default": null,
+            "description": "Rust's `std::env::consts::OS` there: `macos`, `linux`, `windows`, ...",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "pid": {
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
+          },
+          "shell": {
+            "default": null,
+            "description": "Its own shell's argv, as a terminal run with no argv starts it.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "uptime_ms": {
             "format": "uint64",
