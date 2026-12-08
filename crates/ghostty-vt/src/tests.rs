@@ -610,3 +610,29 @@ fn a_repaint_leaves_no_image_the_viewer_placed_before_it() {
     viewer.write(&live.paint(0));
     assert_eq!(placements(&viewer), 0);
 }
+
+#[test]
+fn a_mark_reads_from_its_row_and_says_when_it_scrolled_out_or_sits_on_the_other_screen() {
+    let mut t = Terminal::new(20, 4, 1 << 20);
+    t.write(b"before\r\n> ");
+    let mark = t.mark_cursor_row().unwrap();
+    t.write(b"task\r\nworking on it, a line that wraps past twenty\r\ndone\r\n");
+    assert_eq!(
+        t.text_from(t.mark_at(&mark)),
+        ("> task\nworking on it, a line that wraps past twenty\ndone".into(), false)
+    );
+
+    t.write(b"\x1b[?1049h");
+    assert_eq!(t.mark_at(&mark), MarkAt::Aside);
+    t.write(b"\x1b[Hfull screen");
+    assert_eq!(t.text_from(MarkAt::Aside), ("full screen".into(), true), "the screen showing, some missing");
+    t.write(b"\x1b[?1049l");
+
+    let mut small = Terminal::new(20, 2, 1 << 16);
+    small.write(b"> ");
+    let mark = small.mark_cursor_row().unwrap();
+    small.write(&b"line\r\n".repeat(20000));
+    assert_eq!(small.mark_at(&mark), MarkAt::Gone);
+    let (text, truncated) = small.text_from(MarkAt::Gone);
+    assert!(truncated && text.starts_with("line") && !text.contains('>'), "from the oldest row kept: {text}");
+}

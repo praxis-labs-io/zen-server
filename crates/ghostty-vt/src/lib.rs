@@ -4,6 +4,9 @@
 use std::ffi::c_void;
 use std::ptr;
 
+mod mark;
+pub use mark::{Mark, MarkAt};
+
 /// The version from the vendored Ghostty manifest.
 pub const VERSION: &str = env!("GHOSTTY_VERSION");
 
@@ -17,6 +20,7 @@ mod ffi {
     pub type KeyEvent = *mut c_void;
     pub type MouseEncoder = *mut c_void;
     pub type MouseEvent = *mut c_void;
+    pub type TrackedGridRef = *mut c_void;
 
     #[repr(C)]
     pub struct MouseSize {
@@ -55,6 +59,7 @@ mod ffi {
     pub const OPT_MODE_DEFAULT: i32 = 33;
     pub const DATA_COLS: i32 = 1;
     pub const DATA_ROWS: i32 = 2;
+    pub const DATA_CURSOR_Y: i32 = 4;
     pub const DATA_ACTIVE_SCREEN: i32 = 6;
     pub const DATA_SCROLLBAR: i32 = 9;
     pub const DATA_TITLE: i32 = 12;
@@ -75,6 +80,7 @@ mod ffi {
     pub const FORMAT_PLAIN: i32 = 0;
     pub const FORMAT_VT: i32 = 1;
     pub const POINT_ACTIVE: i32 = 0;
+    pub const POINT_SCREEN: i32 = 2;
     pub const POINT_HISTORY: i32 = 3;
 
     #[repr(C)]
@@ -235,6 +241,9 @@ mod ffi {
         pub fn ghostty_terminal_resize(t: Terminal, cols: u16, rows: u16, cw: u32, ch: u32) -> i32;
         pub fn ghostty_terminal_grid_ref(t: Terminal, point: Point, out: *mut GridRef) -> i32;
         pub fn ghostty_grid_ref_row(r: *const GridRef, out: *mut u64) -> i32;
+        pub fn ghostty_terminal_grid_ref_track(t: Terminal, point: Point, out: *mut TrackedGridRef) -> i32;
+        pub fn ghostty_tracked_grid_ref_point(r: TrackedGridRef, tag: i32, out: *mut Coord) -> i32;
+        pub fn ghostty_tracked_grid_ref_free(r: TrackedGridRef);
         pub fn ghostty_row_get(row: u64, data: i32, out: *mut c_void) -> i32;
         pub fn ghostty_grid_ref_cell(r: *const GridRef, out: *mut u64) -> i32;
         pub fn ghostty_cell_get(cell: u64, data: i32, out: *mut c_void) -> i32;

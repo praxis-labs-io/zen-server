@@ -34,6 +34,7 @@ pub mod server;
 pub mod status;
 pub mod stitch;
 pub mod sweep;
+mod task_marks;
 pub mod templates;
 pub mod terminals;
 pub mod viewers;

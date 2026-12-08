@@ -399,12 +399,26 @@ async fn terminal_label(core: Ctx<'_>, p: LabelParams) -> Result<Public, RpcErro
 async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcError> {
     let id = resolve(core, &p.terminal)?;
     core.saw(p.caller.as_deref(), id);
+    if p.since.is_some() {
+        if p.lines > 0 {
+            return Err(RpcError::new("usage", "lines and since do not go together", "pass one of them"));
+        }
+        let (text, truncated) = core.read_since_task(&core.lock(), id)?;
+        core.flush_observed().await?;
+        return Ok(ReadResult {
+            text,
+            complete: !truncated,
+            how: "since".into(),
+            why: None,
+            truncated: Some(truncated),
+        });
+    }
     // A full-screen app keeps its history to itself: scroll it to read it.
     let full_screen = core.lock().screens.get(&id).is_some_and(|s| s.alt_screen());
     if full_screen && p.lines > 0 {
         let lines = p.lines.min(FINISHED_LINES);
         let result = match core.stitch(id, lines).await {
-            Some((text, complete)) => ReadResult { text, complete, how: "stitched".into(), why: None },
+            Some((text, complete)) => ReadResult { text, complete, how: "stitched".into(), why: None, truncated: None },
             None => {
                 let st = core.lock();
                 let text = st.screens.get(&id).map(|s| crate::stitch::text(&s.screen_rows())).unwrap_or_default();
@@ -415,7 +429,7 @@ async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcEr
                     .and_then(|t| t.status.as_ref())
                     .filter(|s| matches!(s.state.as_str(), "working" | "blocked" | "error"))
                     .map(|s| s.state.clone());
-                ReadResult { text, complete: false, how: "screen".into(), why }
+                ReadResult { text, complete: false, how: "screen".into(), why, truncated: None }
             }
         };
         core.flush_observed().await?;
@@ -445,6 +459,7 @@ async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcEr
             complete,
             how: if p.lines == 0 { "screen" } else { "history" }.into(),
             why: None,
+            truncated: None,
         }
     };
     core.flush_observed().await?;
