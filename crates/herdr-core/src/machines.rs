@@ -251,21 +251,48 @@ fn ssh(paths: &crate::paths::Paths, target: &str, extra: &[&str]) -> std::proces
     ssh
 }
 
-/// Logs in from this terminal, so ssh can ask for a password or a code. The
+/// Logs in from this terminal, so ssh can ask for a password or a code, or
+/// with `askpass` through the caller's `SSH_ASKPASS` and no terminal. The
 /// login stays up for the core's connections (10 minutes once unused). A
 /// command (`via`) logs in its own way: nothing to do.
-pub fn login(paths: &crate::paths::Paths, to: Reach) -> Result<(), RpcError> {
+pub fn login(paths: &crate::paths::Paths, to: Reach, askpass: bool) -> Result<(), RpcError> {
     check_target(to)?;
     let target = to.target;
+    if askpass && std::env::var_os("SSH_ASKPASS").is_none_or(|p| p.is_empty()) {
+        return Err(RpcError::new(
+            "usage",
+            "--askpass needs SSH_ASKPASS",
+            "set SSH_ASKPASS to the program that answers",
+        ));
+    }
     if to.via || cfg!(windows) {
         return Ok(());
     }
     paths.create_dirs().map_err(|e| RpcError::internal(e.to_string()))?;
     let mut cmd = ssh(paths, target, &["BatchMode=no", "ControlPersist=600"]);
-    cmd.env_remove("SSH_ASKPASS").env("SSH_ASKPASS_REQUIRE", "never").arg(target).arg("exit");
-    match cmd.status() {
+    cmd.arg(target).arg("exit");
+    if !askpass {
+        cmd.env_remove("SSH_ASKPASS").env("SSH_ASKPASS_REQUIRE", "never");
+        return match cmd.status() {
+            Ok(s) if s.success() => Ok(()),
+            Ok(_) => Err(RpcError::new("needs_login", format!("logging in to {target} failed"), "ssh said why, above")),
+            Err(e) => Err(unreachable(to, &format!("cannot run ssh: {e}"))),
+        };
+    }
+    // A file, not a pipe: the master ssh leaves behind may hold its stderr open.
+    let said = paths.socket.with_file_name(format!("login-{}.err", crate::platform::random_hex()));
+    let file = std::fs::File::create(&said).map_err(|e| RpcError::internal(e.to_string()))?;
+    cmd.env("SSH_ASKPASS_REQUIRE", "force")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(file);
+    let status = cmd.status();
+    let why = std::fs::read_to_string(&said).unwrap_or_default();
+    let _ = std::fs::remove_file(&said);
+    let why = why.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("ssh said nothing").to_owned();
+    match status {
         Ok(s) if s.success() => Ok(()),
-        Ok(_) => Err(RpcError::new("needs_login", format!("logging in to {target} failed"), "ssh said why, above")),
+        Ok(_) => Err(RpcError::new("needs_login", format!("logging in to {target} failed: {why}"), "log in again")),
         Err(e) => Err(unreachable(to, &format!("cannot run ssh: {e}"))),
     }
 }

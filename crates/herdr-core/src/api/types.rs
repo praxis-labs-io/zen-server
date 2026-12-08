@@ -855,6 +855,11 @@ pub struct MachineAddParams {
     #[serde(skip)]
     #[schemars(skip)]
     pub install: bool,
+    /// Ask ssh's questions through $SSH_ASKPASS instead of a terminal (for an app).
+    #[arg(long)]
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub askpass: bool,
     /// What to call it here (default: the target's host).
     #[arg(long)]
     pub name: Option<String>,
