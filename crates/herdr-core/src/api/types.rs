@@ -110,6 +110,11 @@ pub struct HelloParams {
     /// Features supported by a core dialing in, including relaying size notifications.
     #[serde(default)]
     pub features: Vec<String>,
+    /// With `framed`, in the hello that switches to frames: relayed streams on
+    /// this connection get no text when this core's line to their machine
+    /// drops (the `machine` event says so); they still resume.
+    #[serde(default)]
+    pub quiet_loss: bool,
 }
 
 /// Who this core is, what it speaks, and this machine's facts.

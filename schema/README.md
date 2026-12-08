@@ -168,6 +168,16 @@ needs_update), or `why` while it stays down.
 entry as last seen with `state: "removed"`; drop it. Other subscribers get an
 empty `machines` list. hello's `features` names `machine_events`.
 
+An attach stream to a terminal on another machine stays open when that
+machine's line drops, and carries the terminal again on the same channel once
+the line is back. Keys sent while the line is down are lost, not queued. On
+the drop the stream gets `[line to rohan lost; reconnecting...]`, unless the
+`hello` that made the connection framed said `quiet_loss: true`; then it gets
+nothing, and a subscriber's `machine` event is the news. That covers this
+core's own lines: a stream relayed on through another machine (`rohan/box/t1`)
+still gets the text when rohan's line to box drops. hello's `features` names
+`quiet_loss`.
+
 `run --keep` or `terminal.keep {terminal, keep}` keeps a lost terminal live
 without a program until this machine's shell can start in its last observed
 folder (then its start folder, then home). The original command is never
