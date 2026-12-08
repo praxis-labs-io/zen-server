@@ -555,3 +555,51 @@ fn each_machine_reports_its_home_shell_os_arch_and_integration() {
         s.json(&["machine", "ls"])["machines"][0]["integration"].is_null()
     });
 }
+
+#[test]
+fn subscribers_hear_every_machine_change_and_see_machines_in_snapshots() {
+    let rohan = Session::new();
+    let mut s = Session::new();
+    let (ssh, line_pid) = recording_ssh(&s, &rohan);
+    s.env.push(("HC_SSH".into(), ssh));
+    s.env.push(("HC_RECONNECT_MS".into(), "200".into()));
+    assert_eq!(s.json(&["machine", "ls"])["machines"], json!([]));
+    let mut events = s.connect();
+    let hello = events.call(0, "hello", json!({}));
+    assert!(hello["result"]["features"].as_array().unwrap().contains(&json!("machine_events")), "{hello}");
+    assert_eq!(events.call(1, "events.subscribe", json!({}))["result"]["machines"], json!([]));
+    let mut next =
+        || next_event(&mut events, |m| m["method"] == "event" && m["params"]["type"] == "machine")["params"].clone();
+
+    s.json(&["machine", "add", "rohan"]);
+    let added = next();
+    assert_eq!(
+        (&added["machine"], &added["data"]["name"], &added["data"]["state"]),
+        (&json!("rohan"), &json!("rohan"), &json!("connecting")),
+        "{added}"
+    );
+    assert_eq!(next()["data"]["state"], "connected");
+
+    std::fs::write(s.root.join("down"), "").unwrap();
+    let pid: i32 = std::fs::read_to_string(&line_pid).unwrap().trim().parse().unwrap();
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    assert_eq!(next()["data"]["state"], "connecting");
+    let unreachable = next();
+    assert_eq!(unreachable["data"]["state"], "unreachable", "{unreachable}");
+    let mut late = s.connect();
+    let snapshot = late.call(1, "events.subscribe", json!({}));
+    assert_eq!(snapshot["result"]["machines"][0]["state"], "unreachable", "{snapshot}");
+    std::fs::remove_file(s.root.join("down")).unwrap();
+    assert_eq!(next()["data"]["state"], "connected");
+    let missed = next_event(&mut late, |m| m["method"] == "missed");
+    assert_eq!(missed["params"]["machines"][0]["state"], "connected", "{missed}");
+
+    s.json(&["machine", "rename", "rohan", "vps"]);
+    let mut next =
+        || next_event(&mut late, |m| m["method"] == "event" && m["params"]["type"] == "machine")["params"].clone();
+    let renamed = next();
+    assert_eq!((&renamed["machine"], &renamed["data"]["name"]), (&json!("vps"), &json!("vps")), "{renamed}");
+    s.json(&["machine", "rm", "vps"]);
+    let removed = next();
+    assert_eq!((&removed["machine"], &removed["data"]["state"]), (&json!("vps"), &json!("removed")), "{removed}");
+}

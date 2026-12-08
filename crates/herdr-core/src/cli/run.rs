@@ -8,8 +8,12 @@ use super::*;
 /// Also says whether those flags asked for --json.
 pub(super) fn flags_after_task(paths: &Paths, p: RunParams) -> Result<(RunParams, bool), RpcError> {
     let Some((q, json)) = trailing_flags(paths, &p.argv)? else { return Ok((p, false)) };
+    if p.task.is_some() && q.task.is_some() {
+        return Err(RpcError::new("usage", "--task given twice", "see `hc run --help`"));
+    }
     let merged = RunParams {
         argv: q.argv,
+        task: q.task.or(p.task),
         name: q.name.or(p.name),
         cwd: q.cwd.or(p.cwd),
         on: q.on.or(p.on),

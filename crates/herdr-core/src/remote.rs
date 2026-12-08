@@ -22,9 +22,14 @@ type Sink = (Arc<Conn>, u32);
 /// A pending reply, its stream sink and whether resize support is required.
 type Waiting = (oneshot::Sender<Value>, Option<(Sink, bool)>);
 
+mod mirror;
 mod put;
 mod run;
 mod viewers;
+#[cfg(test)]
+use mirror::mirror_event;
+pub use mirror::rename_mirror;
+use mirror::{mirror_events, mirror_replace};
 use run::forward_once;
 #[cfg(test)]
 use viewers::automatic_input;
@@ -207,7 +212,8 @@ pub enum LineState {
 pub struct MachineView {
     #[serde(flatten)]
     pub machine: Machine,
-    /// connecting, connected, needs_login or unreachable.
+    /// connecting, connected, needs_login, needs_update or unreachable; in a
+    /// `machine` event also removed.
     pub state: String,
     /// Since when it is not connected (ms since the epoch).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -227,6 +233,21 @@ pub fn view(st: &State, m: &Machine) -> MachineView {
     MachineView { machine: m.clone(), state: state.into(), since_ms, why }
 }
 
+/// A machine's line is now `state`: subscribers hear it when that changes
+/// what `machine ls` shows.
+fn set_line(core: &Core, st: &mut State, id: &str, state: LineState) {
+    let machine = st.machines.iter().find(|m| m.id == id).cloned();
+    let was = machine.as_ref().map(|m| json!(view(st, m)));
+    st.lines.insert(id.into(), state);
+    if let Some(m) = machine {
+        let now = view(st, &m);
+        if was != Some(json!(now)) {
+            core.machine_event(st, &now);
+        }
+    }
+    core.changed.notify_waiters();
+}
+
 fn reconnect_max() -> Duration {
     Duration::from_millis(std::env::var("HC_RECONNECT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(30_000))
 }
@@ -243,7 +264,7 @@ pub fn start_all(core: &Arc<Core>) {
 /// off to 30 s, or more slowly when a login is needed) until it is removed.
 pub fn keep_up(core: &Arc<Core>, id: String) {
     let mut st = core.lock();
-    st.lines.insert(id.clone(), LineState::Connecting);
+    set_line(core, &mut st, &id, LineState::Connecting);
     let task = tokio::spawn(supervise(core.clone(), id.clone()));
     if let Some(old) = st.line_tasks.insert(id, task.abort_handle()) {
         old.abort();
@@ -288,8 +309,7 @@ async fn supervise(core: Arc<Core>, id: String) {
                 "needs_update" => LineState::NeedsUpdate { since_ms },
                 _ => LineState::Unreachable { since_ms, why },
             };
-            st.lines.insert(id.clone(), state);
-            core.changed.notify_waiters();
+            set_line(&core, st, &id, state);
         };
         let hello = json!({"framed": true, "core": core.info, "calls_you": m.name, "features": crate::api::FEATURES});
         match crate::machines::dial(&core.paths, m.reach(), m.session.as_deref(), hello).await {
@@ -310,8 +330,7 @@ async fn supervise(core: Arc<Core>, id: String) {
                 hold(&core, &m, d).await;
                 // Dial again at once: most drops are a restart there. Calls meanwhile
                 // wait for that dial instead of failing; only a failed one is "down".
-                core.lock().lines.insert(id.clone(), LineState::Connecting);
-                core.changed.notify_waiters();
+                set_line(&core, &mut core.lock(), &id, LineState::Connecting);
                 continue;
             }
             Err(e) if e.kind == "needs_login" => {
@@ -356,12 +375,11 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
     let line = Line::new(frames, &d.hello);
     {
         let mut st = core.lock();
-        st.lines.insert(m.id.clone(), LineState::Connected(line.clone()));
+        set_line(core, &mut st, &m.id, LineState::Connected(line.clone()));
         for message in st.machine_outbox.remove(&m.id).unwrap_or_default() {
             line.message(&message);
         }
     }
-    core.changed.notify_waiters();
     tokio::spawn(reattach(core.clone(), m.clone(), line.clone()));
     let refresh = refresh_status(core, m, &line);
     tokio::pin!(refresh);
@@ -457,7 +475,7 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
     {
         let mut st = core.lock();
         if matches!(st.lines.get(&m.id), Some(LineState::Connected(l)) if Arc::ptr_eq(l, &line)) {
-            st.lines.insert(m.id.clone(), LineState::Connecting);
+            set_line(core, &mut st, &m.id, LineState::Connecting);
         }
     }
     // Calls still waiting on it fail now ("lost the line"), not at their deadline.
@@ -478,126 +496,6 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
 /// CAN first: the line may have dropped mid-sequence, which would swallow this.
 fn lost_notice(machine: &str) -> String {
     format!("\x18\r\n[line to {machine} lost; reconnecting...]\r\n")
-}
-
-/// A machine's terminals now (after a connect, or after it says we missed
-/// some): subscribers here hear what appeared, changed or went.
-fn mirror_replace(core: &Core, m: &Machine, terminals: Vec<Value>) {
-    let mut st = core.lock();
-    let Some(name) = st.machines.iter().find(|current| current.id == m.id).map(|m| m.name.clone()) else { return };
-    let fresh: std::collections::BTreeMap<String, Value> = terminals
-        .into_iter()
-        .map(|t| localize_in(core, &st, &name, &[], t))
-        .map(|t| (t["address"].as_str().unwrap_or_default().to_string(), t))
-        .collect();
-    let old = st.mirrors.remove(&m.id).unwrap_or_default();
-    for (address, record) in old.iter().filter(|(a, _)| !fresh.contains_key(*a)) {
-        core.deliver(&mut st, "removed", address, json!({}), record, Some(record));
-    }
-    for (address, record) in fresh.iter().filter(|(a, r)| old.get(*a) != Some(*r)) {
-        core.deliver(&mut st, "created", address, record.clone(), record, None);
-    }
-    st.mirrors.insert(m.id.clone(), fresh);
-}
-
-pub fn rename_mirror(core: &Core, st: &mut State, id: &str, old: &str, new: &str) {
-    let Some(records) = st.mirrors.remove(id) else { return };
-    let mut renamed = std::collections::BTreeMap::new();
-    for record in records.values() {
-        let mut record = record.clone();
-        map_addresses(&mut record, &|s| match s.split_once('/') {
-            Some((prefix, rest)) if prefix == old => format!("{new}/{rest}"),
-            _ => s.to_owned(),
-        });
-        let address = record["address"].as_str().unwrap_or_default().to_owned();
-        renamed.insert(address, record);
-    }
-    st.mirrors.insert(id.to_owned(), renamed.clone());
-    for (address, record) in records {
-        core.deliver(st, "removed", &address, json!({}), &record, Some(&record));
-    }
-    for (address, record) in renamed {
-        core.deliver(st, "created", &address, record.clone(), &record, None);
-    }
-}
-
-/// Event lines from a machine: applied to its mirror, passed on as seen from here.
-fn mirror_events(core: &Core, m: &Machine, line: &Line, payload: &[u8]) {
-    let lines: Vec<Vec<u8>> = {
-        let mut mirror = lock(&line.mirror);
-        mirror.2.extend_from_slice(payload);
-        let whole = mirror.2.iter().rposition(|b| *b == b'\n').map_or(0, |at| at + 1);
-        let done: Vec<u8> = mirror.2.drain(..whole).collect();
-        done.split(|b| *b == b'\n').filter(|l| !l.is_empty()).map(<[u8]>::to_vec).collect()
-    };
-    for l in lines {
-        let Ok(msg) = serde_json::from_slice::<Value>(&l) else { continue };
-        match msg["method"].as_str() {
-            Some("event") => mirror_event(core, m, msg["params"].clone()),
-            Some("missed") => {
-                mirror_replace(core, m, msg["params"]["terminals"].as_array().cloned().unwrap_or_default());
-                core.documents_missed(&mut core.lock());
-            }
-            _ => {}
-        }
-    }
-}
-
-fn mirror_event(core: &Core, m: &Machine, p: Value) {
-    let mut st = core.lock();
-    let Some(name) = st.machines.iter().find(|current| current.id == m.id).map(|m| m.name.clone()) else { return };
-    let p = localize_in(core, &st, &name, &[], p);
-    let (kind, address, data) =
-        (p["type"].as_str().unwrap_or_default(), p["terminal"].as_str().unwrap_or_default(), p["data"].clone());
-    if kind == "doc" {
-        // Only this machine, not docs it in turn watches on a third core.
-        if p.get("machine").is_none() {
-            let doc = data["name"].as_str().unwrap_or_default().to_string();
-            core.doc_event(&mut st, &doc, data, Some(&name));
-        }
-        return;
-    }
-    let mirror = st.mirrors.entry(m.id.clone()).or_default();
-    let (record, was) = match kind {
-        "created" | "restarted" => {
-            mirror.insert(address.into(), data.clone());
-            (data.clone(), None)
-        }
-        "removed" => match mirror.remove(address) {
-            Some(record) => (record.clone(), Some(record)),
-            None => return,
-        },
-        _ => {
-            let Some(record) = mirror.get_mut(address) else { return };
-            let was = record.clone();
-            apply(record, kind, &data);
-            (record.clone(), Some(was))
-        }
-    };
-    core.deliver(&mut st, kind, address, data, &record, was.as_ref());
-}
-
-/// An event's change, applied to a terminal record (see schema/README.md).
-fn apply(record: &mut Value, kind: &str, data: &Value) {
-    let set = |record: &mut Value, keys: &[&str]| keys.iter().for_each(|k| record[*k] = data[*k].clone());
-    match kind {
-        "finished" | "lost" => {
-            record["state"] = if kind == "lost" { "live" } else { "finished" }.into();
-            if kind == "lost" {
-                record["pid"] = Value::Null;
-            }
-            set(record, &["reason", "exit_code", "signal", "finished_ms"]);
-            record.as_object_mut().map(|r| r.remove("foreground"));
-        }
-        "status" => set(record, &["status", "records", "reported"]),
-        "turn" => set(record, &["turn"]),
-        "title" => set(record, &["title"]),
-        "labels" => set(record, &["labels"]),
-        "keep" => set(record, &["keep"]),
-        "size" => set(record, &["cols", "rows"]),
-        "foreground" => record["foreground"] = data.clone(),
-        _ => {}
-    }
 }
 
 /// What a machine may ask of terminals here that are parents of its own.

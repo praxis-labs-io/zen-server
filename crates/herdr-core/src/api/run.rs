@@ -1,4 +1,4 @@
-//! `terminal.run`: start a program or template, and with `wait` see it through like a shell.
+//! `terminal.run`: start a program or template, hand it a first task, and with `wait` see it through like a shell.
 
 use super::*;
 
@@ -8,7 +8,18 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
         Some(name) => crate::templates::load(&core.paths, name)?,
         None => None,
     };
-    let first = template.as_ref().map(|t| crate::templates::first_message(t, &p.argv[1..].join(" ")));
+    if p.task.as_deref().is_some_and(|task| task.trim().is_empty()) {
+        return Err(RpcError::invalid_params("task is blank"));
+    }
+    let task = match (p.task.take(), template.is_some() && p.argv.len() > 1) {
+        (Some(_), true) => return Err(RpcError::invalid_params("give a template's task in argv or task, not both")),
+        (task, true) => task.or_else(|| Some(p.argv[1..].join(" "))),
+        (task, false) => task,
+    };
+    let first = match &template {
+        Some(t) => Some(crate::templates::first_message(t, task.as_deref().unwrap_or(""))),
+        None => task,
+    };
     match (&template, p.line.take(), p.argv.is_empty()) {
         // A shell line (VAR=value prefixes, quotes, ~); sh replaces itself with a single command.
         (Some(t), None, _) => p.argv = vec!["sh".into(), "-c".into(), t.command.clone()],
@@ -43,7 +54,7 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
     let (wait, output) = match timeout {
         None => (None, None),
         Some(timeout) => {
-            // A template's task: wait for the turn it started, not the idle before it.
+            // A first task: wait for the turn it started, not the idle before it.
             let after_turn = first_message.as_ref().and_then(|f| f.turn);
             let r = watch(core, caller.clone(), id, WaitSpec { output: None, timeout, after_turn }).await;
             let full_screen = core.lock().screens.get(&id).is_some_and(|s| s.alt_screen());

@@ -281,6 +281,27 @@ pub fn text(s: &Session, t: &str) -> String {
 }
 
 /// A shell script with `r <report>` to send OSC 7501 and `w <name>` to wait for a file.
+/// An ssh to `remote` that runs its connection process itself, so the PID it
+/// records in `line-pid` is the line's: killing it cuts the transport. With
+/// `<local root>/down` present, the host refuses connections.
+pub fn recording_ssh(local: &Session, remote: &Session) -> (String, PathBuf) {
+    let ssh = local.root.join("record-ssh");
+    let line_pid = local.root.join("line-pid");
+    let (l, r) = (local.root.display(), remote.root.display());
+    std::fs::write(
+        &ssh,
+        format!(
+            "#!/bin/sh\n[ -e {l}/down ] && {{ echo \"ssh: connect to host $1 port 22: Connection refused\" >&2; exit 255; }}\n\
+             echo $$ > {}\nexec env -i HOME={r} PATH=/usr/bin:/bin HC_SESSION=test \\
+         XDG_RUNTIME_DIR={r}/run XDG_STATE_HOME={r}/state XDG_CONFIG_HOME={r}/config {BIN} connect\n",
+            line_pid.display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    (ssh.display().to_string(), line_pid)
+}
+
 pub fn script(s: &Session, body: &str) -> String {
     format!(
         "r(){{ printf '\\033]7501;%s\\033\\\\' \"$1\"; }}; w(){{ while [ ! -e {}/$1 ]; do sleep 0.02; done; }}; {body}",

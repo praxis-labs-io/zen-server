@@ -706,6 +706,13 @@ fn follow_events(paths: &Paths, params: Value, json: bool) -> Result<(), RpcErro
                 let machine = p["machine"].as_str().map(|m| format!("{m}/")).unwrap_or_default();
                 println!("{machine}{name}  doc  version {}", p["data"]["version"]);
             }
+            Some("event") if p["type"] == "machine" => {
+                println!(
+                    "{:<6} machine    {}",
+                    p["machine"].as_str().unwrap_or("?"),
+                    p["data"]["state"].as_str().unwrap_or("?")
+                );
+            }
             Some("event") => println!(
                 "{:<6} {:<10} {}",
                 p["terminal"].as_str().unwrap_or("?"),

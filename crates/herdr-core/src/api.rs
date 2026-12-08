@@ -23,6 +23,7 @@ pub const FEATURES: &[&str] = &[
     "automatic_input",
     "restart_environment",
     "put_chunks",
+    "machine_events",
 ];
 pub const FINISHED_LINES: usize = 1000;
 /// Terminal identity variables replaced by the core's defaults unless explicitly overridden.
@@ -153,7 +154,7 @@ methods! { Ctx<'_>;
         "Write an opaque JSON document (at most 1 MiB) if its version still matches. Null deletes the value but retains its version. Persists atomically and emits a doc event.",
         errors ["invalid_params", "conflict", "internal", "machine_unknown", "unavailable", "needs_update"];
     "events.subscribe" => events_subscribe, SubscribeParams => SubscribeResult,
-        "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, turn, title, labels, size, doc) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Document-only subscriptions receive empty terminal snapshots.",
+        "Snapshot of matching terminals and, unfiltered, added machines, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, turn, title, labels, size, doc, machine) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Document-only subscriptions receive empty terminal snapshots.",
         errors ["not_found", "machine_unknown"];
     "machine.add" => machine_add, MachineAddParams => crate::machines::Machine,
         "Add another machine: dial it over ssh, check that hc answers there, and keep it under a name.",
@@ -606,16 +607,17 @@ async fn events_subscribe(core: Ctx<'_>, p: SubscribeParams) -> Result<Subscribe
         }
         (None, None) => return Err(RpcError::internal("no connection to deliver events on")),
     };
-    let (seq, terminals) = {
+    let (seq, terminals, machines) = {
         let mut st = core.lock();
         let terminals = core.matching(&st, &filter);
+        let machines = core.matching_machines(&st, &filter);
         core.subscribe(&mut st, filter, sink);
-        (st.events.seq, terminals)
+        (st.events.seq, terminals, machines)
     };
     if let Some(channel) = channel {
         crate::server::heartbeat(core.core.clone(), core.conn.expect("framed").clone(), channel);
     }
-    Ok(SubscribeResult { seq, terminals, channel })
+    Ok(SubscribeResult { seq, terminals, machines, channel })
 }
 
 /// A machine name that is free: valid, not another machine's, not this core's own.
@@ -690,6 +692,8 @@ async fn machine_add(core: Ctx<'_>, p: MachineAddParams) -> Result<crate::machin
     }
     st.machines.push(machine.clone());
     crate::machines::save(&core.paths.state, &st.machines);
+    let entry = crate::remote::view(&st, &machine);
+    core.machine_event(&mut st, &entry);
     drop(st);
     crate::remote::keep_up(core.core, machine.id.clone());
     Ok(machine)
@@ -731,6 +735,8 @@ async fn machine_rename(core: Ctx<'_>, p: MachineRenameParams) -> Result<crate::
     st.machines[i].name = p.new_name.clone();
     if p.new_name != p.machine {
         crate::remote::rename_mirror(core, &mut st, &id, &p.machine, &p.new_name);
+        let entry = crate::remote::view(&st, &st.machines[i]);
+        core.machine_event(&mut st, &entry);
     }
     crate::machines::save(&core.paths.state, &st.machines);
     Ok(st.machines[i].clone())
@@ -744,7 +750,9 @@ async fn machine_rm(core: Ctx<'_>, p: MachineParams) -> Result<RemoveResult, Rpc
         .position(|m| m.name == p.machine)
         .ok_or_else(|| crate::machines::unknown(&st.machines, &p.machine))?;
     let gone = st.machines.remove(i);
+    let entry = crate::remote::MachineView { state: "removed".into(), ..crate::remote::view(&st, &gone) };
     crate::remote::forget(core, &mut st, &gone.id);
+    core.machine_event(&mut st, &entry);
     crate::machines::save(&core.paths.state, &st.machines);
     let last_on_target = !st.machines.iter().any(|m| m.target == gone.target);
     drop(st);

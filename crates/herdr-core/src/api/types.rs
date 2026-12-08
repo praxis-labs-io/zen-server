@@ -245,6 +245,12 @@ pub struct RunParams {
     #[arg(skip)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<crate::viewers::Display>,
+    /// A first task, sent once the program reports `idle` or `done` (see
+    /// `first_message`). With a template, it follows the template's body in
+    /// place of a task in argv.
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
     /// Name, unique among live terminals: 1-32 of a-z 0-9 - _ .
     #[arg(long)]
     pub name: Option<String>,
@@ -480,6 +486,8 @@ pub struct SubscribeResult {
     /// Matching terminals here and on connected machines (`machine/t7`).
     #[schemars(with = "Vec<Public>")]
     pub terminals: Vec<serde_json::Value>,
+    /// Added machines as `machine.list` shows them; empty unless nothing is selected.
+    pub machines: Vec<crate::remote::MachineView>,
     /// Framed mode: the channel events arrive on (JSON lines, with credit).
     /// Plain mode: none; this connection now carries only notifications.
     pub channel: Option<u32>,
@@ -859,7 +867,7 @@ pub struct MachineListResult {
 pub struct RunResult {
     #[serde(flatten)]
     pub terminal: Public,
-    /// Template runs: whether the first message went in.
+    /// Template runs and runs with a task: whether the first message went in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_message: Option<crate::templates::FirstMessage>,
     /// With `wait`: how the wait ended (exit, a status, or timeout: still running).

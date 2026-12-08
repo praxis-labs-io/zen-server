@@ -254,8 +254,19 @@
       },
       "FirstMessage": {
         "properties": {
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Held"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it was not sent, as a word."
+          },
           "reason": {
-            "description": "Why it was not sent.",
+            "description": "Why it was not sent, and what to do.",
             "type": [
               "string",
               "null"
@@ -325,6 +336,26 @@
           "cwd"
         ],
         "type": "object"
+      },
+      "Held": {
+        "description": "Why a first message was not sent.",
+        "oneOf": [
+          {
+            "const": "blocked",
+            "description": "It waits on a person, such as a permission ask.",
+            "type": "string"
+          },
+          {
+            "const": "not_ready",
+            "description": "It reported `working` or `error`, its output never went quiet, or it exited first.",
+            "type": "string"
+          },
+          {
+            "const": "no_status",
+            "description": "It sent no status report in time.",
+            "type": "string"
+          }
+        ]
       },
       "HelloResult": {
         "description": "Who this core is, what it speaks, and this machine's facts.",
@@ -800,7 +831,7 @@
             ]
           },
           "state": {
-            "description": "connecting, connected, needs_login or unreachable.",
+            "description": "connecting, connected, needs_login, needs_update or unreachable; in a\n`machine` event also removed.",
             "type": "string"
           },
           "target": {
@@ -975,7 +1006,7 @@
                 "type": "null"
               }
             ],
-            "description": "Template runs: whether the first message went in."
+            "description": "Template runs and runs with a task: whether the first message went in."
           },
           "foreground": {
             "anyOf": [
@@ -1393,6 +1424,13 @@
               "null"
             ]
           },
+          "machines": {
+            "description": "Added machines as `machine.list` shows them; empty unless nothing is selected.",
+            "items": {
+              "$ref": "#/components/schemas/MachineView"
+            },
+            "type": "array"
+          },
           "seq": {
             "description": "Events after this sequence follow. After a `missed` snapshot, ignore\nevents whose seq is not above the snapshot's.",
             "format": "uint64",
@@ -1409,7 +1447,8 @@
         },
         "required": [
           "seq",
-          "terminals"
+          "terminals",
+          "machines"
         ],
         "type": "object"
       },
@@ -2187,6 +2226,18 @@
               }
             ],
             "description": "Initial size before the program starts. Omitted: the configured\nheadless size (default 200 columns by 120 rows). Later viewers resize normally."
+          }
+        },
+        {
+          "description": "A first task, sent once the program reports `idle` or `done` (see\n`first_message`). With a template, it follows the template's body in\nplace of a task in argv.",
+          "name": "task",
+          "required": false,
+          "schema": {
+            "description": "A first task, sent once the program reports `idle` or `done` (see\n`first_message`). With a template, it follows the template's body in\nplace of a task in argv.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         {
@@ -4186,7 +4237,7 @@
       }
     },
     {
-      "description": "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, turn, title, labels, size, doc) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Document-only subscriptions receive empty terminal snapshots.",
+      "description": "Snapshot of matching terminals and, unfiltered, added machines, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, turn, title, labels, size, doc, machine) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Document-only subscriptions receive empty terminal snapshots.",
       "errors": [
         {
           "code": -32000,
