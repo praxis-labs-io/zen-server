@@ -463,6 +463,7 @@ Arguments:
 Options:
       --json           JSON output even in a terminal
       --lines <LINES>  Lines of history above the screen [default: 0]
+      --since <SINCE>  `task`: from the row the last task or send went in on, to the end [possible values: task]
   -h, --help           Print help
 ```
 

@@ -151,6 +151,7 @@ impl Core {
                 screen
             });
             screen.set_xtversion(&identity);
+            st.task_marks.remove(&id);
             st.screens.insert(id, screen);
             // Claim and queue the snapshot before sending: a slow holder never gets a second spawn.
             // If a crash leaves the spawn unrecorded, the next start kills it.

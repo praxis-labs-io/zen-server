@@ -19,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{Notify, oneshot};
 
 mod persistence;
+mod screens;
 use persistence::RegistryWriter;
 
 pub struct Core {
@@ -51,6 +52,7 @@ pub struct State {
     pub reg: Registry,
     pub docs: std::collections::BTreeMap<String, crate::api::DocGetResult>,
     pub screens: HashMap<u32, Screen>,
+    pub task_marks: HashMap<u32, crate::task_marks::TaskMark>,
     pub relays: HashMap<u32, Relay>,
     /// One deadline per terminal; image streams replace it instead of spawning timers.
     pub image_deadlines: HashMap<u32, (u64, tokio::time::Instant)>,
@@ -224,18 +226,6 @@ impl Core {
 
     pub fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
-    pub(crate) fn snapshot_path(&self, id: u32) -> PathBuf {
-        self.paths.state.join("screens").join(format!("{}.snap", crate::terminals::address(id)))
-    }
-
-    /// A live terminal's saved screen, read once: a later loss must not bring back an older one.
-    pub(crate) fn take_saved_screen(&self, id: u32) -> Option<Screen> {
-        let path = self.snapshot_path(id);
-        let bytes = std::fs::read(&path).ok();
-        let _ = std::fs::remove_file(&path);
-        Screen::restore(&bytes?, self.history_bytes())
     }
 
     pub fn save(&self, st: &State) {
@@ -839,6 +829,7 @@ impl Core {
             v.conn.with(|out| out.finish(v.channel, end.to_string().as_bytes()));
         }
         st.relays.remove(&id);
+        crate::task_marks::settle(st, id);
         if let Some(snapshot) = st.screens.remove(&id).and_then(|s| s.snapshot())
             && let Err(e) = write_atomic(&self.snapshot_path(id), &snapshot)
         {
@@ -862,21 +853,11 @@ impl Core {
         }
     }
 
-    /// The screen text of a live or finished terminal.
-    pub fn screen_text(&self, st: &State, id: u32) -> Option<String> {
-        match st.screens.get(&id) {
-            Some(screen) => Some(screen.plain_text()),
-            None => std::fs::read(self.snapshot_path(id))
-                .ok()
-                .and_then(|bytes| Screen::restore(&bytes, self.history_bytes()))
-                .map(|s| s.plain_text()),
-        }
-    }
-
     pub fn remove(&self, st: &mut State, id: u32) {
         // Gone before it is announced: a fresh snapshot for a subscriber that
         // fell behind must not bring it back.
         let Some(was) = st.reg.terminals.remove(&id) else { return };
+        st.task_marks.remove(&id);
         self.emit_from(st, "removed", id, serde_json::json!({}), Some(&was));
         let _ = std::fs::remove_file(self.snapshot_path(id));
         crate::api::forget_puts(st, |t| t.terminal == id);

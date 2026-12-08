@@ -137,6 +137,7 @@ fn a_wait_prints_what_happened() {
 fn older_compares_versions_as_numbers() {
     assert!(older("hc 0.1.9", "hc 0.2.0") && older("hc 0.2.0", "hc 0.10.0"));
     assert!(!older("hc 0.2.0", "hc 0.2.0") && !older("hc 0.10.0", "hc 0.9.9") && !older("hc dev", "hc 0.2.0"));
+    assert!(older("hc 0.2.0", "hc 0.3.0 (build abc123def456)") && !older("hc 0.3.0 (build b)", "hc 0.2.0"));
 }
 
 #[test]

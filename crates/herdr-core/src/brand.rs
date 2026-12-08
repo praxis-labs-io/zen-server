@@ -24,6 +24,11 @@ pub const HOST_APP: &str = setting!("HC_HOST_APP", "");
 /// Inside that app, the folder holding ghostty's `shell-integration/`.
 pub const HOST_INTEGRATION: &str = setting!("HC_HOST_INTEGRATION", "");
 
+/// The commit this build was made from, as `scripts/zenterm-server` stamps it.
+pub fn build() -> Option<String> {
+    Some(setting!("HC_BUILD", "")).filter(|b| !b.is_empty()).map(String::from)
+}
+
 /// The folder name for state, config, sockets and installed bundles.
 pub const DATA_DIR: &str = setting!("HC_DATA_DIR", "herdr-core");
 
@@ -32,6 +37,10 @@ pub const HISTORY_MB: &str = setting!("HC_HISTORY_MB", "5");
 
 /// The short command linked beside the executable when none exists; empty links none.
 pub const ALIAS: &str = setting!("HC_ALIAS", "hc");
+
+/// The CLI agents answer with, named in message tags and notes: `hc` or `zen`.
+pub const AGENT_CLI: &str = setting!("HC_AGENT_CLI", "hc");
+const _: () = assert!(matches!(AGENT_CLI.as_bytes(), b"hc" | b"zen"), "HC_AGENT_CLI is hc or zen");
 
 /// Where released builds are downloaded from; empty means this build never downloads one.
 pub const RELEASES_URL: &str = setting!("HC_RELEASES_URL", "https://releases.herdr.dev");

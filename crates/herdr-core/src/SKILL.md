@@ -64,6 +64,7 @@ hc get review                      # one terminal's observed state/status
 hc send review "Focus on the first bug"
 hc send --wait review "Recheck the fix"
 hc read --lines 100 review          # screen plus history; waits return status only
+hc read --since task review         # from where the last send or task went in; truncated: its start is gone
 hc interrupt review                # stop its current turn, not the process
 ```
 
@@ -199,6 +200,8 @@ refresh. The core checks at startup, after its own enable attempt, and about
 every minute. Until the first check finishes, the result is unknown.
 JSON carries `keeps_running_after_logout` (true, false, or null when unknown /
 not applicable) and `logout_linger_user`, also in hello and server.status.
+hello, server.status and each machine carry `build`: the commit the build
+was made from, or null when the build names none.
 Each machine also reports `home`, `shell` (its own shell's argv), `os`,
 `arch` and `integration`. `integration` is the core's data folder,
 `$XDG_DATA_HOME/herdr-core` or else `~/.local/share/herdr-core`, once

@@ -33,6 +33,9 @@ pub struct Machine {
     pub host: String,
     /// Its hc version when last seen.
     pub version: String,
+    /// The commit its build was made from when last seen; null when it names none.
+    #[serde(default)]
+    pub build: Option<String>,
     /// Last observed systemd logout protection; null for old or unsupported cores.
     #[serde(default)]
     pub keeps_running_after_logout: Option<bool>,
@@ -83,6 +86,17 @@ impl MachineFacts {
 }
 
 impl Machine {
+    /// Takes the version and build its core answered `hello` with; returns whether either changed.
+    pub fn seen(&mut self, hello: &Value) -> bool {
+        let Some(version) = hello["version"].as_str() else { return false };
+        let build = hello["build"].as_str();
+        let changed = (version, build) != (self.version.as_str(), self.build.as_deref());
+        if changed {
+            (self.version, self.build) = (version.into(), build.map(String::from));
+        }
+        changed
+    }
+
     pub fn reach(&self) -> Reach<'_> {
         Reach { target: &self.target, via: self.via }
     }

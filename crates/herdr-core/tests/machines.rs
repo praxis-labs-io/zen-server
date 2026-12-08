@@ -335,18 +335,21 @@ fn a_failed_windows_probe_keeps_the_original_posix_error() {
 }
 
 #[test]
-fn a_machine_shows_the_version_its_line_last_saw() {
+fn a_machine_shows_the_version_and_build_its_line_last_saw() {
     // Updated there since it was added (hc machine update, or by hand).
+    let build = json!(option_env!("HC_BUILD").filter(|b| !b.is_empty()));
     let rohan = Session::new();
     let mut s = Session::new();
     s.env.push(fake_ssh(&s, &[("rohan", &rohan)]));
-    s.json(&["machine", "add", "rohan"]);
+    assert_eq!(s.json(&["machine", "add", "rohan"]).get("build"), Some(&build));
     s.hc(&["server", "stop"]);
     let saved = s.root.join("state/herdr-core/test/machines.json");
-    let stale = std::fs::read_to_string(&saved).unwrap().replace(env!("CARGO_PKG_VERSION"), "0.0.1");
-    std::fs::write(&saved, stale).unwrap();
-    wait_until("version refreshed", || {
-        s.json(&["machine", "ls"])["machines"][0]["version"] == env!("CARGO_PKG_VERSION")
+    let mut stale: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&saved).unwrap()).unwrap();
+    stale[0]["build"] = json!("stale");
+    std::fs::write(&saved, stale.to_string().replace(env!("CARGO_PKG_VERSION"), "0.0.1")).unwrap();
+    wait_until("version and build refreshed", || {
+        let m = &s.json(&["machine", "ls"])["machines"][0];
+        m["version"] == env!("CARGO_PKG_VERSION") && m.get("build") == Some(&build)
     });
 }
 

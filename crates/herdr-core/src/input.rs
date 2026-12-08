@@ -318,6 +318,8 @@ impl Gate {
 }
 
 pub enum Step {
+    /// The cursor's row is where this task or message starts, for a read since it.
+    MarkTask,
     FirstTask(Vec<u8>),
     Write(Vec<u8>),
     Pause(Duration),
@@ -441,6 +443,7 @@ impl Core {
         };
         for step in steps {
             match step {
+                Step::MarkTask => crate::task_marks::mark(&mut self.lock(), id),
                 Step::FirstTask(bytes) => {
                     let mut st = self.lock();
                     if st.link(id).is_some() {
@@ -530,7 +533,7 @@ impl Core {
                 let gap = t.paste_gap_ms.map_or(PASTE_GAP, Duration::from_millis);
                 let bytes = paste(screen.dec_mode(2004), text);
                 let paste = if first_task { Step::FirstTask(bytes) } else { Step::Write(bytes) };
-                let steps = vec![paste, Step::Pause(gap), Step::Write(submit)];
+                let steps = vec![Step::MarkTask, paste, Step::Pause(gap), Step::Write(submit)];
                 Ok(((word, t.turn, t.reported), steps))
             })
             .await?;

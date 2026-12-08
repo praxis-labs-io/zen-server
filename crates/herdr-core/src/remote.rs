@@ -320,12 +320,11 @@ async fn supervise(core: Arc<Core>, id: String) {
                 backoff = Duration::from_millis(250);
                 login_backoff = Duration::ZERO;
                 // It may have been updated since it was added.
-                if let Some(v) = d.hello["version"].as_str().filter(|v| *v != m.version) {
+                {
                     let mut st = core.lock();
-                    if let Some(saved) = st.machines.iter_mut().find(|x| x.id == id) {
-                        saved.version = v.into();
+                    if st.machines.iter_mut().find(|x| x.id == id).is_some_and(|saved| saved.seen(&d.hello)) {
+                        crate::machines::save(&core.paths.state, &st.machines);
                     }
-                    crate::machines::save(&core.paths.state, &st.machines);
                 }
                 hold(&core, &m, d).await;
                 // Dial again at once: most drops are a restart there. Calls meanwhile
