@@ -11,13 +11,22 @@ pub(super) enum MachineCmd {
     Ls,
     /// Log in again (a password or code) after the machine says it needs one.
     /// On Windows: reconnect once its SSH keys work.
-    Login(MachineParams),
+    Login(MachineLoginArgs),
     /// Copy this hc there and restart hc there (its terminals keep running).
     Update(MachineParams),
     /// Give a machine a new name here.
     Rename(MachineRenameParams),
     /// Forget a machine (its terminals keep running there).
     Rm(MachineParams),
+}
+
+#[derive(clap::Args)]
+pub(super) struct MachineLoginArgs {
+    #[command(flatten)]
+    machine: MachineParams,
+    /// Ask through $SSH_ASKPASS instead of a terminal (for an app).
+    #[arg(long)]
+    askpass: bool,
 }
 
 fn linger_user(m: &Value) -> String {
@@ -50,8 +59,8 @@ pub(super) fn machine(
             let target =
                 p.via.clone().or_else(|| p.target.clone().map(crate::machines::ssh_target)).unwrap_or_default();
             let reach = crate::machines::Reach { target: &target, via: p.via.is_some() };
-            if at_terminal() {
-                crate::machines::login(paths, reach)?;
+            if p.askpass || at_terminal() {
+                crate::machines::login(paths, reach, p.askpass)?;
             }
             let m = match call("machine.add", to(&p)) {
                 Err(e) if (p.install || at_terminal()) && matches!(e.kind.as_str(), "hc_missing" | "incompatible") => {
@@ -101,8 +110,8 @@ pub(super) fn machine(
                 if rows.is_empty() { "no machines yet: hc machine add <ssh-target>".into() } else { rows.join("\n") };
             Out { json: r, human }
         }
-        MachineCmd::Login(p) => {
-            if !at_terminal() {
+        MachineCmd::Login(MachineLoginArgs { machine: p, askpass }) => {
+            if !askpass && !at_terminal() {
                 return Err(RpcError::new(
                     "usage",
                     "logging in needs a terminal",
@@ -118,7 +127,7 @@ pub(super) fn machine(
                     "see `hc machine ls`",
                 ));
             };
-            crate::machines::login(paths, reach_of(m))?;
+            crate::machines::login(paths, reach_of(m), askpass)?;
             let m = call("machine.connect", to(&p))?;
             let human = format!("logged in to {}: {}", p.machine, line_state(&m));
             Out { json: m, human }
