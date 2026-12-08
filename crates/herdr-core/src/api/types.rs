@@ -474,6 +474,8 @@ pub struct SubscribeResult {
     /// Matching terminals here and on connected machines (`machine/t7`).
     #[schemars(with = "Vec<Public>")]
     pub terminals: Vec<serde_json::Value>,
+    /// Added machines as `machine.list` shows them; empty unless nothing is selected.
+    pub machines: Vec<crate::remote::MachineView>,
     /// Framed mode: the channel events arrive on (JSON lines, with credit).
     /// Plain mode: none; this connection now carries only notifications.
     pub channel: Option<u32>,
