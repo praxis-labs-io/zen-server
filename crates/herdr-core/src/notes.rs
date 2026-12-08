@@ -413,6 +413,12 @@ mod tests {
     }
 
     #[test]
+    fn this_builds_tags_name_the_agent_cli_it_was_built_for() {
+        let tag = crate::brand::AGENT_CLI;
+        assert_eq!(Cli::of_build().envelope("t7", None, "hi"), format!("<{tag} from=\"t7\">hi</{tag}>"));
+    }
+
+    #[test]
     fn a_kept_parent_without_a_program_takes_no_note_until_it_has_one() {
         let mut r = Registry::default();
         let id = r.create(NewTerminal { argv: vec!["x".into()], keep: true, ..Default::default() }, 0).unwrap();

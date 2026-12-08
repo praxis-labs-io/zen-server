@@ -11,6 +11,8 @@ HC_BUILD=$(git -C "$root" describe --always --dirty --abbrev=12 --exclude='*')
 export HC_BUILD
 export HC_PRODUCT=ZenTerm
 export HC_DATA_DIR=zenterm-server
+export HC_HOST_APP=ZenTerm.app
+export HC_HOST_INTEGRATION=Contents/Resources/ZenTerm_TerminalKit.bundle/Contents/Resources/ghostty-resources/ghostty
 # ZenTerm reattaches a pane with at most 10,000 lines, about 10 MB, so more history is memory no pane shows.
 export HC_HISTORY_MB=10
 export HC_ALIAS=

@@ -208,6 +208,10 @@ Each machine also reports `home`, `shell` (its own shell's argv), `os`,
 ghostty's `shell-integration/` is installed in it, else null. hello and
 server.status report this machine's. machine ls refreshes a connected
 machine's every few seconds; null facts come from a core too old to say.
+A server running as a Mac app's login item reports the app's own
+integration folder, and is found there over ssh when none is on PATH or
+in ~/.local/bin. install and update refuse such a Mac with `app_managed`:
+update the app on that machine instead.
 
 `hc machine ls` lists configured machines; see
 `hc machine --help` to configure SSH or `--via <cmd>` connections.
