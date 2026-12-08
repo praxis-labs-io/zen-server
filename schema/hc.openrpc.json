@@ -368,6 +368,13 @@
               "null"
             ]
           },
+          "build": {
+            "description": "The commit this build was made from; null when the build names none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "core": {
             "$ref": "#/components/schemas/CoreInfo"
           },
@@ -628,6 +635,14 @@
               "null"
             ]
           },
+          "build": {
+            "default": null,
+            "description": "The commit its build was made from when last seen; null when it names none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "home": {
             "default": null,
             "description": "Its home folder.",
@@ -746,6 +761,14 @@
           "arch": {
             "default": null,
             "description": "Its CPU, Rust's `std::env::consts::ARCH` there: `aarch64`, `x86_64`, ...",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "build": {
+            "default": null,
+            "description": "The commit its build was made from when last seen; null when it names none.",
             "type": [
               "string",
               "null"
@@ -1298,6 +1321,13 @@
           "arch": {
             "default": null,
             "description": "Its CPU, Rust's `std::env::consts::ARCH` there: `aarch64`, `x86_64`, ...",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "build": {
+            "description": "The commit this build was made from; null when the build names none.",
             "type": [
               "string",
               "null"

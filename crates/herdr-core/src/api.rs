@@ -206,6 +206,7 @@ async fn hello(core: Ctx<'_>, p: HelloParams) -> Result<HelloResult, RpcError> {
     Ok(HelloResult {
         generation: GENERATION,
         version: version(),
+        build: crate::brand::build(),
         core: core.info.clone(),
         framed: p.framed,
         methods: METHOD_NAMES.iter().map(|m| m.to_string()).collect(),
@@ -239,6 +240,7 @@ async fn server_status(core: Ctx<'_>, _: Empty) -> Result<StatusResult, RpcError
     Ok(StatusResult {
         core: core.info.clone(),
         version: version(),
+        build: crate::brand::build(),
         pid: std::process::id(),
         uptime_ms: core.started.elapsed().as_millis() as u64,
         holder: holders.iter().find(|h| h.current).cloned(),
@@ -681,6 +683,7 @@ async fn machine_add(core: Ctx<'_>, p: MachineAddParams) -> Result<crate::machin
         id: text("id"),
         host: text("name"),
         version: hello["version"].as_str().unwrap_or_default().into(),
+        build: hello["build"].as_str().map(String::from),
         keeps_running_after_logout: hello["keeps_running_after_logout"].as_bool(),
         logout_linger_user: hello["logout_linger_user"].as_str().map(String::from),
         facts: serde_json::from_value(hello.clone()).unwrap_or_default(),

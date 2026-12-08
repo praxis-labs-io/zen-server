@@ -19,6 +19,11 @@ pub const EXECUTABLE: &str = setting!("HC_EXECUTABLE", "herdr-core");
 /// The Developer ID team a non-ad-hoc build must be signed by.
 pub const TEAM_ID: &str = setting!("HC_TEAM_ID", "2W9652Q7QR");
 
+/// The commit this build was made from, as `scripts/zenterm-server` stamps it.
+pub fn build() -> Option<String> {
+    Some(setting!("HC_BUILD", "")).filter(|b| !b.is_empty()).map(String::from)
+}
+
 /// The folder name for state, config, sockets and installed bundles.
 pub const DATA_DIR: &str = setting!("HC_DATA_DIR", "herdr-core");
 
