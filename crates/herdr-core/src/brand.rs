@@ -19,6 +19,11 @@ pub const EXECUTABLE: &str = setting!("HC_EXECUTABLE", "herdr-core");
 /// The Developer ID team a non-ad-hoc build must be signed by.
 pub const TEAM_ID: &str = setting!("HC_TEAM_ID", "2W9652Q7QR");
 
+/// The Mac app that carries this server as its login item, as `<name>.app`; empty: none.
+pub const HOST_APP: &str = setting!("HC_HOST_APP", "");
+/// Inside that app, the folder holding ghostty's `shell-integration/`.
+pub const HOST_INTEGRATION: &str = setting!("HC_HOST_INTEGRATION", "");
+
 /// The folder name for state, config, sockets and installed bundles.
 pub const DATA_DIR: &str = setting!("HC_DATA_DIR", "herdr-core");
 

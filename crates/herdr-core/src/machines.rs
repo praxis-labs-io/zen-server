@@ -68,7 +68,10 @@ impl MachineFacts {
         let data = var("XDG_DATA_HOME")
             .map(PathBuf::from)
             .or_else(|| home.as_ref().map(|h| Path::new(h).join(".local/share")));
-        let integration = data.map(|d| d.join(crate::brand::DATA_DIR)).filter(|d| d.join("shell-integration").is_dir());
+        let in_app =
+            std::env::current_exe().and_then(|e| e.canonicalize()).ok().and_then(|e| crate::host_app::integration(&e));
+        let integration = in_app
+            .or_else(|| data.map(|d| d.join(crate::brand::DATA_DIR)).filter(|d| d.join("shell-integration").is_dir()));
         MachineFacts {
             home,
             shell: Some(crate::platform::own_shell()),
@@ -279,7 +282,7 @@ fn is_windows(target: &str) -> bool {
 const WINDOWS_HC: &str = r".\AppData\Local\Programs\herdr-core\herdr-core.exe";
 
 /// The pipe to the core there: `herdr-core connect`, found on PATH, else in
-/// ~/.local/bin. On Windows, whose shell may be cmd or PowerShell, one line
+/// ~/.local/bin, else inside the host app on a Mac. On Windows, whose shell may be cmd or PowerShell, one line
 /// both read alike; the installer put hc on PATH. Never prompts: a login a
 /// person must type fails fast.
 fn pipe(
@@ -295,9 +298,9 @@ fn pipe(
         )
     } else {
         let session = session.map(|s| format!("HC_SESSION={s} ")).unwrap_or_default();
-        let name = crate::brand::EXECUTABLE;
+        let lookup = crate::host_app::lookup();
         format!(
-            "sh -c 'p=$(command -v {name}) || p=$HOME/.local/bin/{name}; [ -x \"$p\" ] || {{ echo \"{NOT_HERE}\" >&2; exit 127; }}; {session}exec \"$p\" connect'"
+            "sh -c '{lookup}[ -x \"$p\" ] || {{ echo \"{NOT_HERE}\" >&2; exit 127; }}; {session}exec \"$p\" connect'"
         )
     };
     let options = ["BatchMode=yes", "ConnectTimeout=10", "ServerAliveInterval=15", "ServerAliveCountMax=4"];
@@ -540,6 +543,12 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
             format!("on {target}: {}", last_line(&probe.stderr)),
             "nothing was changed there",
         ));
+    }
+    if there.starts_with("macos ")
+        && let Some(check) = crate::host_app::serves_from_app()
+        && run_raw(paths, to, &check, b"")?.status.success()
+    {
+        return Err(crate::host_app::managed(target));
     }
     // Same OS and CPU: this very hc. Else this version's released build for it.
     let scratch = crate::releases::Scratch::new()?;

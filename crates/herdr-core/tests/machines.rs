@@ -603,3 +603,32 @@ fn subscribers_hear_every_machine_change_and_see_machines_in_snapshots() {
     let removed = next();
     assert_eq!((&removed["machine"], &removed["data"]["state"]), (&json!("vps"), &json!("removed")), "{removed}");
 }
+
+#[test]
+fn a_mac_whose_server_is_inside_its_host_app_is_reached_there_and_never_replaced() {
+    use herdr_core::brand::{HOST_APP, HOST_INTEGRATION, bundled_executable};
+    let mut mac = Session::new();
+    mac.bin = mac.root.join("bin/herdr-core");
+    let app = mac.root.join("Applications").join(if HOST_APP.is_empty() { "Host.app" } else { HOST_APP });
+    let exe = app.join("Contents/Library/LoginItems").join(bundled_executable());
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    std::fs::copy(BIN, &exe).unwrap();
+    let folder = app.join(HOST_INTEGRATION);
+    std::fs::create_dir_all(folder.join("shell-integration")).unwrap();
+    let mut s = Session::new();
+    s.env.push(fake_ssh(&s, &[("mac", &mac)]));
+    if HOST_APP.is_empty() {
+        let (_, missing) = s.err(&["--json", "machine", "add", "mac"]);
+        assert_eq!(missing["error"]["kind"], "hc_missing", "a build with no host app looks in none: {missing}");
+        return;
+    }
+    let added = s.json(&["machine", "add", "mac"]);
+    assert_eq!(added["integration"], folder.canonicalize().unwrap().display().to_string(), "{added}");
+    let (_, refused) = s.err(&["--json", "machine", "update", "mac"]);
+    assert_eq!(refused["error"]["kind"], "app_managed", "{refused}");
+    assert!(std::fs::read_dir(mac.root.join(".local/bin")).is_err(), "nothing was installed beside it");
+    let local = mac.root.join(".local/bin").join(herdr_core::brand::EXECUTABLE);
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    std::fs::copy(BIN, &local).unwrap();
+    s.json(&["machine", "update", "mac"]);
+}

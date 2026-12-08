@@ -59,7 +59,8 @@ impl Session {
             std::fs::create_dir_all(root.join(dir)).unwrap();
         }
         // Sends don't wait for fake agents to settle unless a test asks.
-        Session { root, env: vec![("HC_SETTLE_MS".into(), "0".into())], bin: BIN.into() }
+        let applications = ("HC_APPLICATIONS".into(), root.join("no-applications").display().to_string());
+        Session { root, env: vec![("HC_SETTLE_MS".into(), "0".into()), applications], bin: BIN.into() }
     }
 
     pub fn cmd(&self) -> Command {
