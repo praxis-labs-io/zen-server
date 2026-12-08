@@ -635,3 +635,46 @@ fn a_mac_whose_server_is_inside_its_host_app_is_reached_there_and_never_replaced
     std::fs::copy(BIN, &local).unwrap();
     s.json(&["machine", "update", "mac"]);
 }
+
+#[test]
+fn a_mac_whose_app_check_does_not_answer_cleanly_is_never_installed_to() {
+    use herdr_core::brand::{HOST_APP, bundled_executable};
+    if HOST_APP.is_empty() {
+        return;
+    }
+    let (ssh_lost_the_line, check_killed) = (255, 137);
+    for code in [ssh_lost_the_line, check_killed] {
+        let failing_check = |mac: &Session| {
+            let fakebin = mac.root.join("fakebin");
+            std::fs::create_dir_all(&fakebin).unwrap();
+            let sh = fakebin.join("sh");
+            std::fs::write(
+                &sh,
+                format!("#!/bin/sh\ncase \"$*\" in *'case \"$p\" in'*) exit {code};; esac\nexec /bin/sh \"$@\"\n"),
+            )
+            .unwrap();
+            std::fs::set_permissions(&sh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        };
+        let mut bare = Session::new();
+        bare.bin = bare.root.join("bin/herdr-core");
+        failing_check(&bare);
+        let mut app = Session::new();
+        app.bin = app.root.join("bin/herdr-core");
+        let exe =
+            app.root.join("Applications").join(HOST_APP).join("Contents/Library/LoginItems").join(bundled_executable());
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::copy(BIN, &exe).unwrap();
+        let mut s = Session::new();
+        s.env.push(fake_ssh(&s, &[("bare", &bare), ("app", &app)]));
+
+        let (_, refused) = s.err(&["--json", "machine", "add", "bare", "--install"]);
+        assert!(refused["error"]["hint"].as_str().unwrap().contains("could not run"), "exit {code}: {refused}");
+        assert!(std::fs::read_dir(bare.root.join(".local/bin")).is_err(), "exit {code}: nothing installed on add");
+
+        s.json(&["machine", "add", "app"]);
+        failing_check(&app);
+        let (_, refused) = s.err(&["--json", "machine", "update", "app"]);
+        assert!(refused["error"]["hint"].as_str().unwrap().contains("could not run"), "exit {code}: {refused}");
+        assert!(std::fs::read_dir(app.root.join(".local/bin")).is_err(), "exit {code}: nothing installed on update");
+    }
+}

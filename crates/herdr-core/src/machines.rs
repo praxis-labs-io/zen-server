@@ -560,9 +560,9 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
     }
     if there.starts_with("macos ")
         && let Some(check) = crate::host_app::serves_from_app()
-        && run_raw(paths, to, &check, b"")?.status.success()
     {
-        return Err(crate::host_app::managed(target));
+        let out = run_raw(paths, to, &check, b"")?;
+        crate::host_app::not_app(target, out.status.code(), &last_line(&out.stderr))?;
     }
     // Same OS and CPU: this very hc. Else this version's released build for it.
     let scratch = crate::releases::Scratch::new()?;
