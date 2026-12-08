@@ -187,7 +187,9 @@ jobs:
         shell: bash
         run: |
           eval "$(grep '^export HC_' scripts/zenterm-server)"
-          cargo test --locked -p herdr-core --test machines a_mac_whose_server_is_inside_its_host_app
+          # One exact test per line; a renamed test fails here instead of running nothing.
+          one() { cargo test --locked -p herdr-core "$@" 2>&1 | tee /dev/stderr | grep '^test result: ok\. 1 passed;' > /dev/null; }
+          one --test machines -- --exact a_mac_whose_server_is_inside_its_host_app_is_reached_there_and_never_replaced
 
   # Keep the required check name stable; every platform and upgrade must pass.
   ci-ok:
