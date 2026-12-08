@@ -7,6 +7,8 @@ export HC_BUNDLE_ID=com.drucial.ZenTerm.Server
 export HC_BUNDLE_NAME="ZenTerm Server"
 export HC_EXECUTABLE=zenterm-server
 export HC_TEAM_ID=5NYL9RY9S8
+HC_BUILD=$(git -C "$root" describe --always --dirty --abbrev=12 --exclude='*')
+export HC_BUILD
 export HC_PRODUCT=ZenTerm
 export HC_DATA_DIR=zenterm-server
 # ZenTerm reattaches a pane with at most 10,000 lines, about 10 MB, so more history is memory no pane shows.

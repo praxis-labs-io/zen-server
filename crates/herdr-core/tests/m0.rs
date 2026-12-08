@@ -272,3 +272,20 @@ fn read_frame(r: &mut impl Read) -> (u32, u8, Vec<u8>) {
     r.read_exact(&mut payload).unwrap();
     (channel, kind, payload)
 }
+
+#[test]
+fn hello_status_and_version_name_the_build_this_came_from() {
+    let build = option_env!("HC_BUILD").filter(|b| !b.is_empty());
+    let s = Session::new();
+    s.json(&["server", "start"]);
+    let hello = s.connect().call(1, "hello", json!({}));
+    assert_eq!(hello["result"].get("build"), Some(&json!(build)), "{hello}");
+    assert_eq!(s.json(&["server", "status"]).get("build"), Some(&json!(build)));
+    let out = s.hc(&["--version"]);
+    let version = env!("CARGO_PKG_VERSION");
+    let line = match build {
+        Some(b) => format!("hc {version} (build {b})\n"),
+        None => format!("hc {version}\n"),
+    };
+    assert_eq!(String::from_utf8_lossy(&out.stdout), line);
+}

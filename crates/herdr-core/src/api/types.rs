@@ -117,6 +117,8 @@ pub struct HelloParams {
 pub struct HelloResult {
     pub generation: u32,
     pub version: String,
+    /// The commit this build was made from; null when the build names none.
+    pub build: Option<String>,
     pub core: CoreInfo,
     pub framed: bool,
     pub methods: Vec<String>,
@@ -148,6 +150,8 @@ pub struct HolderInfo {
 pub struct StatusResult {
     pub core: CoreInfo,
     pub version: String,
+    /// The commit this build was made from; null when the build names none.
+    pub build: Option<String>,
     pub pid: u32,
     pub uptime_ms: u64,
     /// The holder new terminals go to.
