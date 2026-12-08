@@ -28,6 +28,10 @@ pub const HISTORY_MB: &str = setting!("HC_HISTORY_MB", "5");
 /// The short command linked beside the executable when none exists; empty links none.
 pub const ALIAS: &str = setting!("HC_ALIAS", "hc");
 
+/// The CLI agents answer with, named in message tags and notes: `hc` or `zen`.
+pub const AGENT_CLI: &str = setting!("HC_AGENT_CLI", "hc");
+const _: () = assert!(matches!(AGENT_CLI.as_bytes(), b"hc" | b"zen"), "HC_AGENT_CLI is hc or zen");
+
 /// Where released builds are downloaded from; empty means this build never downloads one.
 pub const RELEASES_URL: &str = setting!("HC_RELEASES_URL", "https://releases.herdr.dev");
 

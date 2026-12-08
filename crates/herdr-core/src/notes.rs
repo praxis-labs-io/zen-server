@@ -66,11 +66,50 @@ pub fn who(t: &Terminal) -> String {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Cli {
+    Hc,
+    Zen,
+}
+
+impl Cli {
+    fn of_build() -> Cli {
+        match crate::brand::AGENT_CLI {
+            "zen" => Cli::Zen,
+            _ => Cli::Hc,
+        }
+    }
+
+    fn tag(self) -> &'static str {
+        match self {
+            Cli::Hc => "hc",
+            Cli::Zen => "zen",
+        }
+    }
+
+    fn read(self, address: &str) -> String {
+        match self {
+            Cli::Hc => format!("hc read {address}"),
+            Cli::Zen => format!("zen pane read --pane {address}"),
+        }
+    }
+
+    fn envelope(self, from: &str, reach: Option<&str>, text: &str) -> String {
+        let tag = self.tag();
+        let reach = match (self, reach) {
+            (_, None) => String::new(),
+            (Cli::Hc, Some(a)) => format!(" reach=\"hc send {a} when done or stuck\""),
+            (Cli::Zen, Some(a)) => format!(" reply=\"zen pane send --pane {a} --enter\""),
+        };
+        format!("<{tag} from=\"{from}\"{reach}>{text}</{tag}>")
+    }
+}
+
 /// What a child can't say itself: it is blocked, it hit an error, or it is
 /// gone. Everything else it reports with hc send. `address`: the child as
 /// its parent calls it (`rohan/t7` from another machine). `last`: the last
 /// lines of a plain program that ended, shown before where to read more.
-fn note(t: &Terminal, address: &str, last: &[String]) -> String {
+fn note(cli: Cli, t: &Terminal, address: &str, last: &[String]) -> String {
     let status = t.status.as_ref();
     let (what, look) = if blocked(t) {
         let kind = status.and_then(|s| s.kind.as_deref()).unwrap_or("waiting");
@@ -93,7 +132,8 @@ fn note(t: &Terminal, address: &str, last: &[String]) -> String {
         true => ". ".to_string(),
         false => format!(". Last lines:\n{}\n", last.join("\n")),
     };
-    format!("<hc>{address}{name} {what}{gap}{look}: hc read {address}</hc>")
+    let (tag, read) = (cli.tag(), cli.read(address));
+    format!("<{tag}>{address}{name} {what}{gap}{look}: {read}</{tag}>")
 }
 
 impl Core {
@@ -106,7 +146,7 @@ impl Core {
             true => last_lines(&self.screen_text(st, id).unwrap_or_default()),
             false => Vec::new(),
         };
-        note(t, address, &last)
+        note(Cli::of_build(), t, address, &last)
     }
 
     /// Something notable happened to `id` (a turn ended, it got stuck, it exited).
@@ -152,13 +192,10 @@ impl Core {
         if let Some(afar) = from.filter(|f| f.rsplit_once('/').is_some_and(|(_, local)| parse_id(local).is_some()))
             && target.is_some_and(|t| t.reported)
         {
-            return format!("<hc from=\"{afar}\">{text}</hc>");
+            return Cli::of_build().envelope(afar, None, text);
         }
         match sender.filter(|s| s.reported && target.is_some_and(|t| t.reported)) {
-            Some(s) if reach => {
-                format!("<hc from=\"{}\" reach=\"hc send {} when done or stuck\">{text}</hc>", who(s), s.address)
-            }
-            Some(s) => format!("<hc from=\"{}\">{text}</hc>", who(s)),
+            Some(s) => Cli::of_build().envelope(&who(s), reach.then_some(s.address.as_str()), text),
             None => text.to_string(),
         }
     }
@@ -327,27 +364,52 @@ mod tests {
         });
         t.status.as_mut().unwrap().state = "blocked".into();
         t.status.as_mut().unwrap().kind = Some("permission".into());
-        assert_eq!(note(t, "t1", &[]), "<hc>t1 reviewer is blocked (permission). See: hc read t1</hc>");
+        assert_eq!(note(Cli::Hc, t, "t1", &[]), "<hc>t1 reviewer is blocked (permission). See: hc read t1</hc>");
         t.status.as_mut().unwrap().state = "error".into();
         t.status.as_mut().unwrap().msg = format!("rate limited\n{}", "x".repeat(500));
         assert_eq!(
-            note(t, "t1", &[]),
+            note(Cli::Hc, t, "t1", &[]),
             "<hc>t1 reviewer hit an error: rate limited. See: hc read t1</hc>",
             "its first line"
         );
         t.status.as_mut().unwrap().msg.clear();
-        assert_eq!(note(t, "t1", &[]), "<hc>t1 reviewer hit an error. See: hc read t1</hc>");
+        assert_eq!(note(Cli::Hc, t, "t1", &[]), "<hc>t1 reviewer hit an error. See: hc read t1</hc>");
         r.finish(id, Some(3), None, "exited", 1);
         assert_eq!(
-            note(&r.terminals[&id], "rohan/t1", &[]),
+            note(Cli::Hc, &r.terminals[&id], "rohan/t1", &[]),
             "<hc>rohan/t1 reviewer exited (exit 3). Read: hc read rohan/t1</hc>"
         );
         let last = last_lines("a\n\n  \nb\x1b[201~\tc\n");
         assert_eq!(last, ["a", "b[201~\tc"], "blanks and control characters dropped");
         assert_eq!(
-            note(&r.terminals[&id], "t1", &last),
+            note(Cli::Hc, &r.terminals[&id], "t1", &last),
             "<hc>t1 reviewer exited (exit 3). Last lines:\na\nb[201~\tc\nRead: hc read t1</hc>"
         );
+    }
+
+    #[test]
+    fn a_zenterm_build_names_zen_in_tags_and_notes() {
+        let mut r = Registry::default();
+        let id = r
+            .create(NewTerminal { name: Some("reviewer".into()), argv: vec!["x".into()], ..Default::default() }, 0)
+            .unwrap();
+        r.finish(id, Some(3), None, "exited", 1);
+        let t = &r.terminals[&id];
+        assert_eq!(
+            note(Cli::Zen, t, "t1", &[]),
+            "<zen>t1 reviewer exited (exit 3). Read: zen pane read --pane t1</zen>"
+        );
+        assert_eq!(
+            Cli::Zen.envelope("t7 lead", Some("t7"), "hi"),
+            "<zen from=\"t7 lead\" reply=\"zen pane send --pane t7 --enter\">hi</zen>"
+        );
+        assert_eq!(Cli::Zen.envelope("rohan/t7", None, "hi"), "<zen from=\"rohan/t7\">hi</zen>");
+        assert_eq!(
+            Cli::Hc.envelope("t7 lead", Some("t7"), "hi"),
+            "<hc from=\"t7 lead\" reach=\"hc send t7 when done or stuck\">hi</hc>",
+            "an upstream build keeps hc's words"
+        );
+        assert_eq!(Cli::Hc.envelope("t7", None, "hi"), "<hc from=\"t7\">hi</hc>");
     }
 
     #[test]
