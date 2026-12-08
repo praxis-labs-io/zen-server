@@ -249,7 +249,7 @@ command: sh -c 'stty -echo; printf "\033]7501;state=idle\033\\"; read -r task; w
 
 #[test]
 fn children_wait_for_a_sent_first_task_not_startup_idle() {
-    for mode in ["all", "any"] {
+    for (mode, launch) in [("all", "template"), ("any", "template"), ("all", "task"), ("any", "task")] {
         let s = session();
         let gate = s.root.join("start");
         let finish = s.root.join("finish");
@@ -260,13 +260,16 @@ fn children_wait_for_a_sent_first_task_not_startup_idle() {
         );
         template(&s, "worker", &format!("---\ncommand: {command}\n---\n"));
         let parent = s.json(&["run", "--bg", "sh", "-c", "sleep 100"])["address"].as_str().unwrap().to_string();
-        let r = s.json(&["run", "--bg", "--parent", &parent, "worker", "first task"]);
-        assert_eq!(r["first_message"]["sent"], true, "{r}");
+        let r = match launch {
+            "template" => s.json(&["run", "--bg", "--parent", &parent, "worker", "first task"]),
+            _ => s.json(&["run", "--bg", "--parent", &parent, "--task", "first task", "--", &command]),
+        };
+        assert_eq!(r["first_message"]["sent"], true, "{launch}: {r}");
         assert_eq!(r["first_message"]["started"], false, "{r}");
         let child = r["address"].as_str().unwrap();
         let wait = |timeout: &str| wait_children(&s, &parent, mode, timeout);
         let r = wait("0.1");
-        assert_eq!(r["reason"], "timeout", "{mode}: startup idle is not task completion: {r}");
+        assert_eq!(r["reason"], "timeout", "{mode} {launch}: startup idle is not task completion: {r}");
         assert_eq!(r["children"][0]["ended"], false, "{r}");
         std::fs::write(gate, "").unwrap();
         wait_until("first task working", || s.json(&["get", child])["status"]["state"] == "working");
@@ -277,6 +280,66 @@ fn children_wait_for_a_sent_first_task_not_startup_idle() {
         assert_eq!(r["children"][0]["turn"], 1, "{r}");
         assert_eq!(r["children"][0]["status"], "idle", "{r}");
     }
+}
+
+#[test]
+fn a_task_goes_to_any_program_on_its_first_idle_or_done_report() {
+    let s = session();
+    let r = s.json(&["run", "--bg", "--task", "review x", "--", ECHO_AGENT]);
+    assert_eq!(
+        (r["first_message"]["sent"].as_bool(), r["first_message"]["started"].as_bool()),
+        (Some(true), Some(true))
+    );
+    let t = r["address"].as_str().unwrap().to_string();
+    wait_until("task typed", || text(&s, &t).contains("got:review x"));
+
+    let late = script(&s, "stty -echo; r state=working; r state=done; read -r l; echo got:$l; sleep 100");
+    let r = s.json(&["run", "--bg", "--task", "late", "--", "sh", "-c", &late]);
+    assert_eq!(r["first_message"]["sent"], true, "a working report first only delays it: {r}");
+    let t = r["address"].as_str().unwrap().to_string();
+    wait_until("late task typed", || text(&s, &t).contains("got:late"));
+
+    let held = [
+        ("blocked", true, "r state=blocked; read -r l; echo got:$l; sleep 100"),
+        ("not_ready", false, "r state=working; read -r l; echo got:$l; sleep 100"),
+        ("not_ready", true, "r state=error; read -r l; echo got:$l; sleep 100"),
+        ("not_ready", true, "exit 3"),
+        ("no_status", false, "echo Trust this folder?; read -r l; echo got:$l; sleep 100"),
+    ];
+    for (kind, at_once, body) in held {
+        let program = script(&s, &format!("stty -echo; {body}"));
+        let started = std::time::Instant::now();
+        let r = s.json(&["run", "--bg", "--task", "go", "--", "sh", "-c", &program]);
+        assert_eq!(
+            started.elapsed() < Duration::from_millis(1000),
+            at_once,
+            "answered before the ready timeout: {body}"
+        );
+        assert_eq!(
+            (r["first_message"]["sent"].as_bool(), r["first_message"]["kind"].as_str()),
+            (Some(false), Some(kind)),
+            "{body}: {r}"
+        );
+        assert!(r["first_message"]["reason"].as_str().is_some_and(|why| !why.is_empty()), "{r}");
+        let t = r["address"].as_str().unwrap().to_string();
+        assert_eq!(s.json(&["get", &t])["first_message"]["kind"], kind, "kept for later: {body}");
+        if body != "exit 3" {
+            assert!(!text(&s, &t).contains("got:"), "nothing typed: {body}");
+        }
+    }
+
+    template(&s, "reviewer", &format!("---\ncommand: {ECHO_AGENT}\n---\nYou review code.\n"));
+    let (_, err) = s.err(&["run", "--bg", "--task", "a", "reviewer", "b"]);
+    assert_eq!(err["error"]["kind"], "invalid_params", "{err}");
+    let (_, err) = s.err(&["run", "--bg", "--task", " ", "--", ECHO_AGENT]);
+    assert_eq!(err["error"]["kind"], "invalid_params", "a blank task: {err}");
+    let r = s.json(&["run", "--bg", "--task", "review y", "reviewer"]);
+    let t = r["address"].as_str().unwrap().to_string();
+    assert_eq!(r["first_message"]["sent"], true, "{r}");
+    wait_until("template body and task", || {
+        let t = text(&s, &t);
+        t.contains("got:You review code.") && t.contains("got:review y")
+    });
 }
 
 #[test]
@@ -337,6 +400,11 @@ fn hc_flags_after_a_template_task_are_still_hcs() {
     assert_eq!((got["labels"]["k"].as_str(), got["notify"].as_bool()), (Some("v"), Some(false)));
     assert_eq!(got["cwd"], cwd.as_str(), "flags before the template stay too");
     wait_until("task", || text(&s, "r1").contains("got:review x"));
+    let r = s.json(&["run", "--bg", "reviewer", "--task", "review z", "--name", "r3"]);
+    assert_eq!(r["first_message"]["sent"], true, "{r}");
+    wait_until("--task after the template", || text(&s, "r3").contains("got:review z"));
+    let (code, _) = s.err(&["run", "--bg", "--task", "a", "reviewer", "--task", "b"]);
+    assert_eq!(code, 2, "two tasks");
     assert!(!text(&s, "r1").contains("--name"), "{}", text(&s, "r1"));
     // A flag after the task without its value is a mistake, not a program to run.
     let (code, err) = s.err(&["run", "--bg", "reviewer", "review x", "--name"]);

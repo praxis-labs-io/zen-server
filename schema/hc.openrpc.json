@@ -254,8 +254,19 @@
       },
       "FirstMessage": {
         "properties": {
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Held"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it was not sent, as a word."
+          },
           "reason": {
-            "description": "Why it was not sent.",
+            "description": "Why it was not sent, and what to do.",
             "type": [
               "string",
               "null"
@@ -320,6 +331,26 @@
           "cwd"
         ],
         "type": "object"
+      },
+      "Held": {
+        "description": "Why a first message was not sent.",
+        "oneOf": [
+          {
+            "const": "blocked",
+            "description": "It waits on a person, such as a permission ask.",
+            "type": "string"
+          },
+          {
+            "const": "not_ready",
+            "description": "It reported `working` or `error`, its output never went quiet, or it exited first.",
+            "type": "string"
+          },
+          {
+            "const": "no_status",
+            "description": "It sent no status report in time.",
+            "type": "string"
+          }
+        ]
       },
       "HelloResult": {
         "properties": {
@@ -839,7 +870,7 @@
                 "type": "null"
               }
             ],
-            "description": "Template runs: whether the first message went in."
+            "description": "Template runs and runs with a task: whether the first message went in."
           },
           "foreground": {
             "anyOf": [
@@ -2015,6 +2046,18 @@
               }
             ],
             "description": "Initial size before the program starts. Omitted: the configured\nheadless size (default 200 columns by 120 rows). Later viewers resize normally."
+          }
+        },
+        {
+          "description": "A first task, sent once the program reports `idle` or `done` (see\n`first_message`). With a template, it follows the template's body in\nplace of a task in argv.",
+          "name": "task",
+          "required": false,
+          "schema": {
+            "description": "A first task, sent once the program reports `idle` or `done` (see\n`first_message`). With a template, it follows the template's body in\nplace of a task in argv.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         {

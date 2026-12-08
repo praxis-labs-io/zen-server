@@ -4,6 +4,7 @@
 use crate::paths::Paths;
 use crate::rpc::RpcError;
 use crate::runtime::{Core, State};
+use crate::terminals::Terminal;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -110,13 +111,28 @@ pub fn list(paths: &Paths) -> Vec<TemplateInfo> {
         .collect()
 }
 
+/// Why a first message was not sent.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Held {
+    /// It waits on a person, such as a permission ask.
+    Blocked,
+    /// It reported `working` or `error`, its output never went quiet, or it exited first.
+    NotReady,
+    /// It sent no status report in time.
+    NoStatus,
+}
+
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
 pub struct FirstMessage {
     pub sent: bool,
     /// Whether the agent started working on it (see terminal.send).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started: Option<bool>,
-    /// Why it was not sent.
+    /// Why it was not sent, as a word.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<Held>,
+    /// Why it was not sent, and what to do.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// The turn when it went in (see terminal.send).
@@ -130,13 +146,23 @@ pub(crate) fn ready_timeout() -> Duration {
 }
 
 impl Core {
-    /// Sends a template's first message once the agent is ready for input:
-    /// its first status report (or, with `ready: quiet`, its output going quiet).
+    /// Sends a first message once the program is ready for input: its first
+    /// `idle` or `done` report (or, with `ready: quiet`, its output going quiet).
+    /// A `blocked` or `error` report ends the wait unsent.
     /// Without that, nothing is typed: the screen may be a dialog.
     /// From an agent, it says who asked and how to answer.
     pub async fn first_message(&self, id: u32, quiet: bool, text: &str, from: Option<&str>) -> FirstMessage {
-        let not_sent = |reason: String| FirstMessage { sent: false, started: None, reason: Some(reason), turn: None };
+        let not_sent = |kind, reason: String| FirstMessage {
+            sent: false,
+            started: None,
+            kind: Some(kind),
+            reason: Some(reason),
+            turn: None,
+        };
+        let exited = || not_sent(Held::NotReady, "it exited before it was ready".into());
         let live = |st: &State| st.reg.terminals.get(&id).is_some_and(|t| t.is_live());
+        let address = crate::terminals::address(id);
+        let look = format!("check its screen (hc read {address}), then hc send {address}");
         let deadline = tokio::time::Instant::now() + ready_timeout();
         if quiet {
             loop {
@@ -145,34 +171,49 @@ impl Core {
                     break;
                 }
                 if tokio::time::Instant::now() >= deadline {
-                    return not_sent(format!(
-                        "its output never went quiet; check its screen (hc read {0}), then hc send {0}",
-                        crate::terminals::address(id)
-                    ));
+                    return not_sent(Held::NotReady, format!("its output never went quiet; {look}"));
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         } else {
-            let reported = |st: &State| st.reg.terminals.get(&id).is_none_or(|t| t.reported || !t.is_live());
-            let reported_now = |st: &State| st.reg.terminals.get(&id).is_some_and(|t| t.reported);
-            if !self.wait_for(ready_timeout(), reported).await || !reported_now(&self.lock()) {
-                if !live(&self.lock()) {
-                    return not_sent("it exited before it was ready".into());
-                }
-                return not_sent(format!(
-                    "it never reported its status, so it may be showing a dialog; check its screen (hc read {0}), then hc send {0}",
-                    crate::terminals::address(id)
-                ));
+            let word = |t: &Terminal| t.status.as_ref().map(|s| s.state.clone());
+            let ready = |t: &Terminal| matches!(word(t).as_deref(), Some("idle" | "done"));
+            let settled = |st: &State| {
+                st.reg.terminals.get(&id).is_none_or(|t| {
+                    !t.is_live() || matches!(word(t).as_deref(), Some("idle" | "done" | "blocked" | "error"))
+                })
+            };
+            self.wait_for(ready_timeout(), settled).await;
+            let st = self.lock();
+            let Some(t) = st.reg.terminals.get(&id).filter(|t| t.is_live()) else {
+                return exited();
+            };
+            if !ready(t) {
+                return match t.status.as_ref().map(|s| s.state.as_str()) {
+                    Some("blocked") => not_sent(Held::Blocked, format!("it is blocked, waiting on a person; {look}")),
+                    Some(word) => not_sent(Held::NotReady, format!("it is {word}, not idle or done; {look}")),
+                    None if t.reported => not_sent(Held::NotReady, format!("it reported no state; {look}")),
+                    None => not_sent(
+                        Held::NoStatus,
+                        format!("it never reported its status, so it may be showing a dialog; {look}"),
+                    ),
+                };
             }
         }
         if !live(&self.lock()) {
-            return not_sent("it exited before it was ready".into());
+            return exited();
         }
         let text = self.tagged(from, id, text, true);
         loop {
             match self.send_first_task(id, &text).await {
                 Ok(sent) => {
-                    return FirstMessage { sent: true, started: sent.started, reason: None, turn: Some(sent.turn) };
+                    return FirstMessage {
+                        sent: true,
+                        started: sent.started,
+                        kind: None,
+                        reason: None,
+                        turn: Some(sent.turn),
+                    };
                 }
                 // Only settle failures guarantee no input was typed. Never retry a paste.
                 Err(e)
@@ -182,7 +223,10 @@ impl Core {
                 {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
-                Err(e) => return not_sent(format!("{}; {}", e.message, e.hint)),
+                Err(e) => {
+                    let kind = if e.kind == "blocked" { Held::Blocked } else { Held::NotReady };
+                    return not_sent(kind, format!("{}; {}", e.message, e.hint));
+                }
             }
         }
     }
