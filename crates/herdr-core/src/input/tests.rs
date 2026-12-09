@@ -220,12 +220,13 @@ async fn a_held_send_goes_back_to_waiting_when_a_draft_appears_before_it_types()
     let (core, root) = crate::runtime::tests::test_core();
     let (id, frames) = crate::runtime::tests::fake_terminal(&core);
     core.lock().reg.terminals.get_mut(&id).unwrap().created_ms = 0;
+    std::fs::write(&core.paths.config, "draft_wait = 0\n").unwrap();
     let how = Typing { force: false, only_if: None, enter: true, caller: None };
     {
         let mut st = core.lock();
         let gate = st.gates.entry(id).or_default();
         gate.draft = 3;
-        gate.last_human = Instant::now().checked_sub(Duration::from_secs(3600));
+        gate.last_human = Some(Instant::now().checked_sub(quiet() + Duration::from_secs(1)).expect("up 4 s"));
     }
     let hold = Hold { set_aside: None, waits_out_block: false };
     let held = core.type_message(id, "x", how, false, Some(hold)).await;
