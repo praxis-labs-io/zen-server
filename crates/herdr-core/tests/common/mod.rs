@@ -134,6 +134,11 @@ impl Session {
         self.root.join("run/herdr-core/test.sock")
     }
 
+    /// This session's log `name` (`core.log`, `holder.log`), empty before it exists.
+    pub fn log(&self, name: &str) -> String {
+        std::fs::read_to_string(self.root.join("state/herdr-core/test").join(name)).unwrap_or_default()
+    }
+
     pub fn connect_ok(&self) -> bool {
         UnixStream::connect(self.socket()).is_ok()
     }
