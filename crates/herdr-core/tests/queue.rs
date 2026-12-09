@@ -101,6 +101,42 @@ fn a_held_send_sets_a_draft_aside_with_its_key_and_waits_for_it_to_come_back() {
     let bad = json!({"terminal": t, "text": "y", "queue": true, "set_aside": "ctrl+sss"});
     let reply = s.connect().call(1, "terminal.send", bad);
     assert_eq!(reply["error"]["data"]["kind"], "invalid_params", "a key it can't press: {reply}");
+    let paste = json!({"terminal": t, "text": "y", "queue": true, "set_aside": "ctrl+s", "enter": false});
+    let reply = s.connect().call(1, "terminal.send", paste);
+    assert_eq!(reply["error"]["data"]["kind"], "invalid_params", "set_aside with a paste alone: {reply}");
+}
+
+#[test]
+fn a_held_send_typed_before_its_timeout_answers_as_sent() {
+    let mut s = session();
+    s.env.retain(|(var, _)| var != "HC_STARTED_MS");
+    s.env.push(("HC_STARTED_MS".into(), "3000".into()));
+    let t = agent(&s, &[], "idle", None);
+    let mut person = Viewer::attach(&s, &t, 80, 24, json!({}));
+    person.typed(b"hey");
+    wait_until("the draft", || read(&s, &t).len() == 3);
+    let mut conn = s.connect();
+    let held = json!({"terminal": t, "text": "x", "queue": true, "wait": true, "timeout": 1.5});
+    let waiting = std::thread::spawn(move || conn.call(1, "terminal.send", held));
+    std::thread::sleep(Duration::from_millis(300));
+    person.typed(b"\r");
+    wait_until("x goes in", || read(&s, &t)[3..] == ["0d", "78", "0d"]);
+    let reply = waiting.join().unwrap();
+    assert!(reply["result"]["queued"].is_null(), "typed, yet answered as pending: {reply}");
+    assert_eq!(reply["result"]["wait"]["reason"], "not_started", "{reply}");
+}
+
+#[test]
+fn a_plain_send_waits_its_whole_timeout_for_the_turn_after_a_draft_held_it() {
+    let s = session();
+    let r = |state: &str| format!("printf '\\033]7501;state={state}\\033\\\\'");
+    let body = format!("{}; while read l; do {}; sleep 0.5; {}; done", r("idle"), r("working"), r("idle"));
+    let t = s.json(&["run", "--bg", "sh", "-c", &body])["address"].as_str().unwrap().to_string();
+    wait_until("it reports", || get(&s, &t)["status"]["state"] == "idle");
+    let mut person = Viewer::attach(&s, &t, 80, 24, json!({}));
+    person.typed(b"hey");
+    let reply = s.connect().call(1, "terminal.send", json!({"terminal": t, "text": "x", "wait": true, "timeout": 1}));
+    assert_eq!(reply["result"]["wait"]["reason"], "status", "the draft wait ate the turn's budget: {reply}");
 }
 
 #[test]

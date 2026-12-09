@@ -103,13 +103,15 @@ impl Core {
     }
 
     /// Types `text` once its person releases it, after the sends ahead of its
-    /// place. Fails with `dropped` when the terminal finishes or its agent stays blocked.
+    /// place, and calls `typed` as soon as it is in. Fails with `dropped` when
+    /// the terminal finishes or its agent stays blocked.
     pub async fn send_held(
         &self,
         mut place: Place,
         text: &str,
         how: Typing<'_>,
         hold: Hold<'_>,
+        typed: impl FnOnce(),
     ) -> Result<Sent, RpcError> {
         let id = place.id;
         place.turn().await;
@@ -139,10 +141,14 @@ impl Core {
                     continue;
                 }
             }
-            match self.send_message(id, text, how, false, hold.set_aside).await {
-                Err(e) if e.kind == "blocked" => continue,
+            match self.type_message(id, text, how, false, Some(hold)).await {
+                Err(e) if e.kind == "blocked" || e.kind == "held" => continue,
                 Err(e) if e.kind == "finished" => return Err(dropped(id, "its terminal finished")),
-                sent => return sent,
+                Err(e) => return Err(e),
+                Ok((status, turn, reported)) => {
+                    typed();
+                    return Ok(Sent { status, turn, started: self.started(id, turn, reported && how.enter).await });
+                }
             }
         }
     }

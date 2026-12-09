@@ -203,13 +203,34 @@ async fn a_set_aside_key_is_pressed_only_over_a_draft_still_there_as_the_send_go
     core.lock().reg.terminals.get_mut(&id).unwrap().created_ms = 0;
     let how = Typing { force: false, only_if: None, enter: true, caller: None };
     let set_aside = proto::frame(proto::INPUT, id, b"\x13");
+    let hold = Hold { set_aside: Some("ctrl+s"), waits_out_block: false };
     for draft in [0, 3] {
         core.lock().gates.entry(id).or_default().draft = draft;
-        core.send_message(id, "x", how, false, Some("ctrl+s")).await.unwrap();
+        core.type_message(id, "x", how, false, Some(hold)).await.unwrap();
         let pressed = frames.try_iter().any(|f| f == set_aside);
         assert_eq!(pressed, draft > 0, "draft {draft}");
         assert_eq!(core.lock().gates[&id].restored_until.is_some(), draft > 0, "draft {draft}");
     }
+    drop(core);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn a_held_send_goes_back_to_waiting_when_a_draft_appears_before_it_types() {
+    let (core, root) = crate::runtime::tests::test_core();
+    let (id, frames) = crate::runtime::tests::fake_terminal(&core);
+    core.lock().reg.terminals.get_mut(&id).unwrap().created_ms = 0;
+    let how = Typing { force: false, only_if: None, enter: true, caller: None };
+    {
+        let mut st = core.lock();
+        let gate = st.gates.entry(id).or_default();
+        gate.draft = 3;
+        gate.last_human = Instant::now().checked_sub(Duration::from_secs(3600));
+    }
+    let hold = Hold { set_aside: None, waits_out_block: false };
+    let held = core.type_message(id, "x", how, false, Some(hold)).await;
+    assert_eq!(held.err().map(|e| e.kind), Some("held".into()));
+    assert!(frames.try_iter().next().is_none(), "typed into the person's draft");
     drop(core);
     let _ = std::fs::remove_dir_all(root);
 }

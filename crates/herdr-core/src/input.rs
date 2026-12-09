@@ -533,77 +533,89 @@ impl Core {
     /// typing. Refuses a blocked program (typing would answer its dialog) unless
     /// `force`, or it asks its parent, the caller, a question.
     pub async fn send(&self, id: u32, text: &str, how: Typing<'_>) -> Result<Sent, RpcError> {
-        self.send_message(id, text, how, false, None).await
+        self.send_message(id, text, how, false).await
     }
 
     pub(crate) async fn send_first_task(&self, id: u32, text: &str) -> Result<Sent, RpcError> {
         let how = Typing { force: false, only_if: None, enter: true, caller: None };
-        self.send_message(id, text, how, true, None).await
+        self.send_message(id, text, how, true).await
     }
 
-    /// `set_aside`: a key pressed first, to set the person's draft aside, if
-    /// they still have one as it is typed.
-    async fn send_message(
+    async fn send_message(&self, id: u32, text: &str, how: Typing<'_>, first_task: bool) -> Result<Sent, RpcError> {
+        let (status, turn, reported) = self.type_message(id, text, how, first_task, None).await?;
+        Ok(Sent { status, turn, started: self.started(id, turn, reported && how.enter).await })
+    }
+
+    /// Types the message and answers the status word, turn and whether the
+    /// program reports status, as of typing. A held send rechecks its release
+    /// under the input lock and fails with `held` if its person holds it again.
+    async fn type_message(
         &self,
         id: u32,
         text: &str,
         Typing { force, only_if, enter, caller }: Typing<'_>,
         first_task: bool,
-        set_aside: Option<&str>,
-    ) -> Result<Sent, RpcError> {
+        hold: Option<Hold<'_>>,
+    ) -> Result<(Option<String>, u64, bool), RpcError> {
         if let Some(t) = self.lock().reg.terminals.get(&id) {
             t.check_program()?;
         }
         self.settle(id).await?;
-        let (status, turn, reported) = self
-            .type_in(id, quiet(), true, |st, t| {
-                may_type(t, force, caller)?;
-                let word = state_word(t);
-                if let Some(want) = only_if
-                    && word.as_deref() != Some(want)
-                {
-                    return Err(RpcError::new(
-                        "status_mismatch",
-                        format!(
-                            "{} is {}, not {want}",
-                            crate::terminals::address(id),
-                            word.as_deref().unwrap_or("silent")
-                        ),
-                        "nothing was typed",
-                    ));
+        let draft_wait = draft_timeout(&self.paths.config);
+        self.type_in(id, quiet(), true, |st, t| {
+            may_type(t, force, caller)?;
+            let gate = st.gates.get(&id);
+            if let Some(hold) = hold {
+                let left =
+                    gate.map_or(Some(Duration::ZERO), |g| g.release(quiet(), draft_wait, hold.set_aside.is_some()));
+                if left != Some(Duration::ZERO) {
+                    return Err(RpcError::new("held", "its person holds it again", "it waits for its turn"));
                 }
-                let screen = st.screens.get(&id).expect("live terminal has a screen");
-                // A template may say how its agent submits (default: Enter after 200 ms).
-                let submit = match &t.submit {
-                    Some(key) => crate::keys::encode(screen, key)?,
-                    None => b"\r".to_vec(),
-                };
-                let gap = t.paste_gap_ms.map_or(PASTE_GAP, Duration::from_millis);
-                let bytes = ghostty_vt::paste(text, screen.dec_mode(2004));
-                let paste = if first_task { Step::FirstTask(bytes) } else { Step::Write(bytes) };
-                let draft = st.gates.get(&id).is_some_and(|g| g.draft > 0);
-                let mut steps = match set_aside.filter(|_| draft) {
-                    Some(key) => vec![Step::SetAside(crate::keys::encode(screen, key)?), Step::Pause(gap)],
-                    None => Vec::new(),
-                };
-                if enter {
-                    steps.extend([Step::MarkTask, paste, Step::Pause(gap), Step::Write(submit)]);
-                } else {
-                    steps.push(paste);
-                }
-                Ok(((word, t.turn, t.reported), steps))
-            })
-            .await?;
-        let started = if reported && enter {
-            let went =
-                |st: &State| st.reg.terminals.get(&id).is_none_or(|t| t.turn > turn || working(t) || !t.is_live());
-            self.wait_for(started_window(), went).await;
-            let st = self.lock();
-            Some(st.reg.terminals.get(&id).is_some_and(|t| t.turn > turn || working(t)))
-        } else {
-            None
-        };
-        Ok(Sent { status, turn, started })
+            }
+            let word = state_word(t);
+            if let Some(want) = only_if
+                && word.as_deref() != Some(want)
+            {
+                return Err(RpcError::new(
+                    "status_mismatch",
+                    format!("{} is {}, not {want}", crate::terminals::address(id), word.as_deref().unwrap_or("silent")),
+                    "nothing was typed",
+                ));
+            }
+            let screen = st.screens.get(&id).expect("live terminal has a screen");
+            // A template may say how its agent submits (default: Enter after 200 ms).
+            let submit = match &t.submit {
+                Some(key) => crate::keys::encode(screen, key)?,
+                None => b"\r".to_vec(),
+            };
+            let gap = t.paste_gap_ms.map_or(PASTE_GAP, Duration::from_millis);
+            let bytes = ghostty_vt::paste(text, screen.dec_mode(2004));
+            let paste = if first_task { Step::FirstTask(bytes) } else { Step::Write(bytes) };
+            let set_aside = hold.and_then(|h| h.set_aside).filter(|_| gate.is_some_and(|g| g.draft > 0));
+            let mut steps = match set_aside {
+                Some(key) => vec![Step::SetAside(crate::keys::encode(screen, key)?), Step::Pause(gap)],
+                None => Vec::new(),
+            };
+            if enter {
+                steps.extend([Step::MarkTask, paste, Step::Pause(gap), Step::Write(submit)]);
+            } else {
+                steps.push(paste);
+            }
+            Ok(((word, t.turn, t.reported), steps))
+        })
+        .await
+    }
+
+    /// Whether the program went working soon after a submitted message; None
+    /// when nothing was submitted or it reports no status.
+    async fn started(&self, id: u32, turn: u64, watch: bool) -> Option<bool> {
+        if !watch {
+            return None;
+        }
+        let went = |st: &State| st.reg.terminals.get(&id).is_none_or(|t| t.turn > turn || working(t) || !t.is_live());
+        self.wait_for(started_window(), went).await;
+        let st = self.lock();
+        Some(st.reg.terminals.get(&id).is_some_and(|t| t.turn > turn || working(t)))
     }
 
     /// A starting agent can report before it is ready for a paste (Pi swaps its
