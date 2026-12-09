@@ -21,7 +21,8 @@ pub struct Foreground {
     /// It reads a password: canonical input with echo off (Unix).
     #[serde(default)]
     pub password_input: bool,
-    /// The terminal's own shell process is in front: not a job, not a `-c` wrapper (Unix).
+    /// The terminal's own shell process is in front: not a job, not a `-c` wrapper (Unix). It runs, or
+    /// started as, the terminal's shell argv (`restart_shell`, else config `shell`), or hc knows its name.
     #[serde(default)]
     pub shell: bool,
 }
@@ -163,13 +164,24 @@ pub fn procargs(pid: i32) -> Option<(Vec<String>, Vec<u8>)> {
     Some((argv, rest.to_vec()))
 }
 
+/// Whether `root`, the terminal's own process in front, is its shell at a prompt. `started` is the argv the
+/// terminal started with and `shell` the argv it comes back in. A shell may rewrite its own arguments (tcsh
+/// blanks `-l`), so one started as the shell stays it until it execs another program or a command.
+fn at_shell(root: &Foreground, started: &[String], shell: Option<&[String]>) -> bool {
+    let started_as_shell = |shell: &[String]| {
+        started == shell && root.argv.first() == shell.first() && !root.argv.iter().skip(1).any(|arg| runs_command(arg))
+    };
+    shell.is_some_and(|shell| root.argv == shell || started_as_shell(shell)) || shell_root(root)
+}
+
+fn runs_command(arg: &str) -> bool {
+    matches!(arg.split('=').next(), Some("--command" | "--commands"))
+        || (arg.starts_with('-') && !arg.starts_with("--") && arg[1..].contains('c'))
+}
+
 fn shell_root(root: &Foreground) -> bool {
     // Command and script wrappers can share their foreground group with a live agent.
-    if root.argv.iter().skip(1).any(|arg| {
-        (!arg.starts_with('-') && !arg.starts_with('+'))
-            || matches!(arg.split('=').next(), Some("--command" | "--commands"))
-            || (arg.starts_with('-') && !arg.starts_with("--") && arg[1..].contains('c'))
-    }) {
+    if root.argv.iter().skip(1).any(|arg| (!arg.starts_with('-') && !arg.starts_with('+')) || runs_command(arg)) {
         return false;
     }
     let program =
@@ -184,6 +196,7 @@ impl Core {
         let ms = std::env::var("HC_FOREGROUND_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(500);
         loop {
             tokio::time::sleep(Duration::from_millis(ms)).await;
+            let configured = crate::config::load(&self.paths.config).and_then(|c| c.shell()).ok();
             let live: Vec<u32> = self.lock().reg.terminals.values().filter(|t| t.is_live()).map(|t| t.id()).collect();
             for id in live {
                 self.reconcile_resume(id);
@@ -194,7 +207,10 @@ impl Core {
                     continue;
                 };
                 let at_shell = crate::platform::foreground_tracks_jobs()
-                    && now.as_ref().is_some_and(|n| Some(n.pid as u32) == t.pid && shell_root(n));
+                    && now.as_ref().is_some_and(|n| {
+                        let shell = t.restart_shell.as_deref().or(configured.as_deref());
+                        Some(n.pid as u32) == t.pid && at_shell(n, &t.argv, shell)
+                    });
                 if let Some(n) = &mut now {
                     n.shell = at_shell;
                 }
@@ -246,5 +262,25 @@ mod tests {
                 assert!(!shell_root(&root), "{shell} {arg}");
             }
         }
+    }
+
+    fn root(argv: &[&str]) -> Foreground {
+        let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
+        let name = argv[0].rsplit('/').next().unwrap().into();
+        Foreground { pid: 1, name, argv, cwd: "/".into(), password_input: false, shell: false }
+    }
+
+    #[test]
+    fn a_shell_whose_integration_argv_has_a_positional_reads_by_its_shell_argv() {
+        let nu = root(&["/opt/homebrew/bin/nu", "--execute", "use ghostty *", "-l", "-i"]);
+        assert!(!shell_root(&nu), "by name alone the positional reads as a wrapper");
+        assert!(at_shell(&nu, &nu.argv, Some(&nu.argv)));
+    }
+
+    #[test]
+    fn a_shell_started_as_itself_stays_it_until_it_execs_a_command() {
+        let shell: Vec<String> = ["/bin/csh", "-l"].map(String::from).into();
+        assert!(at_shell(&root(&["/bin/csh", ""]), &shell, Some(&shell)), "tcsh blanks its -l");
+        assert!(!at_shell(&root(&["/bin/csh", "-c", "agent"]), &shell, Some(&shell)));
     }
 }

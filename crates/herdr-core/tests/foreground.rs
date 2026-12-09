@@ -155,3 +155,88 @@ fn an_app_command_wrapper_clears_status_after_execing_its_interactive_shell() {
     assert_eq!(get(&s, &t)["foreground"]["shell"], true, "the shell is at its prompt");
     wait_until("status cleared", || get(&s, &t)["status"].is_null());
 }
+
+fn bash(s: &Session) -> String {
+    let path = s.program("sh").args(["-c", "command -v bash"]).output().unwrap().stdout;
+    String::from_utf8(path).unwrap().trim().into()
+}
+
+/// A shell outside hc's known names, as ZenTerm starts it: macOS's csh, which
+/// runs tcsh as `csh`, or elsewhere a renamed bash.
+fn unlisted_shell(s: &Session) -> Vec<String> {
+    if cfg!(target_os = "macos") {
+        // macOS kills a copy of a system binary, and tcsh takes -l only alone.
+        return vec!["/bin/csh".into(), "-l".into()];
+    }
+    let copy = s.root.join("zen-test-shell");
+    std::fs::copy(bash(s), &copy).unwrap();
+    vec![copy.display().to_string(), "-l".into(), "-i".into()]
+}
+
+/// `terminal.run` of `argv` with `restart_shell`, as ZenTerm starts its panes; returns the address.
+fn run_with_shell(s: &Session, argv: &[&str], shell: &[&str]) -> String {
+    s.json(&["server", "start"]);
+    let started = s.connect().call(1, "terminal.run", json!({"argv": argv, "keep": true, "restart_shell": shell}));
+    started["result"]["address"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn a_shell_outside_the_known_names_reads_as_at_its_shell() {
+    let mut s = Session::new();
+    s.env.push(("HC_FOREGROUND_MS".into(), "50".into()));
+    let shell = unlisted_shell(&s);
+    let argv: Vec<&str> = shell.iter().map(String::as_str).collect();
+    let config = s.root.join("config/herdr-core/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, format!("shell = {shell:?}")).unwrap();
+    let own = run_with_shell(&s, &argv, &argv);
+    let configured = run(&s, &[]);
+    for t in [own, configured] {
+        wait_until("the shell at its prompt", || get(&s, &t)["foreground"]["shell"] == true);
+        assert_eq!(get(&s, &t)["foreground"]["argv"][0], json!(shell[0]), "tcsh blanks its -l");
+    }
+}
+
+#[test]
+fn a_program_run_first_reads_as_running_until_it_execs_its_shell() {
+    let mut s = Session::new();
+    s.env.push(("HC_FOREGROUND_MS".into(), "50".into()));
+    let shell = bash(&s);
+    let first = script(&s, &format!("r state=working; read -r done; exec {shell} -l -i"));
+    let t = run_with_shell(&s, &[&shell, "-l", "-i", "-c", &first], &[&shell, "-l", "-i"]);
+    wait_until("program status", || get(&s, &t)["status"]["state"] == "working");
+    wait_until("wrapper in front", || get(&s, &t)["foreground"]["pid"] == get(&s, &t)["pid"]);
+    still_working_after_samples(&s, &t);
+    assert_eq!(get(&s, &t)["foreground"]["shell"], false, "the program runs");
+    s.json(&["send", &t, "done"]);
+    wait_until("the shell at its prompt", || get(&s, &t)["foreground"]["shell"] == true);
+    wait_until("status cleared", || get(&s, &t)["status"].is_null());
+}
+
+#[test]
+fn a_wrapper_running_the_shells_program_keeps_its_agents_status() {
+    let mut s = Session::new();
+    s.env.push(("HC_FOREGROUND_MS".into(), "50".into()));
+    let shell = bash(&s);
+    let agent = executable(&s, &format!("#!/bin/sh\n{}", script(&s, "r state=working; read -r action")));
+    let t = run_with_shell(&s, &[&shell, "-c", &format!("{agent}; true")], &[&shell, "-l", "-i"]);
+    wait_until("agent status", || get(&s, &t)["status"]["state"] == "working");
+    wait_until("wrapper in front", || get(&s, &t)["foreground"]["pid"] == get(&s, &t)["pid"]);
+    still_working_after_samples(&s, &t);
+    assert_eq!(get(&s, &t)["foreground"]["shell"], false);
+}
+
+#[test]
+fn a_shell_that_execs_a_program_no_longer_reads_as_at_its_shell() {
+    let mut s = Session::new();
+    s.env.push(("HC_FOREGROUND_MS".into(), "50".into()));
+    let shell = bash(&s);
+    let agent = executable(&s, &format!("#!/bin/sh\n{}", script(&s, "r state=working; read -r action")));
+    let t = run_with_shell(&s, &[&shell, "-l", "-i"], &[&shell, "-l", "-i"]);
+    wait_until("the shell at its prompt", || get(&s, &t)["foreground"]["shell"] == true);
+    s.json(&["send", &t, &format!("exec {agent}")]);
+    wait_until("agent status", || get(&s, &t)["status"]["state"] == "working");
+    wait_until("agent in front", || get(&s, &t)["foreground"]["argv"] != json!([shell, "-l", "-i"]));
+    still_working_after_samples(&s, &t);
+    assert_eq!(get(&s, &t)["foreground"]["shell"], false);
+}

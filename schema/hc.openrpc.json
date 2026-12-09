@@ -325,7 +325,7 @@
           },
           "shell": {
             "default": false,
-            "description": "The terminal's own shell process is in front: not a job, not a `-c` wrapper (Unix).",
+            "description": "The terminal's own shell process is in front: not a job, not a `-c` wrapper (Unix). It runs, or\nstarted as, the terminal's shell argv (`restart_shell`, else config `shell`), or hc knows its name.",
             "type": "boolean"
           }
         },
