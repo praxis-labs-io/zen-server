@@ -2229,6 +2229,18 @@
           }
         },
         {
+          "description": "With wait: end when the program prints this, counting everything it\nprinted since it started (plain text, escape sequences stripped). Blocked,\nerror or exit end it too.",
+          "name": "output",
+          "required": false,
+          "schema": {
+            "description": "With wait: end when the program prints this, counting everything it\nprinted since it started (plain text, escape sequences stripped). Blocked,\nerror or exit end it too.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
           "description": "Parent terminal (default: the terminal it is started from).",
           "name": "parent",
           "required": false,

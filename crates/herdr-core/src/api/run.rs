@@ -32,6 +32,10 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
     }
     let quiet_ready = template.as_ref().is_some_and(|t| t.ready_when_quiet);
     let caller = p.caller.clone();
+    if p.output.is_some() && !p.wait {
+        return Err(RpcError::invalid_params("output needs wait"));
+    }
+    let output_text = p.output.clone();
     let timeout = if p.wait { Some(wait_timeout(core, p.timeout)?) } else { None }; // checked before it starts
     if p.wait {
         // A pager in a real terminal waits for a person: a waited run would hang on it.
@@ -57,7 +61,8 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
         Some(timeout) => {
             // A first task: wait for the turn it started, not the idle before it.
             let after_turn = first_message.as_ref().and_then(|f| f.turn);
-            let r = watch(core, caller.clone(), id, WaitSpec { output: None, timeout, after_turn }).await;
+            let spec = WaitSpec { output: output_text, timeout, after_turn, from_start: true };
+            let r = watch(core, caller.clone(), id, spec).await;
             let full_screen = core.lock().screens.get(&id).is_some_and(|s| s.alt_screen());
             let read = ReadParams {
                 terminal: crate::terminals::address(id),

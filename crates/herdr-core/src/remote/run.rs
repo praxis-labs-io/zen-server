@@ -75,17 +75,22 @@ fn not_started(e: &RpcError) -> bool {
     }
 }
 
-/// The feature a call needs from the core there, where an older core would
-/// do something else with it, and what it couldn't do.
-fn needs_feature(method: &str, params: &Value) -> Option<(&'static str, &'static str)> {
+/// The features a call needs from the core there, where an older core would
+/// do something else with it, each with what it couldn't do.
+fn needs_features(method: &str, params: &Value) -> Vec<(&'static str, &'static str)> {
     // An older core would read no program as "nothing to run".
     let own_shell = params["argv"].as_array().is_none_or(Vec::is_empty) || params.get("line").is_some();
-    match method {
-        "terminal.run" if own_shell => Some(("shell", "pick its own shell")),
+    let run = method == "terminal.run";
+    [
+        (run && own_shell, ("shell", "pick its own shell")),
+        // An older core ignores `output` and waits until the program stops working.
+        (run && !params["output"].is_null(), ("run_output", "wait on a run's output")),
         // An older core ignores `enter` and presses it.
-        "terminal.send" if params["enter"] == false => Some(("paste", "paste without pressing Enter")),
-        _ => None,
-    }
+        (method == "terminal.send" && params["enter"] == false, ("paste", "paste without pressing Enter")),
+    ]
+    .into_iter()
+    .filter_map(|(needed, feature)| needed.then_some(feature))
+    .collect()
 }
 
 pub(super) async fn forward_once(core: &Core, m: &Machine, method: &str, mut params: Value) -> Result<Value, RpcError> {
@@ -95,8 +100,8 @@ pub(super) async fn forward_once(core: &Core, m: &Machine, method: &str, mut par
     }
     let deadline = if method == "terminal.send" { Duration::MAX } else { deadline_for(core, method, &params) };
     let line = line(core, m).await?;
-    if let Some((feature, cannot)) = needs_feature(method, &params)
-        && !line.features.iter().any(|f| f == feature)
+    if let Some((_, cannot)) =
+        needs_features(method, &params).into_iter().find(|(feature, _)| !line.features.iter().any(|f| f == feature))
     {
         return Err(RpcError::new(
             "needs_update",

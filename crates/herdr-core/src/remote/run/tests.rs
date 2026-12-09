@@ -53,11 +53,13 @@ async fn provisional_grants_survive_only_successful_or_ambiguous_launches() {
 
 #[test]
 fn a_call_an_older_core_would_misread_needs_its_feature() {
-    let send = |params: Value| needs_feature("terminal.send", &params).map(|(feature, _)| feature);
-    assert_eq!(send(json!({"text": "hi", "enter": false})), Some("paste"));
-    assert_eq!(send(json!({"text": "hi", "enter": true})), None);
-    assert_eq!(send(json!({"text": "hi"})), None);
-    let run = |params: Value| needs_feature("terminal.run", &params).map(|(feature, _)| feature);
-    assert_eq!(run(json!({"line": "ls"})), Some("shell"));
-    assert_eq!(run(json!({"argv": ["ls"]})), None);
+    let needs = |method: &str, params: Value| -> Vec<&str> {
+        needs_features(method, &params).into_iter().map(|(feature, _)| feature).collect()
+    };
+    assert_eq!(needs("terminal.send", json!({"text": "hi", "enter": false})), ["paste"]);
+    assert!(needs("terminal.send", json!({"text": "hi", "enter": true})).is_empty());
+    assert!(needs("terminal.send", json!({"text": "hi"})).is_empty());
+    assert_eq!(needs("terminal.run", json!({"line": "ls"})), ["shell"]);
+    assert!(needs("terminal.run", json!({"argv": ["ls"]})).is_empty());
+    assert_eq!(needs("terminal.run", json!({"line": "ls", "output": "ready"})), ["shell", "run_output"]);
 }

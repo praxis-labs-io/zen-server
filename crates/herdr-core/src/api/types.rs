@@ -319,6 +319,11 @@ pub struct RunParams {
     #[arg(skip)]
     #[serde(default)]
     pub wait: bool,
+    /// With wait: end when the program prints this, counting everything it
+    /// printed since it started (plain text, escape sequences stripped). Blocked,
+    /// error or exit end it too.
+    #[arg(long, conflicts_with = "bg")]
+    pub output: Option<String>,
     /// Start it and come back at once (a server, several workers).
     #[arg(long)]
     #[serde(skip)]

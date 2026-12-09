@@ -17,6 +17,9 @@ pub struct WaitSpec {
     pub timeout: Duration,
     /// End at once if this turn already ended (a wait right after a send).
     pub after_turn: Option<u64>,
+    /// With `output`: also match what the program printed before the wait
+    /// began, as far back as its screen and kept history go.
+    pub from_start: bool,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
@@ -143,7 +146,7 @@ impl Core {
     pub async fn wait(&self, id: u32, spec: WaitSpec, waiter: Option<u32>) -> WaitResult {
         let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
         let (out_tx, mut output) = tokio::sync::mpsc::unbounded_channel();
-        let start = {
+        let (start, mut seen) = {
             let mut st = self.lock();
             self.subscribe(
                 &mut st,
@@ -153,7 +156,10 @@ impl Core {
             if spec.output.is_some() {
                 st.output_watch.entry(id).or_default().push(out_tx.clone());
             }
-            st.reg.terminals.get(&id).cloned()
+            // Read under the lock that registers the watch, so no output falls between.
+            let printed = spec.output.is_some() && spec.from_start;
+            let seen = printed.then(|| self.screen_text(&st, id)).flatten().unwrap_or_default();
+            (st.reg.terminals.get(&id).cloned(), seen)
         };
         let _registered = Registered { core: self, id, events: tx, output: out_tx };
         let result =
@@ -163,6 +169,9 @@ impl Core {
         };
         if spec.after_turn.is_some_and(|k| start.turn > k) {
             return result(true, "status", None);
+        }
+        if spec.output.as_deref().is_some_and(|needle| seen.contains(needle)) {
+            return result(true, "output", None);
         }
         // Already not working: that is the answer. A program that never reported
         // is working until it exits. Not after a send whose turn hasn't started:
@@ -176,7 +185,6 @@ impl Core {
         }
         let deadline = tokio::time::Instant::now() + spec.timeout;
         let mut prev = start.status.map(|s| s.state);
-        let mut seen = String::new();
         let mut held = Vec::new();
         loop {
             let changed = self.changed.notified();

@@ -84,6 +84,7 @@ pub(super) fn ran(r: &Value) -> Result<Option<Out>, RpcError> {
     let status = w["status"].as_str().unwrap_or("no status");
     let (note, code) = match w["reason"].as_str() {
         Some("timeout") => (Some(format!("still running as {t}: hc wait {t}, hc read {t}")), 124),
+        Some("output") => (Some(format!("{t} printed it and is still running: hc read {t}")), 0),
         Some("exit") => match (w["exit_code"].as_i64(), w["signal"].as_i64()) {
             (Some(0), _) => (None, 0),
             (Some(c), _) => (Some(format!("{t} exited (exit {c})")), c as i32),

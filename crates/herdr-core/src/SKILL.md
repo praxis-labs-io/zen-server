@@ -95,7 +95,9 @@ hc wait --children any             # next child's news or a message to you
 
 Never sleep or poll to wait for anything hc runs: `hc wait <t>` (it stops
 working or exits), `hc wait <t> --output X` (it prints X, e.g. a server is
-ready), `hc wait --children` (your helpers). Wait can return before all
+ready), `hc wait --children` (your helpers). To start a server and wait for
+its ready line, use `hc run --output X <program>`: it also sees X printed
+before its wait began, where a separate `hc wait --output` would miss it. Wait can return before all
 children finish:
 - `reason: message`: the message arrives as your next input, possibly late;
   it is not output to fetch with `hc read`. Process it and wait again if needed.

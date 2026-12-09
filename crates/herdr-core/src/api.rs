@@ -27,6 +27,7 @@ pub const FEATURES: &[&str] = &[
     "machine_events",
     "quiet_loss",
     "paste",
+    "run_output",
 ];
 pub const FINISHED_LINES: usize = 1000;
 /// Terminal identity variables replaced by the core's defaults unless explicitly overridden.

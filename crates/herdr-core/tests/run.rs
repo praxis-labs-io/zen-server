@@ -34,6 +34,25 @@ fn initial_size_is_optional_and_applies_before_the_program_starts() {
 }
 
 #[test]
+fn a_run_waiting_on_output_sees_what_it_printed_before_the_wait_began() {
+    use serde_json::json;
+    let mut s = Session::new();
+    s.env.push(("HC_STARTED_MS".into(), "300".into()));
+    s.json(&["server", "start"]);
+    let mut conn = s.connect();
+    // Its task goes in once it reports idle, after the ready line, and the wait begins after that.
+    let program = "printf 'ready on 4000\\n'; printf '\\033]7501;state=idle\\033\\\\'; read -r l; sleep 100";
+    let params = json!({"argv": ["sh", "-c", program], "task": "go", "wait": true, "output": "ready on", "timeout": 5});
+    let reply = conn.call(1, "terminal.run", params);
+    assert_eq!(reply["result"]["wait"]["reason"], "output", "{reply}");
+    let reply = conn.call(2, "terminal.run", json!({"argv": ["true"], "output": "ready on"}));
+    assert_eq!(reply["error"]["data"]["kind"], "invalid_params", "{reply}");
+    let (code, out) = hc(&s, &["run", "--output", "listening", "--", "sh", "-c", "echo listening; sleep 100"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("printed it and is still running"), "{out}");
+}
+
+#[test]
 fn initial_display_answers_the_programs_first_color_query() {
     use serde_json::json;
     let s = Session::new();
