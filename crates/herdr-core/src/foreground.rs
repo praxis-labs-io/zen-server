@@ -185,9 +185,10 @@ fn runs_command(arg: &str) -> bool {
         || (arg.starts_with('-') && !arg.starts_with("--") && arg[1..].contains('c'))
 }
 
+// Wrappers can share their foreground group with a live agent. A blank is an argument the shell cleared (tcsh's `-l`).
 fn shell_root(root: &Foreground) -> bool {
-    // Command and script wrappers can share their foreground group with a live agent.
-    if root.argv.iter().skip(1).any(|arg| (!arg.starts_with('-') && !arg.starts_with('+')) || runs_command(arg)) {
+    let mut args = root.argv.iter().skip(1).filter(|arg| !arg.is_empty());
+    if args.any(|arg| (!arg.starts_with('-') && !arg.starts_with('+')) || runs_command(arg)) {
         return false;
     }
     let program =
@@ -305,5 +306,13 @@ mod tests {
         assert_eq!(cmdline_argv(b"sh\0\0-i\0"), ["sh", "", "-i"]);
         assert_eq!(cmdline_argv(b"rewritten title"), ["rewritten title"]);
         assert!(cmdline_argv(b"").is_empty());
+    }
+
+    #[test]
+    fn a_known_shell_that_blanked_an_argument_is_still_found_by_name() {
+        let tcsh = root(&["tcsh", ""]);
+        assert_eq!(cmdline_argv(b"tcsh\0\0"), tcsh.argv, "Linux reads tcsh -l with its -l blanked");
+        assert!(at_shell(&tcsh, None));
+        assert!(!at_shell(&root(&["tcsh", "", "agent.csh"]), None), "a script still runs");
     }
 }
