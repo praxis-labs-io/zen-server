@@ -21,8 +21,8 @@ pub struct Foreground {
     /// It reads a password: canonical input with echo off (Unix).
     #[serde(default)]
     pub password_input: bool,
-    /// The terminal's own shell process is in front: not a job, not a `-c` wrapper (Unix). It runs, or
-    /// started as, the terminal's shell argv (`restart_shell`, else config `shell`), or hc knows its name.
+    /// The terminal's own shell process is in front: not a job, not a `-c` wrapper (Unix). It runs the
+    /// terminal's shell argv (`restart_shell`, else config `shell`), blanks aside, or hc knows its name.
     #[serde(default)]
     pub shell: bool,
 }
@@ -169,14 +169,13 @@ pub fn procargs(pid: i32) -> Option<(Vec<String>, Vec<u8>)> {
     Some((argv, rest.to_vec()))
 }
 
-// A shell may rewrite its own arguments (tcsh blanks `-l`), so one started as `shell` stays it until it execs.
-fn at_shell(root: &Foreground, started: &[String], shell: Option<&[String]>) -> bool {
-    let args = || root.argv.iter().skip(1);
+// A shell may blank its own arguments (tcsh blanks `-l`), so a blank matches any argument of `shell`.
+fn at_shell(root: &Foreground, shell: Option<&[String]>) -> bool {
     let is_shell = |shell: &[String]| {
-        let started_as_shell = started == shell
+        root.argv.first() == shell.first()
             && root.argv.len() == shell.len()
-            && root.argv.iter().zip(shell).all(|(now, was)| now == was || now.is_empty());
-        (root.argv == shell || started_as_shell) && !args().any(|arg| runs_command(arg))
+            && root.argv.iter().zip(shell).skip(1).all(|(now, was)| now == was || now.is_empty())
+            && !root.argv.iter().skip(1).any(|arg| runs_command(arg))
     };
     shell.is_some_and(is_shell) || shell_root(root)
 }
@@ -216,7 +215,7 @@ impl Core {
                 let at_shell = crate::platform::foreground_tracks_jobs()
                     && now.as_ref().is_some_and(|n| {
                         let shell = t.restart_shell.as_deref().or(configured.as_deref());
-                        Some(n.pid as u32) == t.pid && at_shell(n, &t.argv, shell)
+                        Some(n.pid as u32) == t.pid && at_shell(n, shell)
                     });
                 if let Some(n) = &mut now {
                     n.shell = at_shell;
@@ -281,23 +280,23 @@ mod tests {
     fn a_shell_whose_integration_argv_has_a_positional_reads_by_its_shell_argv() {
         let nu = root(&["/opt/homebrew/bin/nu", "--execute", "use ghostty *", "-l", "-i"]);
         assert!(!shell_root(&nu), "by name alone the positional reads as a wrapper");
-        assert!(at_shell(&nu, &nu.argv, Some(&nu.argv)));
+        assert!(at_shell(&nu, Some(&nu.argv)));
     }
 
     #[test]
-    fn a_shell_started_as_itself_stays_it_until_it_execs_a_command() {
+    fn a_shell_with_blanked_arguments_stays_it_until_it_execs_a_command() {
         let shell: Vec<String> = ["/bin/csh", "-l"].map(String::from).into();
-        assert!(at_shell(&root(&["/bin/csh", ""]), &shell, Some(&shell)), "tcsh blanks its -l");
-        assert!(!at_shell(&root(&["/bin/csh", "-c", "agent"]), &shell, Some(&shell)));
-        assert!(!at_shell(&root(&["/bin/csh", "agent.csh"]), &shell, Some(&shell)), "a script runs");
+        assert!(at_shell(&root(&["/bin/csh", ""]), Some(&shell)), "tcsh blanks its -l");
+        assert!(!at_shell(&root(&["/bin/csh", "-c", "agent"]), Some(&shell)));
+        assert!(!at_shell(&root(&["/bin/csh", "agent.csh"]), Some(&shell)), "a script runs");
         let rcfile: Vec<String> = ["bash", "--rcfile", "/tmp/init", "-i"].map(String::from).into();
-        assert!(!at_shell(&root(&["bash", "/tmp/init"]), &rcfile, Some(&rcfile)), "a start argument runs as a script");
+        assert!(!at_shell(&root(&["bash", "/tmp/init"]), Some(&rcfile)), "a start argument runs as a script");
     }
 
     #[test]
     fn a_shell_argv_that_runs_a_command_is_a_wrapper() {
         let wrapper: Vec<String> = ["/bin/sh", "-c", "agent; exec /bin/sh"].map(String::from).into();
-        assert!(!at_shell(&root(&["/bin/sh", "-c", "agent; exec /bin/sh"]), &wrapper, Some(&wrapper)));
+        assert!(!at_shell(&root(&["/bin/sh", "-c", "agent; exec /bin/sh"]), Some(&wrapper)));
     }
 
     #[test]

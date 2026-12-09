@@ -198,9 +198,10 @@ fn a_shell_outside_the_known_names_reads_as_at_its_shell() {
 fn a_program_run_first_reads_as_running_until_it_execs_its_shell() {
     let mut s = Session::new();
     s.env.push(("HC_FOREGROUND_MS".into(), "50".into()));
-    let shell = bash(&s);
-    let first = script(&s, &format!("r state=working; read -r done; exec {shell} -l -i"));
-    let t = run_with_shell(&s, &[&shell, "-l", "-i", "-c", &first], &[&shell, "-l", "-i"]);
+    let shell = unlisted_shell(&s);
+    let argv: Vec<&str> = shell.iter().map(String::as_str).collect();
+    let first = script(&s, &format!("r state=working; read -r done; exec {}", shell.join(" ")));
+    let t = run_with_shell(&s, &[&bash(&s), "-l", "-i", "-c", &first], &argv);
     wait_until("program status", || get(&s, &t)["status"]["state"] == "working");
     wait_until("wrapper in front", || get(&s, &t)["foreground"]["pid"] == get(&s, &t)["pid"]);
     still_working_after_samples(&s, &t);

@@ -76,9 +76,8 @@ true while the program reads with canonical input and echo off, as a password
 prompt does; Windows always reports false. `foreground.shell` is true while
 the terminal's own shell process is in front, not a job or a `-c` wrapper. That
 process is the shell when it runs the terminal's shell argv (`restart_shell`,
-else config `shell`), when the terminal started with that argv and has not
-exec'd another program or command, or when hc knows it by name (sh, bash, zsh,
-fish, nu, dash, ksh, tcsh). It is also true while that shell runs a builtin or
+else config `shell`), where an argument the shell blanked still matches, or
+when hc knows it by name (sh, bash, zsh, fish, nu, dash, ksh, tcsh). It is also true while that shell runs a builtin or
 a loop itself. Windows always reports false.
 
 `read --lines 0` reads only the visible screen. History reads may scroll a
