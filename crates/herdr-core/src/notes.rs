@@ -3,7 +3,7 @@
 //! as a marked note, only when the parent can take it and hasn't seen it.
 
 use crate::brand::Cli;
-use crate::input::{Step, paste};
+use crate::input::Step;
 use crate::rpc::RpcError;
 use crate::runtime::{Core, State, now_ms};
 use crate::terminals::{Terminal, parse_id};
@@ -377,7 +377,7 @@ impl Core {
                     .map(|id| (*id, st.reg.terminals[id].news, st.reg.terminals[id].working_again))
                     .collect();
                 let steps = vec![
-                    Step::Write(paste(bracketed, &text.join("\n"))),
+                    Step::Write(ghostty_vt::paste(&text.join("\n"), bracketed)),
                     Step::Pause(crate::input::PASTE_GAP),
                     Step::Write(b"\r".to_vec()),
                 ];

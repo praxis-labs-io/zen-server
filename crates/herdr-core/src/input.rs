@@ -400,12 +400,6 @@ pub(crate) fn may_type(t: &Terminal, force: bool, caller: Option<&str>) -> Resul
     ))
 }
 
-/// A paste the way a terminal sends one: bracketed when the program asked.
-pub fn paste(bracketed: bool, text: &str) -> Vec<u8> {
-    let text = text.replace("\x1b[201~", "");
-    if bracketed { format!("\x1b[200~{text}\x1b[201~").into_bytes() } else { text.into_bytes() }
-}
-
 /// How a send types.
 #[derive(Clone, Copy)]
 pub struct Typing<'a> {
@@ -585,7 +579,7 @@ impl Core {
                     None => b"\r".to_vec(),
                 };
                 let gap = t.paste_gap_ms.map_or(PASTE_GAP, Duration::from_millis);
-                let bytes = paste(screen.dec_mode(2004), text);
+                let bytes = ghostty_vt::paste(text, screen.dec_mode(2004));
                 let paste = if first_task { Step::FirstTask(bytes) } else { Step::Write(bytes) };
                 let draft = st.gates.get(&id).is_some_and(|g| g.draft > 0);
                 let mut steps = match set_aside.filter(|_| draft) {

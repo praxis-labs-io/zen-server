@@ -539,7 +539,7 @@ Arguments:
 
 Options:
       --json               JSON output even in a terminal
-      --no-enter           Only paste it: press no key
+      --no-enter           Only paste it: press no key. A newline still ends a line where the program takes no bracketed paste
       --force              Type even if the program is blocked (it may answer its dialog)
       --if <STATUS>        Only type if the status is exactly this [possible values: idle, working]
       --wait               Then wait for the turn this send started

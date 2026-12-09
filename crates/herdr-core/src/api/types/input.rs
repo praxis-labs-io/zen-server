@@ -8,8 +8,14 @@ pub struct SendParams {
     pub terminal: String,
     /// Pasted, then submitted with Enter unless `enter` is false.
     pub text: String,
-    /// Press Enter after the paste (the default). With `false`, only paste.
-    #[arg(long = "no-enter", action = clap::ArgAction::SetFalse, default_value_t = true, help = "Only paste it: press no key")]
+    /// Press Enter after the paste (the default). With `false`, only paste: a
+    /// program without bracketed paste still reads each newline as Enter.
+    #[arg(
+        long = "no-enter",
+        action = clap::ArgAction::SetFalse,
+        default_value_t = true,
+        help = "Only paste it: press no key. A newline still ends a line where the program takes no bracketed paste"
+    )]
     #[serde(default = "submits")]
     pub enter: bool,
     /// Type even if the program is blocked (it may answer its dialog).

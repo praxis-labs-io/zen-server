@@ -238,6 +238,14 @@ mod ffi {
             len: *mut usize,
         ) -> i32;
         pub fn ghostty_color_scheme_report_encode(scheme: i32, buf: *mut u8, cap: usize, len: *mut usize) -> i32;
+        pub fn ghostty_paste_encode(
+            data: *mut u8,
+            len: usize,
+            bracketed: bool,
+            buf: *mut u8,
+            cap: usize,
+            written: *mut usize,
+        ) -> i32;
         pub fn ghostty_terminal_resize(t: Terminal, cols: u16, rows: u16, cw: u32, ch: u32) -> i32;
         pub fn ghostty_terminal_grid_ref(t: Terminal, point: Point, out: *mut GridRef) -> i32;
         pub fn ghostty_grid_ref_row(r: *const GridRef, out: *mut u64) -> i32;
@@ -430,6 +438,20 @@ extern "C" fn on_device_attributes(_: ffi::Terminal, _: *mut c_void, out: *mut f
         }
     };
     true
+}
+
+/// `text` as Ghostty pastes it: unsafe control bytes become spaces, and it is
+/// bracketed when the program asked, else each newline becomes a carriage return.
+pub fn paste(text: &str, bracketed: bool) -> Vec<u8> {
+    let mut data = text.as_bytes().to_vec();
+    let mut buf = vec![0u8; data.len() + 12];
+    let mut len = 0;
+    let rc = unsafe {
+        ffi::ghostty_paste_encode(data.as_mut_ptr(), data.len(), bracketed, buf.as_mut_ptr(), buf.len(), &mut len)
+    };
+    assert_eq!(rc, ffi::SUCCESS, "a paste fits in its length plus both brackets");
+    buf.truncate(len);
+    buf
 }
 
 impl Terminal {

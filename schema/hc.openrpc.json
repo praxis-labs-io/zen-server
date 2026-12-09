@@ -3000,12 +3000,12 @@
           }
         },
         {
-          "description": "Press Enter after the paste (the default). With `false`, only paste.",
+          "description": "Press Enter after the paste (the default). With `false`, only paste: a\nprogram without bracketed paste still reads each newline as Enter.",
           "name": "enter",
           "required": false,
           "schema": {
             "default": true,
-            "description": "Press Enter after the paste (the default). With `false`, only paste.",
+            "description": "Press Enter after the paste (the default). With `false`, only paste: a\nprogram without bracketed paste still reads each newline as Enter.",
             "type": "boolean"
           }
         },

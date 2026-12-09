@@ -169,13 +169,6 @@ fn win32_key_events_track_text_repeats_and_clear_controls() {
     assert!(g.draft_ended);
 }
 
-#[test]
-fn pastes_are_bracketed_only_when_asked_and_cannot_end_early() {
-    assert_eq!(paste(true, "hi"), b"\x1b[200~hi\x1b[201~");
-    assert_eq!(paste(false, "hi"), b"hi");
-    assert_eq!(paste(true, "a\x1b[201~b"), b"\x1b[200~ab\x1b[201~");
-}
-
 #[tokio::test]
 async fn held_sends_go_in_the_order_their_places_were_taken() {
     use std::sync::{Arc, Mutex};
