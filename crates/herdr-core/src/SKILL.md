@@ -137,8 +137,8 @@ Ask children to write long answers to a file and send its path. If you receive:
 ```
 
 Report with `hc send t3 "<result or blocker>"` when done or stuck, not just to
-acknowledge. hc itself notifies you when a child cannot report (blocked,
-error, exited); inspect its screen.
+acknowledge. hc itself notifies you when a child stops without reporting,
+blocks, works again after a block, hits an error or exits; inspect its screen.
 
 ## Run programs
 
