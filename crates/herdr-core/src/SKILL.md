@@ -74,9 +74,11 @@ it is unknown. JSON keeps `cwd` as the launch folder; `get` also includes the
 current folder in `foreground.cwd`. On Unix, `foreground.password_input` is
 true while the program reads with canonical input and echo off, as a password
 prompt does; Windows always reports false. `foreground.shell` is true while
-the terminal's own shell process is in front, not a job or a `-c` wrapper. It
-is also true while that shell runs a builtin or a loop itself. Windows always
-reports false.
+the terminal's own shell process is in front, not a job or a `-c` wrapper. That
+process is the shell when it runs the terminal's shell argv (`restart_shell`,
+else config `shell`), where an argument the shell blanked still matches, or
+when hc knows it by name (sh, bash, zsh, fish, nu, dash, ksh, tcsh). It is also true while that shell runs a builtin or
+a loop itself. Windows always reports false.
 
 `read --lines 0` reads only the visible screen. History reads may scroll a
 full-screen app, then restore its view. While its status is `working`,
@@ -262,7 +264,9 @@ paths start at your current folder. Prefer explicit paths for remote work.
   On Unix, status clears when the root interactive shell returns to the foreground.
   Direct programs and shell command/script wrappers keep status while their tools run.
   Returning to a nested shell is not detected; a shell's own status and a backgrounded
-  agent's status clear. Windows and Unix PowerShell do not clear on shell return yet.
+  agent's status clear. A shell hc does not know by name, such as Unix
+  PowerShell, clears only when it runs the terminal's shell argv. Windows does
+  not clear on shell return yet.
 - `blocked` means a person is needed (permission or a question): read the
   screen and ask your user. `send` refuses unless `--force`; don't use it to
   bypass a permission decision. `error`: read why, then send or kill.
