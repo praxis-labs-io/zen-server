@@ -158,13 +158,13 @@ impl Core {
                 st.output_watch.entry(id).or_default().push(out_tx.clone());
             }
             let printed = spec.output.is_some() && spec.from_start;
-            let seen = printed
-                .then(|| {
-                    let screen = self.screen_text(&st, id).unwrap_or_default();
-                    let relayed = st.relays.get(&id).map_or(String::new(), |r| strip(r.printed()));
-                    format!("{screen}\n{relayed}")
-                })
-                .unwrap_or_default();
+            let seen = if printed {
+                let screen = self.screen_text(&st, id).unwrap_or_default();
+                let relayed = st.relays.get(&id).map_or(String::new(), |r| strip(r.printed()));
+                format!("{screen}\n{relayed}")
+            } else {
+                String::new()
+            };
             (st.reg.terminals.get(&id).cloned(), seen)
         };
         let _registered = Registered { core: self, id, events: tx, output: out_tx };
