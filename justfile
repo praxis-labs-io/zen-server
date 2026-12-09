@@ -83,9 +83,9 @@ release-prepare version:
     @printf '%s\n' "{{version}}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "error: version must look like 0.1.5, no v"; exit 1; }
     @awk 'index($0, "## [{{version}}] - ") == 1 { found = 1 } END { exit !found }' CHANGELOG.md || { echo "error: write release notes in CHANGELOG.md under ## [{{version}}] - YYYY-MM-DD first"; exit 1; }
     @[ -z "$(git status --porcelain)" ] || { echo "error: working tree must be clean"; exit 1; }
-    @[ "$(git branch --show-current)" = master ] || { echo "error: release from master"; exit 1; }
-    git fetch origin master --tags
-    @git merge-base --is-ancestor origin/master HEAD || { echo "error: behind origin/master"; exit 1; }
+    @[ "$(git branch --show-current)" = main ] || { echo "error: release from main"; exit 1; }
+    git fetch origin main --tags
+    @git merge-base --is-ancestor origin/main HEAD || { echo "error: behind origin/main"; exit 1; }
     @! git rev-parse -q --verify "refs/tags/v{{version}}" >/dev/null || { echo "error: v{{version}} already exists"; exit 1; }
     sed -i.bak 's/^version = ".*"/version = "{{version}}"/' crates/herdr-core/Cargo.toml && rm -f crates/herdr-core/Cargo.toml.bak
     HC_UPDATE_SCHEMA=1 cargo test -p herdr-core --test m0
@@ -95,20 +95,20 @@ release-prepare version:
     git commit -m "chore: release {{version}}"
     @echo "v{{version}} prepared. Review it, then: just release-publish {{version}}"
 
-# Push master, wait for its CI to pass, then push the tag (starts the release). Red CI publishes nothing.
+# Push main, wait for its CI to pass, then push the tag (starts the release). Red CI publishes nothing.
 [unix]
 release-publish version:
     @[ -z "$(git status --porcelain)" ] || { echo "error: working tree must be clean"; exit 1; }
     @grep -q '^version = "{{version}}"' crates/herdr-core/Cargo.toml || { echo "error: this checkout is not {{version}}; run just release-prepare {{version}}"; exit 1; }
     @! git rev-parse -q --verify "refs/tags/v{{version}}" >/dev/null || { echo "error: v{{version}} already exists"; exit 1; }
-    git push origin HEAD:master
-    @sha="$(git rev-parse HEAD)"; run=""; \
+    git push origin HEAD:main
+    @sha="$(git rev-parse HEAD)"; repo="$(git remote get-url origin)"; run=""; \
     for _ in $(seq 60); do \
-        run="$(gh run list --workflow ci --commit "$sha" --json databaseId -q '.[0].databaseId')"; \
+        run="$(gh run list --repo "$repo" --workflow ci --commit "$sha" --json databaseId -q '.[0].databaseId')"; \
         [ -n "$run" ] && break; sleep 5; \
     done; \
     [ -n "$run" ] || { echo "error: no CI run for $sha"; exit 1; }; \
-    gh run watch "$run" --exit-status --interval 30 || { echo "error: CI failed; nothing published"; exit 1; }
+    gh run watch "$run" --repo "$repo" --exit-status --interval 30 || { echo "error: CI failed; nothing published"; exit 1; }
     git tag v{{version}}
     git push origin v{{version}}
     @echo "v{{version}} tagged: the release workflow builds and publishes it"

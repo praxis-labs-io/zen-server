@@ -60,8 +60,8 @@ jobs:
           key: ${{ matrix.target }}-release
           cache-workspace-crates: true
           cache-bin: false
-          # Tags can't share their caches; only manual builds on master save one.
-          save-if: ${{ github.ref == 'refs/heads/master' }}
+          # Tags can't share their caches; only manual builds on main save one.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Version matches the tag
         if: env.IS_TAG == 'true'
         run: |
