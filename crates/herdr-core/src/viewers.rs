@@ -299,6 +299,9 @@ impl Core {
         if (change.turn_ended || change.stuck || first_task_finished) && st.reg.terminals[&id].is_live() {
             self.news(st, id);
         }
+        if change.resumed && st.reg.terminals[&id].is_live() {
+            self.resumed(st, id);
+        }
     }
 
     fn viewer<'a>(st: &'a mut State, conn: &Arc<Conn>, channel: u32) -> Option<(u32, &'a mut Viewer)> {

@@ -526,8 +526,13 @@ fn waiting_on_children_counts_the_ones_on_other_machines() {
     let still = wait("all", "0.5");
     assert_eq!((&still["ended"], &still["children"][0]["terminal"]), (&json!(false), &json!(child)), "{still}");
 
-    touch(&s, "go");
-    let any = wait("any", "10");
+    // Waiting already: a stop before the wait reaches that machine is a note there instead.
+    let any = std::thread::scope(|scope| {
+        let any = scope.spawn(|| wait("any", "10"));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        touch(&s, "go");
+        any.join().unwrap()
+    });
     assert_eq!(
         (&any["ended"], &any["terminal"], &any["children"][0]["terminal"]),
         (&json!(true), &json!(parent), &json!(child)),

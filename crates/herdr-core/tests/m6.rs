@@ -155,32 +155,28 @@ fn children_end_with_their_parent_unless_they_asked_to_outlive_it() {
 }
 
 #[test]
-fn only_a_blocked_errored_or_exited_child_is_a_note() {
+fn every_stop_block_resume_error_and_exit_of_a_child_is_one_note() {
     let s = session();
     let p = run(&s, &[], "stty -echo; r state=idle; while read -r l; do echo \"parent-got:$l\"; done");
     let kid = run(
         &s,
         &["--parent", &p, "--name", "reviewer"],
-        "r state=working; w a; r state=done; w b; r state=blocked:kind=permission; w e; r state=working; r state=error:msg=Ym9vbQ==; w c; exit 3",
+        "r state=working; w a; r state=done; w b; r state=blocked:kind=permission; w r; r state=working; w e; r state=error:msg=Ym9vbQ==; w c; exit 3",
     );
+    let got = |what: &str| text(&s, &p).contains(&format!("parent-got:<hc>{kid} reviewer {what}</hc>"));
     touch(&s, "a");
-    wait_until("done", || get(&s, &kid)["status"]["state"] == "done");
-    std::thread::sleep(Duration::from_millis(800));
-    assert!(!text(&s, &p).contains("<hc>"), "a finished turn is the child's to report");
+    wait_until("stop note", || got(&format!("stopped (done). Read: hc read {kid}")));
     touch(&s, "b");
-    wait_until("blocked note", || {
-        text(&s, &p)
-            .contains(&format!("parent-got:<hc>{kid} reviewer is blocked (permission). See: hc read {kid}</hc>"))
-    });
+    wait_until("blocked note", || got(&format!("is blocked (permission). See: hc read {kid}")));
+    touch(&s, "r");
+    wait_until("resume note", || got(&format!("is working again. Wait: hc wait {kid}")));
     touch(&s, "e");
-    wait_until("error note", || {
-        text(&s, &p).contains(&format!("parent-got:<hc>{kid} reviewer hit an error: boom. See: hc read {kid}</hc>"))
-    });
+    wait_until("error note", || got(&format!("hit an error: boom. See: hc read {kid}")));
     touch(&s, "c");
-    wait_until("exit note", || {
-        text(&s, &p).contains(&format!("parent-got:<hc>{kid} reviewer exited (exit 3). Read: hc read {kid}</hc>"))
-    });
-    assert_eq!(text(&s, &p).matches("is blocked").count(), 1, "each piece of news once");
+    wait_until("exit note", || got(&format!("exited (exit 3). Read: hc read {kid}")));
+    for what in ["stopped", "is blocked", "working again", "hit an error", "exited"] {
+        assert_eq!(text(&s, &p).matches(what).count(), 1, "each piece of news once: {what}");
+    }
 }
 
 #[test]
@@ -240,12 +236,14 @@ fn only_news_the_parent_has_not_seen_becomes_a_note() {
         &[],
         "stty -echo; r state=blocked; w free; r state=idle; while read -r l; do echo \"parent-got:$l\"; done",
     );
-    let read_it = run(&s, &["--parent", &p], "r state=working; w a; r state=blocked; sleep 100");
+    let read_it = run(&s, &["--parent", &p], "r state=working; w a; r state=blocked; w go; r state=working; sleep 100");
     let waited = run(&s, &["--parent", &p], "r state=working; w b; r state=blocked; sleep 100");
     let quiet = run(&s, &["--parent", &p, "--no-notify"], "r state=working; w c; r state=blocked; sleep 100");
     touch(&s, "a");
     wait_until("blocked", || get(&s, &read_it)["status"]["state"] == "blocked");
     hc_in(&s, &p, &["--json", "read", &read_it]); // the parent looked: no note needed
+    touch(&s, "go");
+    wait_until("resumed", || get(&s, &read_it)["status"]["state"] == "working"); // nor when it goes on
 
     let waiting = {
         let mut cmd = s.cmd();

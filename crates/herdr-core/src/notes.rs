@@ -28,6 +28,10 @@ fn says(t: &Terminal, word: &str) -> bool {
     t.is_live() && t.status.as_ref().is_some_and(|s| s.state == word)
 }
 
+fn working(t: &Terminal) -> bool {
+    says(t, "working")
+}
+
 fn blocked(t: &Terminal) -> bool {
     says(t, "blocked")
 }
@@ -80,35 +84,90 @@ impl Cli {
     }
 }
 
-/// What a child can't say itself: it is blocked, it hit an error, or it is
-/// gone. Everything else it reports with hc send. `address`: the child as
-/// its parent calls it (`rohan/t7` from another machine). `last`: the last
-/// lines of a plain program that ended, shown before where to read more.
+/// What happened to a child, as it stands now: it stopped, it works again, it
+/// is blocked, it hit an error, or it is gone. `address`: the child as its parent
+/// calls it (`rohan/t7` from another machine). `last`: the last lines of a plain
+/// program that ended.
 fn note(cli: Cli, t: &Terminal, address: &str, last: &[String]) -> String {
+    match cli {
+        Cli::Hc => hc_note(t, address, last),
+        Cli::Zen => zen_note(t, address, last),
+    }
+}
+
+fn hc_note(t: &Terminal, address: &str, last: &[String]) -> String {
     let status = t.status.as_ref();
-    let (what, look) = if blocked(t) {
+    let read = Cli::Hc.read(address);
+    let (what, look, how) = if blocked(t) {
         let kind = status.and_then(|s| s.kind.as_deref()).unwrap_or("waiting");
-        (format!("is blocked ({kind})"), "See")
+        (format!("is blocked ({kind})"), "See", read)
     } else if stuck(t) {
         match status.and_then(|s| s.msg.lines().next()).map(|m| m.trim_end_matches('.')).filter(|m| !m.is_empty()) {
-            Some(msg) => (format!("hit an error: {}", msg.chars().take(200).collect::<String>()), "See"),
-            None => ("hit an error".into(), "See"),
+            Some(msg) => (format!("hit an error: {}", msg.chars().take(200).collect::<String>()), "See", read),
+            None => ("hit an error".into(), "See", read),
         }
+    } else if working(t) {
+        ("is working again".into(), "Wait", format!("hc wait {address}"))
+    } else if t.is_live() {
+        let word = status.map(|s| format!(" ({})", s.state)).unwrap_or_default();
+        (format!("stopped{word}"), "Read", read)
     } else {
         let how = match (t.exit_code, t.signal) {
             (Some(code), _) => format!("exit {code}"),
             (_, Some(sig)) => format!("signal {sig}"),
             _ => t.reason.clone().unwrap_or_else(|| "ended".into()),
         };
-        (format!("exited ({how})"), "Read")
+        (format!("exited ({how})"), "Read", read)
     };
     let name = t.name.as_ref().or(t.template.as_ref()).map(|n| format!(" {n}")).unwrap_or_default();
     let gap = match last.is_empty() {
         true => ". ".to_string(),
         false => format!(". Last lines:\n{}\n", last.join("\n")),
     };
-    let (tag, read) = (cli.tag(), cli.read(address));
-    format!("<{tag}>{address}{name} {what}{gap}{look}: {read}</{tag}>")
+    format!("<hc>{address}{name} {what}{gap}{look}: {how}</hc>")
+}
+
+fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// The app's own words (ZenTerm's `HelperNote`), as if the child sent them.
+/// A pane on this Mac goes by its app number (`zen.pane`), which `zen` takes
+/// whether it talks to the app or to this server; anything else by its address.
+fn zen_note(t: &Terminal, address: &str, last: &[String]) -> String {
+    let pane = match address == t.address {
+        true => escaped(t.labels.get("zen.pane").map_or(address, String::as_str)),
+        false => escaped(address),
+    };
+    let name = t.labels.get("zen.name").or(t.name.as_ref()).or(t.template.as_ref()).map(|n| escaped(n));
+    let who = name.clone().unwrap_or_else(|| format!("pane {pane}"));
+    let read = format!("read it with zen pane read --pane {pane}");
+    let text = if blocked(t) {
+        match t.status.as_ref().and_then(|s| s.kind.as_deref()) {
+            Some("question") => {
+                format!(
+                    "{who} is asking a question: {read} and answer it, or ask the user when it is a product or scope call"
+                )
+            }
+            Some("permission") => format!("{who} is blocked on a permission prompt; that decision is the user's"),
+            Some("auth") => format!("{who} is blocked on a login; that decision is the user's"),
+            _ => format!("{who} is blocked; that decision is the user's"),
+        }
+    } else if working(t) {
+        format!("{who} is working again; wait on it with zen wait {pane}")
+    } else if t.is_live() {
+        let word = t.status.as_ref().map(|s| format!(" ({})", s.state)).unwrap_or_default();
+        format!("{who} stopped{word}: {read}")
+    } else {
+        let code = t.exit_code.map(|c| format!(" with code {c}")).unwrap_or_default();
+        let lines = match last.is_empty() {
+            true => String::new(),
+            false => format!(", last lines:\n{}", last.join("\n")),
+        };
+        format!("{who} exited{code}{lines}")
+    };
+    let from = name.map_or_else(|| pane.clone(), |n| format!("{pane} {n}"));
+    Cli::Zen.envelope(&from, Some(&pane), &text)
 }
 
 impl Core {
@@ -131,6 +190,18 @@ impl Core {
         if std::mem::take(&mut t.told_parent) && !stuck(t) && t.is_live() {
             t.seen = t.news; // a turn that ended after reporting to the parent
         }
+        self.wake_parent(t);
+    }
+
+    /// `id` left a block to work: the block's news is due again, as a resume,
+    /// unless its parent looked at it (read, answered, waited).
+    pub fn resumed(&self, st: &mut State, id: u32) {
+        let Some(t) = st.reg.terminals.get_mut(&id) else { return };
+        t.noted = t.seen;
+        self.wake_parent(t);
+    }
+
+    fn wake_parent(&self, t: &Terminal) {
         match (parent_id(t), &t.parent) {
             (Some(p), _) if t.notify => drop(self.jobs.send(Job::Notes(p))),
             (None, Some(afar)) if t.notify => drop(self.jobs.send(Job::NotesAfar(afar.clone()))),
@@ -175,15 +246,15 @@ impl Core {
         }
     }
 
-    /// Children of `parent` that are stuck or gone with news it hasn't seen,
-    /// been told, or isn't already waiting for.
+    /// Children of `parent` with news it hasn't seen, been told, or isn't
+    /// already waiting for.
     fn unseen(&self, st: &State, address: &str) -> Vec<u32> {
         let address = address.to_string();
         st.reg
             .terminals
             .values()
             .filter(|t| t.parent.as_deref() == Some(address.as_str()) && t.notify)
-            .filter(|t| t.news > t.seen.max(t.noted) && (stuck(t) || !t.is_live()))
+            .filter(|t| t.news > t.seen.max(t.noted))
             .filter(|t| !st.waiting.contains_key(&(address.clone(), t.id())))
             .map(Terminal::id)
             .collect()
@@ -337,6 +408,9 @@ mod tests {
             title: String::new(),
             msg: String::new(),
         });
+        assert_eq!(note(Cli::Hc, t, "t1", &[]), "<hc>t1 reviewer stopped (done). Read: hc read t1</hc>");
+        t.status.as_mut().unwrap().state = "working".into();
+        assert_eq!(note(Cli::Hc, t, "t1", &[]), "<hc>t1 reviewer is working again. Wait: hc wait t1</hc>");
         t.status.as_mut().unwrap().state = "blocked".into();
         t.status.as_mut().unwrap().kind = Some("permission".into());
         assert_eq!(note(Cli::Hc, t, "t1", &[]), "<hc>t1 reviewer is blocked (permission). See: hc read t1</hc>");
@@ -369,11 +443,6 @@ mod tests {
             .create(NewTerminal { name: Some("reviewer".into()), argv: vec!["x".into()], ..Default::default() }, 0)
             .unwrap();
         r.finish(id, Some(3), None, "exited", 1);
-        let t = &r.terminals[&id];
-        assert_eq!(
-            note(Cli::Zen, t, "t1", &[]),
-            "<zen>t1 reviewer exited (exit 3). Read: zen pane read --pane t1</zen>"
-        );
         assert_eq!(
             Cli::Zen.envelope("t7 lead", Some("t7"), "hi"),
             "<zen from=\"t7 lead\" reply=\"zen pane send --pane t7 --enter\">hi</zen>"
@@ -385,6 +454,73 @@ mod tests {
             "an upstream build keeps hc's words"
         );
         assert_eq!(Cli::Hc.envelope("t7", None, "hi"), "<hc from=\"t7\">hi</hc>");
+    }
+
+    fn status(state: &str, kind: Option<&str>) -> Option<crate::status::Status> {
+        Some(crate::status::Status {
+            state: state.into(),
+            kind: kind.map(Into::into),
+            progress: None,
+            app: String::new(),
+            title: String::new(),
+            msg: "boom".into(),
+        })
+    }
+
+    #[test]
+    fn a_zenterm_build_words_notes_as_the_app_does_and_names_a_pane_by_its_number() {
+        let mut r = Registry::default();
+        let labels = [("zen.pane", "2740"), ("zen.name", "zen-1181")].map(|(k, v)| (k.into(), v.into())).into();
+        let id = r.create(NewTerminal { labels, argv: vec!["x".into()], ..Default::default() }, 0).unwrap();
+        let t = r.terminals.get_mut(&id).unwrap();
+        let says = |text: &str| {
+            format!("<zen from=\"2740 zen-1181\" reply=\"zen pane send --pane 2740 --enter\">{text}</zen>")
+        };
+        let cases = [
+            ("idle", None, "zen-1181 stopped (idle): read it with zen pane read --pane 2740"),
+            ("error", None, "zen-1181 stopped (error): read it with zen pane read --pane 2740"),
+            ("working", None, "zen-1181 is working again; wait on it with zen wait 2740"),
+            (
+                "blocked",
+                Some("question"),
+                "zen-1181 is asking a question: read it with zen pane read --pane 2740 and answer it, \
+                 or ask the user when it is a product or scope call",
+            ),
+            ("blocked", Some("permission"), "zen-1181 is blocked on a permission prompt; that decision is the user's"),
+            ("blocked", Some("auth"), "zen-1181 is blocked on a login; that decision is the user's"),
+            ("blocked", None, "zen-1181 is blocked; that decision is the user's"),
+        ];
+        for (state, kind, text) in cases {
+            t.status = status(state, kind);
+            assert_eq!(note(Cli::Zen, t, "t1", &[]), says(text), "{state} {kind:?}");
+        }
+        t.status = None;
+        assert_eq!(note(Cli::Zen, t, "t1", &[]), says("zen-1181 stopped: read it with zen pane read --pane 2740"));
+        assert_eq!(
+            note(Cli::Zen, t, "rohan/t1", &[]),
+            "<zen from=\"rohan/t1 zen-1181\" reply=\"zen pane send --pane rohan/t1 --enter\">zen-1181 stopped: \
+             read it with zen pane read --pane rohan/t1</zen>",
+            "the number is this Mac's app's: from another machine, the address"
+        );
+        t.labels.insert("zen.name".into(), "a\"<b>&".into());
+        assert!(note(Cli::Zen, t, "t1", &[]).starts_with(
+            "<zen from=\"2740 a&quot;&lt;b&gt;&amp;\" reply=\"zen pane send --pane 2740 --enter\">a&quot;&lt;b&gt;&amp; stopped"
+        ));
+        t.labels.clear();
+        assert_eq!(
+            note(Cli::Zen, t, "t1", &[]),
+            "<zen from=\"t1\" reply=\"zen pane send --pane t1 --enter\">pane t1 stopped: read it with zen pane read --pane t1</zen>",
+            "no pane: the address, which zen takes once it talks to this server"
+        );
+        r.finish(id, Some(3), None, "exited", 1);
+        let t = &r.terminals[&id];
+        let exit = "<zen from=\"t1\" reply=\"zen pane send --pane t1 --enter\">pane t1 exited with code 3";
+        assert_eq!(note(Cli::Zen, t, "t1", &[]), format!("{exit}</zen>"));
+        assert_eq!(note(Cli::Zen, t, "t1", &["a".into(), "b".into()]), format!("{exit}, last lines:\na\nb</zen>"));
+        let mut r = Registry::default();
+        let id = r.create(NewTerminal { argv: vec!["x".into()], ..Default::default() }, 0).unwrap();
+        r.finish(id, None, Some(9), "exited", 1);
+        assert!(note(Cli::Zen, &r.terminals[&id], "t1", &[]).ends_with(">pane t1 exited</zen>"));
     }
 
     #[test]

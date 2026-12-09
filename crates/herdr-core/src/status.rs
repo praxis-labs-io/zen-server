@@ -67,6 +67,8 @@ pub struct Change {
     pub turn_ended: bool,
     /// It just got stuck: blocked on the user or errored (wasn't that before).
     pub stuck: bool,
+    /// It left a block to work on, in the same turn.
+    pub resumed: bool,
 }
 
 fn working(t: &Terminal) -> bool {
@@ -117,12 +119,14 @@ pub fn apply(t: &mut Terminal, r: &StatusReport) -> Change {
         }
         t.records.insert(r.id.clone(), Status::from(r));
     }
+    let resumed = was_word.as_deref() == Some("blocked") && working(t);
     stamp(t, was_word);
     Change {
         status: true,
         root_report: r.id.is_empty(),
         turn_ended: end_turn(t, was_working),
         stuck: stuck(t).is_some() && stuck(t) != was.as_deref(),
+        resumed,
     }
 }
 
@@ -216,6 +220,19 @@ mod tests {
         assert!(!apply(&mut t, &report("error", "")).stuck, "once");
         assert!(apply(&mut t, &report("blocked", "")).stuck);
         assert!(!apply(&mut t, &report("idle", "")).stuck);
+    }
+
+    #[test]
+    fn only_leaving_a_block_for_work_is_a_resume() {
+        let mut t = terminal();
+        apply(&mut t, &report("working", ""));
+        assert!(!apply(&mut t, &report("idle", "")).resumed);
+        assert!(!apply(&mut t, &report("working", "")).resumed, "a new turn from rest");
+        apply(&mut t, &report("blocked", ""));
+        assert!(!apply(&mut t, &report("working", "sub")).resumed, "child records don't count");
+        assert!(apply(&mut t, &report("working", "")).resumed);
+        apply(&mut t, &report("error", ""));
+        assert!(!apply(&mut t, &report("working", "")).resumed, "an error ends the turn: working again is a new one");
     }
 
     #[test]
