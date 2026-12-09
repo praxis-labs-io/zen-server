@@ -527,15 +527,19 @@ fn a_new_holder_of_another_build_reports_both_identities() {
 #[cfg(unix)]
 const GARBAGE: [u8; 9] = [proto::OUTPUT, 1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff];
 
-/// A core with one live terminal on a fake holder. Each connection's hello is
-/// answered as told ("welcome", "garbage", or both), and the fake reports
-/// what it saw: connection number, then "hello", "no hello" or "closed".
-/// The first "held" answer waits until the returned sender sends or drops.
+/// A fake holder's reports: connection number, then "hello", "no hello" or "closed".
+/// With a "held" answer, `release` lets it answer and `watches` gets the relink's handshake watch.
 #[cfg(unix)]
-fn on_fake_holder(
-    root: &std::path::Path,
-    answers: &[&str],
-) -> (Arc<Core>, u32, mpsc::Receiver<String>, mpsc::Sender<()>) {
+struct Fake {
+    reports: mpsc::Receiver<String>,
+    release: mpsc::Sender<()>,
+    watches: mpsc::Receiver<mpsc::Receiver<()>>,
+}
+
+/// A core with one live terminal on a fake holder. Each connection's hello is
+/// answered as told ("welcome", "garbage", or both); only the first "held" answer waits.
+#[cfg(unix)]
+fn on_fake_holder(root: &std::path::Path, answers: &[&str]) -> (Arc<Core>, u32, Fake) {
     let paths = Paths {
         state: root.join("state"),
         config: root.join("config.toml"),
@@ -566,6 +570,10 @@ fn on_fake_holder(
     welcome.extend(proto::frame(proto::TAIL, id, b""));
     let socket = root.join("run/core.holder.fake.sock");
     let listener = platform::listen(&socket).unwrap();
+    let (watch, watches) = mpsc::channel();
+    if answers.iter().any(|a| a.contains("held")) {
+        core.lock().relink_watch = Some(watch);
+    }
     let answers: Vec<(bool, Vec<u8>)> = answers
         .iter()
         .map(|a| {
@@ -598,7 +606,7 @@ fn on_fake_holder(
         }
     });
     core.take_over(platform::connect(&socket).unwrap(), false, &socket, None).unwrap();
-    (core, id, reports, release)
+    (core, id, Fake { reports, release, watches })
 }
 
 #[cfg(unix)]
@@ -618,7 +626,7 @@ fn still_live(core: &Core, id: u32) -> bool {
 #[test]
 fn a_link_whose_reading_fails_reconnects_but_not_twice_in_a_row() {
     let root = crate::test_tmp().join(format!("hc-holder-relink-{}", platform::random_hex()));
-    let (core, id, reports, _) = on_fake_holder(&root, &["welcome garbage", "welcome garbage", ""]);
+    let (core, id, Fake { reports, .. }) = on_fake_holder(&root, &["welcome garbage", "welcome garbage", ""]);
     assert_eq!(
         reported(&reports, 5),
         ["0 closed", "0 hello", "1 closed", "1 hello", "2 no hello"],
@@ -634,7 +642,7 @@ fn a_link_whose_reading_fails_reconnects_but_not_twice_in_a_row() {
 #[test]
 fn a_reconnect_the_holder_never_answers_gives_up_and_frees_holder_start() {
     let root = crate::test_tmp().join(format!("hc-holder-relink-{}", platform::random_hex()));
-    let (core, id, reports, _) = on_fake_holder(&root, &["welcome garbage", ""]);
+    let (core, id, Fake { reports, .. }) = on_fake_holder(&root, &["welcome garbage", ""]);
     assert_eq!(reported(&reports, 4), ["0 closed", "0 hello", "1 closed", "1 hello"]);
     let start = Instant::now();
     while core.holder_start.try_lock().is_err() && start.elapsed() < Duration::from_secs(5) {
@@ -650,20 +658,24 @@ fn a_reconnect_the_holder_never_answers_gives_up_and_frees_holder_start() {
 #[test]
 fn a_reconnect_whose_handshake_is_done_is_not_cut_however_slow_the_rest() {
     let root = crate::test_tmp().join(format!("hc-holder-relink-{}", platform::random_hex()));
-    let (core, id, reports, release) = on_fake_holder(&root, &["welcome garbage", "held welcome"]);
-    while reports.recv_timeout(Duration::from_secs(5)).unwrap() != "1 hello" {}
+    let (core, id, fake) = on_fake_holder(&root, &["welcome garbage", "held welcome"]);
+    let handshake = fake.watches.recv_timeout(Duration::from_secs(5)).unwrap();
+    while fake.reports.recv_timeout(Duration::from_secs(5)).unwrap() != "1 hello" {}
     // Adopting waits for this lock: slow, but after the welcome came in time.
     let st = core.lock();
-    release.send(()).unwrap();
-    std::thread::sleep(RELINK_WAIT * 3);
+    fake.release.send(()).unwrap();
+    assert_eq!(
+        handshake.recv_timeout(RELINK_WAIT * 3),
+        Err(mpsc::RecvTimeoutError::Disconnected),
+        "the handshake ends without waiting for the slow rest"
+    );
     drop(st);
     let start = Instant::now();
     while core.lock().holders.is_empty() && start.elapsed() < Duration::from_secs(5) {
         std::thread::sleep(Duration::from_millis(10));
     }
-    std::thread::sleep(RELINK_WAIT * 2);
     assert_eq!(core.lock().holders.len(), 1, "the new link stays");
-    assert!(reports.try_iter().all(|r| r != "1 closed"), "and is not cut");
+    assert!(fake.reports.try_iter().all(|r| r != "1 closed"), "and is not cut");
     assert!(still_live(&core, id));
     drop(core);
     remove_root(&root);
@@ -673,7 +685,7 @@ fn a_reconnect_whose_handshake_is_done_is_not_cut_however_slow_the_rest() {
 #[test]
 fn a_reconnect_that_fails_leaves_the_holders_terminals_live() {
     let root = crate::test_tmp().join(format!("hc-holder-relink-{}", platform::random_hex()));
-    let (core, id, reports, _) = on_fake_holder(&root, &["welcome garbage", "garbage"]);
+    let (core, id, Fake { reports, .. }) = on_fake_holder(&root, &["welcome garbage", "garbage"]);
     assert_eq!(reported(&reports, 4), ["0 closed", "0 hello", "1 closed", "1 hello"]);
     assert!(core.lock().holders.is_empty());
     assert!(still_live(&core, id), "its holder still answers: nothing ends");

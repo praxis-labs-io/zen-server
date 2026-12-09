@@ -103,6 +103,9 @@ pub struct State {
     pub machine_outbox: HashMap<String, Vec<serde_json::Value>>,
     /// When each holder was last reconnected to after our reading of it failed.
     pub relinked: HashMap<String, Instant>,
+    /// Takes the next relink's handshake watch: the test sees the handshake end instead of a deadline.
+    #[cfg(test)]
+    pub relink_watch: Option<mpsc::Sender<mpsc::Receiver<()>>>,
     /// Failed relinks still own programs; explicit stop must tell them to exit.
     pub disconnected: HashMap<String, PathBuf>,
     /// Each connected machine's terminals as seen from here, kept current by
@@ -658,7 +661,16 @@ impl Core {
         // past the deadline its link is cut, which ends the wait (no read timeouts on Windows).
         // Only the handshake is timed: what follows it is ours, however slow.
         let (answered, waiting) = mpsc::channel::<()>();
-        if let Ok(watch) = stream.try_clone() {
+        #[cfg(test)]
+        let test = self.lock().relink_watch.take();
+        #[cfg(test)]
+        let waiting = match test {
+            Some(test) => test.send(waiting).err().map(|unsent| unsent.0),
+            None => Some(waiting),
+        };
+        #[cfg(not(test))]
+        let waiting = Some(waiting);
+        if let (Some(waiting), Ok(watch)) = (waiting, stream.try_clone()) {
             std::thread::spawn(move || {
                 if waiting.recv_timeout(RELINK_WAIT) == Err(mpsc::RecvTimeoutError::Timeout) {
                     let _ = watch.shutdown(std::net::Shutdown::Both);
