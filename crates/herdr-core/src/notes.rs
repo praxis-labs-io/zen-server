@@ -139,10 +139,8 @@ fn escaped(text: &str) -> String {
 /// A pane on this Mac goes by its app number (`zen.pane`), which `zen` takes
 /// whether it talks to the app or to this server; anything else by its address.
 fn zen_note(t: &Terminal, address: &str, last: &[String]) -> String {
-    let pane = match address == t.address {
-        true => escaped(t.labels.get("zen.pane").map_or(address, String::as_str)),
-        false => escaped(address),
-    };
+    let number = t.labels.get("zen.pane").filter(|p| p.parse::<u32>().is_ok_and(|n| n > 0 && n.to_string() == **p));
+    let pane = number.filter(|_| address == t.address).map_or(address, String::as_str).to_string();
     let name = t.labels.get("zen.name").or(t.name.as_ref()).or(t.template.as_ref()).map(|n| escaped(n));
     let who = name.clone().unwrap_or_else(|| format!("pane {pane}"));
     let read = format!("read it with zen pane read --pane {pane}");
@@ -210,6 +208,17 @@ impl Core {
             (Some(p), _) if t.notify => drop(self.jobs.send(Job::Notes(p))),
             (None, Some(afar)) if t.notify => drop(self.jobs.send(Job::NotesAfar(afar.clone()))),
             _ => {}
+        }
+    }
+
+    /// `caller` sent text that reached `to` (`t3`, or `laptop/t3` on another
+    /// machine): if `to` is its parent, the end of this turn is no news.
+    pub fn sent_to(&self, caller: Option<&str>, to: &str) {
+        let mut st = self.lock();
+        if let Some(c) = caller.and_then(parse_id).and_then(|c| st.reg.terminals.get_mut(&c))
+            && c.parent.as_deref() == Some(to)
+        {
+            c.told_parent = true;
         }
     }
 
@@ -529,6 +538,13 @@ mod tests {
         assert!(note(Cli::Zen, t, "t1", &[]).starts_with(
             "<zen from=\"2740 a&quot;&lt;b&gt;&amp;\" reply=\"zen pane send --pane 2740 --enter\">a&quot;&lt;b&gt;&amp; stopped"
         ));
+        for not_a_pane in ["", "abc", "0", "+5", "007", "-1"] {
+            t.labels.insert("zen.pane".into(), not_a_pane.into());
+            assert!(
+                note(Cli::Zen, t, "t1", &[]).contains("reply=\"zen pane send --pane t1 --enter\""),
+                "{not_a_pane:?} is no app pane: the address"
+            );
+        }
         t.labels.clear();
         assert_eq!(
             note(Cli::Zen, t, "t1", &[]),

@@ -556,7 +556,13 @@ async fn handle(
                 Err(RpcError::new("needs_framed", "attach needs a framed connection", crate::hints::Hint::Framed.say()))
             }
         },
-        Ok(Some((to, params))) => crate::remote::forward_to(core, &to, method, params).await,
+        Ok(Some((to, routed))) => {
+            let result = crate::remote::forward_to(core, &to, method, routed).await;
+            if method == "terminal.send" && result.is_ok() {
+                core.sent_to(params["caller"].as_str(), params["terminal"].as_str().unwrap_or_default());
+            }
+            result
+        }
         Ok(None) => api::dispatch(&call, method, params).await,
         Err(e) => Err(e),
     };

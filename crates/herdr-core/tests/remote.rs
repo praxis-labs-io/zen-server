@@ -543,6 +543,27 @@ fn waiting_on_children_counts_the_ones_on_other_machines() {
 }
 
 #[test]
+fn a_child_there_that_reported_to_its_parent_stops_without_a_note() {
+    let (rohan, s) = with_rohan_env(&[("HC_QUIET_MS", "0")]);
+    let body = "r state=working; w go; r state=done; w again; r state=working; w end; r state=idle; sleep 100";
+    let (parent, child) = parent_with_child_on_rohan(&s, &[], &script(&s, body));
+    let local = child.strip_prefix("rohan/").unwrap();
+    wait_until("working there", || get(&rohan, local)["status"]["state"] == "working");
+    let parent_there = get(&rohan, local)["parent"].as_str().unwrap().to_string();
+    let said = rohan.cmd().env("HC_TERMINAL_ID", local).args(["send", &parent_there, "my result"]).output().unwrap();
+    assert!(said.status.success(), "{}", String::from_utf8_lossy(&said.stderr));
+    wait_until("the result", || text(&s, &parent).contains("my result"));
+    touch(&s, "go");
+    wait_until("done there", || get(&rohan, local)["status"]["state"] == "done");
+    touch(&s, "again");
+    wait_until("working again there", || get(&rohan, local)["status"]["state"] == "working");
+    touch(&s, "end");
+    // A silent turn after it: its stop note marks where the reported one would have shown.
+    wait_until("the silent turn's stop note", || text(&s, &parent).contains(&format!("{child} stopped (idle)")));
+    assert!(!text(&s, &parent).contains("stopped (done)"), "the reported turn's end was news: {}", text(&s, &parent));
+}
+
+#[test]
 fn a_child_ends_with_its_parent_on_another_machine_too() {
     let (rohan, s) = with_rohan();
     // `--rm`: the parent is forgotten at once, but its children there still hear.
