@@ -168,6 +168,18 @@ fn a_send_without_enter_pastes_and_presses_nothing() {
 }
 
 #[test]
+fn keys_refuse_a_blocked_program_unless_forced() {
+    let s = session();
+    let agent = run(&s, "r state=blocked:kind=permission; stty -echo; read -r l; echo answered:$l; sleep 100");
+    wait_until("blocked", || status(&s, &agent) == "blocked");
+    let (code, err) = s.err(&["keys", &agent, "y", "enter"]);
+    assert_eq!((code, err["error"]["kind"].as_str()), (9, Some("blocked")), "{err}");
+    s.json(&["keys", "--force", &agent, "y", "enter"]);
+    shows(&s, &agent, "answered:y");
+    assert!(!text(&s, &agent).contains("answered:yy"), "the refused keys were pressed");
+}
+
+#[test]
 fn agents_wait_for_a_person_to_pause() {
     let s = session();
     let t = s.json(&["run", "--bg", "sh", "-c", BYTES])["address"].as_str().unwrap().to_string();

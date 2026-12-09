@@ -46,7 +46,7 @@ pub(super) async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendRe
 
 pub(super) async fn terminal_keys(core: Ctx<'_>, p: KeysParams) -> Result<KeysResult, RpcError> {
     let id = resolve(core, &p.terminal)?;
-    let (status, turn) = core.keys(id, &p.keys).await?;
+    let (status, turn) = core.keys(id, &p.keys, p.force).await?;
     core.saw(p.caller.as_deref(), id);
     core.flush_observed().await?;
     Ok(KeysResult { status, turn })

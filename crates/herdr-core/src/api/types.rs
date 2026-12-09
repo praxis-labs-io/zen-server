@@ -612,6 +612,10 @@ pub struct KeysParams {
     /// Key names: enter, esc, tab, up, ctrl+c, alt+x, f5, a, ...
     #[arg(required = true)]
     pub keys: Vec<String>,
+    /// Press them even if the program is blocked (they may answer its dialog).
+    #[arg(long)]
+    #[serde(default)]
+    pub force: bool,
 }
 
 #[derive(Serialize, JsonSchema)]

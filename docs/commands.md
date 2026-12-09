@@ -270,8 +270,9 @@ Arguments:
   <KEYS>...   Key names: enter, esc, tab, up, ctrl+c, alt+x, f5, a, ...
 
 Options:
-      --json  JSON output even in a terminal
-  -h, --help  Print help
+      --force  Press them even if the program is blocked (they may answer its dialog)
+      --json   JSON output even in a terminal
+  -h, --help   Print help
 ```
 
 ## hc kill

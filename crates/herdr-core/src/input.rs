@@ -356,6 +356,20 @@ fn state_word(t: &Terminal) -> Option<String> {
     t.status.as_ref().map(|s| s.state.clone())
 }
 
+/// Typing into a blocked program would answer its dialog, which is not the
+/// caller's to answer, unless `force`.
+fn may_type(t: &Terminal, force: bool) -> Result<(), RpcError> {
+    if force || state_word(t).as_deref() != Some("blocked") {
+        return Ok(());
+    }
+    let kind = t.status.as_ref().and_then(|s| s.kind.as_deref()).unwrap_or("waiting");
+    Err(RpcError::new(
+        "blocked",
+        format!("{} is blocked ({kind})", t.address),
+        crate::hints::Hint::ReadBeforeTyping(&t.address).say(),
+    ))
+}
+
 /// A paste the way a terminal sends one: bracketed when the program asked.
 pub fn paste(bracketed: bool, text: &str) -> Vec<u8> {
     let text = text.replace("\x1b[201~", "");
@@ -506,18 +520,8 @@ impl Core {
         self.settle(id).await?;
         let (status, turn, reported) = self
             .type_in(id, quiet(), true, |st, t| {
+                may_type(t, force)?;
                 let word = state_word(t);
-                if word.as_deref() == Some("blocked") && !force {
-                    return Err(RpcError::new(
-                        "blocked",
-                        format!(
-                            "{} is blocked ({})",
-                            crate::terminals::address(id),
-                            t.status.as_ref().and_then(|s| s.kind.as_deref()).unwrap_or("waiting")
-                        ),
-                        crate::hints::Hint::ReadBeforeTyping(&crate::terminals::address(id)).say(),
-                    ));
-                }
                 if let Some(want) = only_if
                     && word.as_deref() != Some(want)
                 {
@@ -592,9 +596,11 @@ impl Core {
         }
     }
 
-    /// Named keys, after a person has paused typing.
-    pub async fn keys(&self, id: u32, names: &[String]) -> Result<(Option<String>, u64), RpcError> {
+    /// Named keys, after a person has paused typing. Refuses a blocked program
+    /// unless `force`, as `send` does.
+    pub async fn keys(&self, id: u32, names: &[String], force: bool) -> Result<(Option<String>, u64), RpcError> {
         self.type_in(id, quiet(), false, |st, t| {
+            may_type(t, force)?;
             let screen = st.screens.get(&id).expect("live terminal has a screen");
             let mut steps = Vec::new();
             for name in names {
