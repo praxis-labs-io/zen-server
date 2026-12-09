@@ -103,9 +103,9 @@ pub struct State {
     pub machine_outbox: HashMap<String, Vec<serde_json::Value>>,
     /// When each holder was last reconnected to after our reading of it failed.
     pub relinked: HashMap<String, Instant>,
-    /// Takes the next relink's handshake watch: the test sees the handshake end instead of a deadline.
+    /// The next relink's deadline, and where its watchdog reports whether it cut the link.
     #[cfg(test)]
-    pub relink_watch: Option<mpsc::Sender<mpsc::Receiver<()>>>,
+    pub relink_watch: Option<(Duration, mpsc::Sender<bool>)>,
     /// Failed relinks still own programs; explicit stop must tell them to exit.
     pub disconnected: HashMap<String, PathBuf>,
     /// Each connected machine's terminals as seen from here, kept current by
@@ -662,18 +662,19 @@ impl Core {
         // Only the handshake is timed: what follows it is ours, however slow.
         let (answered, waiting) = mpsc::channel::<()>();
         #[cfg(test)]
-        let test = self.lock().relink_watch.take();
-        #[cfg(test)]
-        let waiting = match test {
-            Some(test) => test.send(waiting).err().map(|unsent| unsent.0),
-            None => Some(waiting),
-        };
+        let (wait, seen) =
+            self.lock().relink_watch.take().map_or((RELINK_WAIT, None), |(wait, seen)| (wait, Some(seen)));
         #[cfg(not(test))]
-        let waiting = Some(waiting);
-        if let (Some(waiting), Ok(watch)) = (waiting, stream.try_clone()) {
+        let wait = RELINK_WAIT;
+        if let Ok(watch) = stream.try_clone() {
             std::thread::spawn(move || {
-                if waiting.recv_timeout(RELINK_WAIT) == Err(mpsc::RecvTimeoutError::Timeout) {
+                let cut = waiting.recv_timeout(wait) == Err(mpsc::RecvTimeoutError::Timeout);
+                if cut {
                     let _ = watch.shutdown(std::net::Shutdown::Both);
+                }
+                #[cfg(test)]
+                if let Some(seen) = seen {
+                    let _ = seen.send(cut);
                 }
             });
         }
