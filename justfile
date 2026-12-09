@@ -102,13 +102,13 @@ release-publish version:
     @grep -q '^version = "{{version}}"' crates/herdr-core/Cargo.toml || { echo "error: this checkout is not {{version}}; run just release-prepare {{version}}"; exit 1; }
     @! git rev-parse -q --verify "refs/tags/v{{version}}" >/dev/null || { echo "error: v{{version}} already exists"; exit 1; }
     git push origin HEAD:main
-    @sha="$(git rev-parse HEAD)"; run=""; \
+    @sha="$(git rev-parse HEAD)"; repo="$(git remote get-url origin)"; run=""; \
     for _ in $(seq 60); do \
-        run="$(gh run list --workflow ci --commit "$sha" --json databaseId -q '.[0].databaseId')"; \
+        run="$(gh run list --repo "$repo" --workflow ci --commit "$sha" --json databaseId -q '.[0].databaseId')"; \
         [ -n "$run" ] && break; sleep 5; \
     done; \
     [ -n "$run" ] || { echo "error: no CI run for $sha"; exit 1; }; \
-    gh run watch "$run" --exit-status --interval 30 || { echo "error: CI failed; nothing published"; exit 1; }
+    gh run watch "$run" --repo "$repo" --exit-status --interval 30 || { echo "error: CI failed; nothing published"; exit 1; }
     git tag v{{version}}
     git push origin v{{version}}
     @echo "v{{version}} tagged: the release workflow builds and publishes it"
