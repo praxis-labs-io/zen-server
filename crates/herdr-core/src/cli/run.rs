@@ -91,7 +91,9 @@ pub(super) fn ran(r: &Value) -> Result<Option<Out>, RpcError> {
             (_, Some(sig)) => (Some(format!("{t} ended by signal {sig}")), 128 + sig as i32),
             _ => (Some(format!("{t} ended")), 1),
         },
-        _ if status == "blocked" => (Some(format!("{t} is blocked: read it, then answer with hc send or hc keys")), 0),
+        _ if status == "blocked" => {
+            (Some(format!("{t} is blocked: read it, answer its question with hc send, or ask your user")), 0)
+        }
         _ => (Some(format!("{t} is {status}: hc send {t} <text>")), 0),
     };
     let mut text = r["output"].as_str().unwrap_or_default().trim_end().to_string();

@@ -53,7 +53,8 @@ NOT sent, and `kind` says why: `blocked` (it waits on you), `not_ready` (it
 was working, failed or exited), `no_status` (no status report in time).
 `hc get <t>` keeps `first_message: {sent: false, kind, reason}` for later
 inspection, even after the core restarts. To recover: `hc read <t>`; resolve readiness first (a trust dialog may need
-`hc keys <t> down enter`), then send the task. Do not blindly resend after a
+`hc keys <t> down enter`, with `--force` once your user chose, if it reports
+`blocked`), then send the task. Do not blindly resend after a
 failed send: it may still have arrived; read first.
 
 ## Talk, wait, and collect results
