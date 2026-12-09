@@ -88,6 +88,11 @@ pub struct WaitParams {
     /// error or exit end it too.
     #[arg(long)]
     pub output: Option<String>,
+    /// With `output`: also match what the program printed before the wait
+    /// started, as `terminal.run` does. A run there uses it to wait again after a lost line.
+    #[arg(skip)]
+    #[serde(default)]
+    pub from_start: bool,
     /// Seconds before it checks in (default: config `wait_timeout`, else 180).
     #[arg(long, value_parser = cli_seconds)]
     pub timeout: Option<f64>,

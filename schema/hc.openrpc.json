@@ -3184,6 +3184,16 @@
           }
         },
         {
+          "description": "With `output`: also match what the program printed before the wait\nstarted, as `terminal.run` does. A run there uses it to wait again after a lost line.",
+          "name": "from_start",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "With `output`: also match what the program printed before the wait\nstarted, as `terminal.run` does. A run there uses it to wait again after a lost line.",
+            "type": "boolean"
+          }
+        },
+        {
           "description": "For programs, not agents: end when output printed after the wait started\ncontains this text (plain text, escape sequences stripped). Blocked,\nerror or exit end it too.",
           "name": "output",
           "required": false,
