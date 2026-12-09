@@ -98,6 +98,27 @@ fn a_held_send_sets_a_draft_aside_with_its_key_and_waits_for_it_to_come_back() {
     assert_eq!(read(&s, &t)[6..9], ["13", "7a", "0d"]);
     let reply = s.connect().call(1, "terminal.send", json!({"terminal": t, "text": "y", "set_aside": "ctrl+s"}));
     assert_eq!(reply["error"]["data"]["kind"], "invalid_params", "set_aside without queue: {reply}");
+    let bad = json!({"terminal": t, "text": "y", "queue": true, "set_aside": "ctrl+sss"});
+    let reply = s.connect().call(1, "terminal.send", bad);
+    assert_eq!(reply["error"]["data"]["kind"], "invalid_params", "a key it can't press: {reply}");
+}
+
+#[test]
+fn a_held_send_waited_on_answers_queued_at_its_timeout_and_still_goes_in() {
+    let s = session();
+    let t = agent(&s, &[], "idle", None);
+    let mut person = Viewer::attach(&s, &t, 80, 24, json!({}));
+    person.typed(b"hey");
+    wait_until("the draft", || read(&s, &t).len() == 3);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut conn = s.connect();
+    let held = json!({"terminal": t, "text": "x", "queue": true, "wait": true, "timeout": 1});
+    std::thread::spawn(move || tx.send(conn.call(1, "terminal.send", held)));
+    let reply = rx.recv_timeout(Duration::from_secs(5)).expect("the wait outlived its timeout");
+    assert_eq!(reply["result"]["queued"], true, "{reply}");
+    assert_eq!(reply["result"]["wait"]["reason"], "timeout", "{reply}");
+    person.typed(b"\r");
+    wait_until("x goes in", || read(&s, &t)[3..] == ["0d", "78", "0d"]);
 }
 
 #[test]

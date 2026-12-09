@@ -20,17 +20,32 @@ pub(super) async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendRe
         caller: p.caller.as_deref(),
     };
     let hold = if p.queue { held_for(core, id, &p)? } else { None };
+    let asked = tokio::time::Instant::now();
+    let (wait, caller) = (p.wait, p.caller.clone());
     let sent = match hold {
-        None => core.send(id, &text, how).await?,
-        Some(hold) if p.wait => core.send_held(core.core.take_place(id), &text, how, hold).await?,
-        Some(crate::input::Hold { waits_out_block, .. }) => return Ok(queue(core, id, text, p, waits_out_block)),
+        None => {
+            let sent = core.send(id, &text, how).await?;
+            delivered(core, &p, id, &sent);
+            sent
+        }
+        Some(crate::input::Hold { waits_out_block, .. }) => {
+            let (queued, sent) = queue(core, id, text, p, waits_out_block);
+            if !wait {
+                return Ok(queued);
+            }
+            match tokio::time::timeout(timeout, sent).await {
+                Ok(Ok(sent)) => sent?,
+                Ok(Err(_)) => return Err(RpcError::internal("the held send stopped before it went in")),
+                Err(_) => return Ok(SendResult { wait: Some(core.wait_result(id, false, "timeout", None)), ..queued }),
+            }
+        }
     };
-    delivered(core, &p, id, &sent);
-    let wait = if p.wait && sent.started == Some(false) {
+    let wait = if wait && sent.started == Some(false) {
         Some(core.wait_result(id, false, "not_started", None))
-    } else if p.wait {
+    } else if wait {
+        let timeout = timeout.saturating_sub(asked.elapsed());
         let spec = WaitSpec { output: None, timeout, after_turn: Some(sent.turn), from_start: false };
-        Some(watched(core, p.caller.clone(), id, spec).await)
+        Some(watched(core, caller, id, spec).await)
     } else {
         None
     };
@@ -45,6 +60,9 @@ fn held_for<'a>(core: &Core, id: u32, p: &'a SendParams) -> Result<Option<crate:
     let holds = core.holds(id);
     let st = core.lock();
     let Some(t) = st.reg.terminals.get(&id) else { return Ok(None) };
+    if let (Some(key), Some(screen)) = (p.set_aside.as_deref(), st.screens.get(&id)) {
+        crate::keys::encode(screen, key)?;
+    }
     let caller = p.caller.as_deref();
     let child = caller.is_some_and(|c| parent_of(&st, c).as_deref() == Some(t.address.as_str()));
     let refused = crate::input::may_type(t, p.force, caller);
@@ -63,9 +81,15 @@ fn parent_of(st: &crate::runtime::State, address: &str) -> Option<String> {
     }
 }
 
-/// Answers `queued` now and types the send once its person releases it. A send
-/// dropped meanwhile goes to the core's log: its caller already has its answer.
-fn queue(core: Ctx<'_>, id: u32, text: String, p: SendParams, waits_out_block: bool) -> SendResult {
+/// Answers `queued` now and types the send once its person releases it. The
+/// outcome goes to the receiver, or to the core's log once nobody waits on it.
+fn queue(
+    core: Ctx<'_>,
+    id: u32,
+    text: String,
+    p: SendParams,
+    waits_out_block: bool,
+) -> (SendResult, tokio::sync::oneshot::Receiver<Result<crate::input::Sent, RpcError>>) {
     let (status, turn) = {
         let st = core.lock();
         let t = st.reg.terminals.get(&id);
@@ -73,6 +97,7 @@ fn queue(core: Ctx<'_>, id: u32, text: String, p: SendParams, waits_out_block: b
     };
     let place = core.core.take_place(id);
     let core = Arc::clone(core.core);
+    let (tx, rx) = tokio::sync::oneshot::channel();
     tokio::spawn(async move {
         let only_if = p.only_if.map(|w| word(&w));
         let how = crate::input::Typing {
@@ -82,15 +107,16 @@ fn queue(core: Ctx<'_>, id: u32, text: String, p: SendParams, waits_out_block: b
             caller: p.caller.as_deref(),
         };
         let hold = crate::input::Hold { set_aside: p.set_aside.as_deref(), waits_out_block };
-        match core.send_held(place, &text, how, hold).await {
-            Ok(sent) => {
-                delivered(&core, &p, id, &sent);
-                let _ = core.flush_observed().await;
-            }
-            Err(e) => crate::log::line(format_args!("core: {}", e.message)),
+        let sent = core.send_held(place, &text, how, hold).await;
+        if let Ok(sent) = &sent {
+            delivered(&core, &p, id, sent);
+            let _ = core.flush_observed().await;
+        }
+        if let Err(Err(e)) = tx.send(sent) {
+            crate::log::line(format_args!("core: {}", e.message));
         }
     });
-    SendResult { status, turn, started: None, wait: None, queued: Some(true) }
+    (SendResult { status, turn, started: None, wait: None, queued: Some(true) }, rx)
 }
 
 /// What a send that went in tells the core: a child's report, a message to a
