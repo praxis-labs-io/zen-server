@@ -183,7 +183,7 @@ fn a_shell_outside_the_known_names_reads_as_at_its_shell() {
     s.env.push(("HC_FOREGROUND_MS".into(), "50".into()));
     let shell = unlisted_shell(&s);
     let argv: Vec<&str> = shell.iter().map(String::as_str).collect();
-    let config = s.root.join("config/herdr-core/config.toml");
+    let config = s.root.join("config").join(option_env!("HC_DATA_DIR").unwrap_or("herdr-core")).join("config.toml");
     std::fs::create_dir_all(config.parent().unwrap()).unwrap();
     std::fs::write(&config, format!("shell = {shell:?}")).unwrap();
     let own = run_with_shell(&s, &argv, &argv);
