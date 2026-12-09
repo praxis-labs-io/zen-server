@@ -75,6 +75,19 @@ fn not_started(e: &RpcError) -> bool {
     }
 }
 
+/// The feature a call needs from the core there, where an older core would
+/// do something else with it, and what it couldn't do.
+fn needs_feature(method: &str, params: &Value) -> Option<(&'static str, &'static str)> {
+    // An older core would read no program as "nothing to run".
+    let own_shell = params["argv"].as_array().is_none_or(Vec::is_empty) || params.get("line").is_some();
+    match method {
+        "terminal.run" if own_shell => Some(("shell", "pick its own shell")),
+        // An older core ignores `enter` and presses it.
+        "terminal.send" if params["enter"] == false => Some(("paste", "paste without pressing Enter")),
+        _ => None,
+    }
+}
+
 pub(super) async fn forward_once(core: &Core, m: &Machine, method: &str, mut params: Value) -> Result<Value, RpcError> {
     if method == "terminal.run" {
         // An older core ends a child with its parent only when asked to.
@@ -82,12 +95,12 @@ pub(super) async fn forward_once(core: &Core, m: &Machine, method: &str, mut par
     }
     let deadline = if method == "terminal.send" { Duration::MAX } else { deadline_for(core, method, &params) };
     let line = line(core, m).await?;
-    // An older core would read no program as "nothing to run".
-    let own_shell = params["argv"].as_array().is_none_or(Vec::is_empty) || params.get("line").is_some();
-    if method == "terminal.run" && own_shell && !line.features.iter().any(|f| f == "shell") {
+    if let Some((feature, cannot)) = needs_feature(method, &params)
+        && !line.features.iter().any(|f| f == feature)
+    {
         return Err(RpcError::new(
             "needs_update",
-            format!("{}'s hc is older and can't pick its own shell", m.name),
+            format!("{}'s hc is older and can't {cannot}", m.name),
             crate::hints::Hint::Update(&m.name).say(),
         ));
     }

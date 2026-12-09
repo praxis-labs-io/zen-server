@@ -50,3 +50,14 @@ async fn provisional_grants_survive_only_successful_or_ambiguous_launches() {
     drop(core);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_call_an_older_core_would_misread_needs_its_feature() {
+    let send = |params: Value| needs_feature("terminal.send", &params).map(|(feature, _)| feature);
+    assert_eq!(send(json!({"text": "hi", "enter": false})), Some("paste"));
+    assert_eq!(send(json!({"text": "hi", "enter": true})), None);
+    assert_eq!(send(json!({"text": "hi"})), None);
+    let run = |params: Value| needs_feature("terminal.run", &params).map(|(feature, _)| feature);
+    assert_eq!(run(json!({"line": "ls"})), Some("shell"));
+    assert_eq!(run(json!({"argv": ["ls"]})), None);
+}

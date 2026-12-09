@@ -531,6 +531,10 @@ pub struct SendParams {
     pub terminal: String,
     /// Pasted, then submitted with Enter.
     pub text: String,
+    /// Submit it. With `false` (`--no-enter`), it is only pasted and no key is pressed.
+    #[arg(long = "no-enter", action = clap::ArgAction::SetFalse, default_value_t = true)]
+    #[serde(default = "submits")]
+    pub enter: bool,
     /// Type even if the program is blocked (it may answer its dialog).
     #[arg(long)]
     #[serde(default)]
@@ -552,6 +556,10 @@ pub struct SendParams {
     pub caller: Option<String>,
 }
 
+fn submits() -> bool {
+    true
+}
+
 #[derive(Serialize, JsonSchema)]
 pub struct SendResult {
     /// The program's status word when the text went in (null: it never said).
@@ -559,7 +567,7 @@ pub struct SendResult {
     /// The turn when the text went in.
     pub turn: u64,
     /// Whether it went `working` within a few seconds; null when it doesn't
-    /// report status, so nobody can tell.
+    /// report status, so nobody can tell, or when nothing was submitted.
     pub started: Option<bool>,
     /// With `wait`: how that turn ended.
     #[serde(skip_serializing_if = "Option::is_none")]

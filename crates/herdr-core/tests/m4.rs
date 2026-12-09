@@ -154,6 +154,20 @@ fn send_refuses_a_blocked_program_and_checks_status_atomically() {
 }
 
 #[test]
+fn a_send_without_enter_pastes_and_presses_nothing() {
+    let s = session();
+    let t = run(&s, "r state=idle; while read -r l; do echo \"got:$l\"; done");
+    wait_until("idle", || status(&s, &t) == "idle");
+    let r = s.json(&["send", "--no-enter", &t, "half"]);
+    assert!(r["started"].is_null(), "{r}");
+    let mut conn = s.connect();
+    let r = conn.call(1, "terminal.send", json!({"terminal": t, "text": "x", "enter": false, "wait": true}));
+    assert_eq!(r["error"]["data"]["kind"], "invalid_params", "{r}");
+    s.json(&["send", &t, "rest"]);
+    shows(&s, &t, "got:halfrest");
+}
+
+#[test]
 fn agents_wait_for_a_person_to_pause() {
     let s = session();
     let t = s.json(&["run", "--bg", "sh", "-c", BYTES])["address"].as_str().unwrap().to_string();

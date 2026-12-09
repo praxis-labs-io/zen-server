@@ -362,6 +362,17 @@ pub fn paste(bracketed: bool, text: &str) -> Vec<u8> {
     if bracketed { format!("\x1b[200~{text}\x1b[201~").into_bytes() } else { text.into_bytes() }
 }
 
+/// How a send types.
+#[derive(Clone, Copy)]
+pub struct Typing<'a> {
+    /// Type even into a blocked program.
+    pub force: bool,
+    /// Type only if the status word is exactly this.
+    pub only_if: Option<&'a str>,
+    /// Press the submit key after the paste.
+    pub enter: bool,
+}
+
 pub struct Sent {
     pub status: Option<String>,
     pub turn: u64,
@@ -472,22 +483,21 @@ impl Core {
         Ok(out)
     }
 
-    /// Paste + Enter, after a person has paused typing. Refuses a blocked
-    /// program (typing would answer its dialog) unless `force`.
-    pub async fn send(&self, id: u32, text: &str, force: bool, only_if: Option<&str>) -> Result<Sent, RpcError> {
-        self.send_message(id, text, force, only_if, false).await
+    /// Paste, then Enter unless `how.enter` is false, after a person has paused
+    /// typing. Refuses a blocked program (typing would answer its dialog) unless `force`.
+    pub async fn send(&self, id: u32, text: &str, how: Typing<'_>) -> Result<Sent, RpcError> {
+        self.send_message(id, text, how, false).await
     }
 
     pub(crate) async fn send_first_task(&self, id: u32, text: &str) -> Result<Sent, RpcError> {
-        self.send_message(id, text, false, None, true).await
+        self.send_message(id, text, Typing { force: false, only_if: None, enter: true }, true).await
     }
 
     async fn send_message(
         &self,
         id: u32,
         text: &str,
-        force: bool,
-        only_if: Option<&str>,
+        Typing { force, only_if, enter }: Typing<'_>,
         first_task: bool,
     ) -> Result<Sent, RpcError> {
         if let Some(t) = self.lock().reg.terminals.get(&id) {
@@ -530,11 +540,15 @@ impl Core {
                 let gap = t.paste_gap_ms.map_or(PASTE_GAP, Duration::from_millis);
                 let bytes = paste(screen.dec_mode(2004), text);
                 let paste = if first_task { Step::FirstTask(bytes) } else { Step::Write(bytes) };
-                let steps = vec![Step::MarkTask, paste, Step::Pause(gap), Step::Write(submit)];
+                let steps = if enter {
+                    vec![Step::MarkTask, paste, Step::Pause(gap), Step::Write(submit)]
+                } else {
+                    vec![paste]
+                };
                 Ok(((word, t.turn, t.reported), steps))
             })
             .await?;
-        let started = if reported {
+        let started = if reported && enter {
             let went =
                 |st: &State| st.reg.terminals.get(&id).is_none_or(|t| t.turn > turn || working(t) || !t.is_live());
             self.wait_for(started_window(), went).await;

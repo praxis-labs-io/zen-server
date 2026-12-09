@@ -1234,7 +1234,7 @@
       "SendResult": {
         "properties": {
           "started": {
-            "description": "Whether it went `working` within a few seconds; null when it doesn't\nreport status, so nobody can tell.",
+            "description": "Whether it went `working` within a few seconds; null when it doesn't\nreport status, so nobody can tell, or when nothing was submitted.",
             "type": [
               "boolean",
               "null"
@@ -2971,6 +2971,16 @@
               "string",
               "null"
             ]
+          }
+        },
+        {
+          "description": "Submit it. With `false` (`--no-enter`), it is only pasted and no key is pressed.",
+          "name": "enter",
+          "required": false,
+          "schema": {
+            "default": true,
+            "description": "Submit it. With `false` (`--no-enter`), it is only pasted and no key is pressed.",
+            "type": "boolean"
           }
         },
         {

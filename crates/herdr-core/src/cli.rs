@@ -380,13 +380,17 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
         Cmd::Send(mut p) => {
             p.caller = Some(caller());
             let r = call("terminal.send", to(&p))?;
+            let status = r["status"].as_str().unwrap_or("no status");
             let started = match r["started"].as_bool() {
                 Some(true) => "it started working",
                 Some(false) => "it did not start working",
                 None => "it doesn't report status",
             };
-            let mut human =
-                format!("sent at turn {} ({}); {started}", r["turn"], r["status"].as_str().unwrap_or("no status"));
+            let mut human = if p.enter {
+                format!("sent at turn {} ({status}); {started}", r["turn"])
+            } else {
+                format!("pasted at turn {} ({status}); nothing was submitted", r["turn"])
+            };
             if !r["wait"].is_null() {
                 human = format!("{human}\n{}", describe_wait(&r["wait"]));
             }

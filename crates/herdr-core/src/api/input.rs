@@ -4,11 +4,18 @@ use super::*;
 
 pub(super) async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendResult, RpcError> {
     let timeout = wait_timeout(core, p.timeout)?; // checked before anything is typed
+    if p.wait && !p.enter {
+        return Err(RpcError::invalid_params("wait needs enter: a paste alone starts no turn"));
+    }
     let id = resolve(core, &p.terminal)?;
     let text = core.tagged(p.caller.as_deref(), id, &p.text, false);
-    let sent = core.send(id, &text, p.force, p.only_if.map(|w| word(&w)).as_deref()).await?;
-    core.sent_to(p.caller.as_deref(), &crate::terminals::address(id));
-    if sent.status.as_deref() == Some("working") {
+    let only_if = p.only_if.map(|w| word(&w));
+    let how = crate::input::Typing { force: p.force, only_if: only_if.as_deref(), enter: p.enter };
+    let sent = core.send(id, &text, how).await?;
+    if p.enter {
+        core.sent_to(p.caller.as_deref(), &crate::terminals::address(id));
+    }
+    if p.enter && sent.status.as_deref() == Some("working") {
         let mut st = core.lock();
         let from = p
             .caller
@@ -22,7 +29,7 @@ pub(super) async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendRe
         core.changed.notify_waiters();
     }
     core.saw(p.caller.as_deref(), id);
-    if let Some(caller) = &p.caller {
+    if let Some(caller) = p.caller.as_ref().filter(|_| p.enter) {
         core.lock().last_send.insert((caller.clone(), id), sent.turn);
     }
     let wait = if p.wait && sent.started == Some(false) {
