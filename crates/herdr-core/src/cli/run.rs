@@ -26,10 +26,14 @@ pub(super) fn flags_after_task(paths: &Paths, p: RunParams) -> Result<(RunParams
         keep: p.keep || q.keep,
         bg: p.bg || q.bg,
         timeout: q.timeout.or(p.timeout),
+        output: q.output.or(p.output),
         ..p
     };
     if merged.parent.is_some() && merged.no_parent {
         return Err(RpcError::new("usage", "--parent and --no-parent together", "see `hc run --help`"));
+    }
+    if merged.bg && merged.output.is_some() {
+        return Err(RpcError::new("usage", "--output and --bg together: --output waits", "see `hc run --help`"));
     }
     Ok((merged, json))
 }
