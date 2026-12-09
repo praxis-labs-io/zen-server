@@ -164,14 +164,16 @@ pub fn procargs(pid: i32) -> Option<(Vec<String>, Vec<u8>)> {
     Some((argv, rest.to_vec()))
 }
 
-/// Whether `root`, the terminal's own process in front, is its shell at a prompt. `started` is the argv the
-/// terminal started with and `shell` the argv it comes back in. A shell may rewrite its own arguments (tcsh
-/// blanks `-l`), so one started as the shell stays it until it execs another program or a command.
+// A shell may rewrite its own arguments (tcsh blanks `-l`), so one started as `shell` stays it until it execs.
 fn at_shell(root: &Foreground, started: &[String], shell: Option<&[String]>) -> bool {
-    let started_as_shell = |shell: &[String]| {
-        started == shell && root.argv.first() == shell.first() && !root.argv.iter().skip(1).any(|arg| runs_command(arg))
+    let args = || root.argv.iter().skip(1);
+    let is_shell = |shell: &[String]| {
+        let started_as_shell = started == shell
+            && root.argv.first() == shell.first()
+            && args().all(|arg| arg.is_empty() || started.contains(arg));
+        (root.argv == shell || started_as_shell) && !args().any(|arg| runs_command(arg))
     };
-    shell.is_some_and(|shell| root.argv == shell || started_as_shell(shell)) || shell_root(root)
+    shell.is_some_and(is_shell) || shell_root(root)
 }
 
 fn runs_command(arg: &str) -> bool {
@@ -282,5 +284,12 @@ mod tests {
         let shell: Vec<String> = ["/bin/csh", "-l"].map(String::from).into();
         assert!(at_shell(&root(&["/bin/csh", ""]), &shell, Some(&shell)), "tcsh blanks its -l");
         assert!(!at_shell(&root(&["/bin/csh", "-c", "agent"]), &shell, Some(&shell)));
+        assert!(!at_shell(&root(&["/bin/csh", "agent.csh"]), &shell, Some(&shell)), "a script runs");
+    }
+
+    #[test]
+    fn a_shell_argv_that_runs_a_command_is_a_wrapper() {
+        let wrapper: Vec<String> = ["/bin/sh", "-c", "agent; exec /bin/sh"].map(String::from).into();
+        assert!(!at_shell(&root(&["/bin/sh", "-c", "agent; exec /bin/sh"]), &wrapper, Some(&wrapper)));
     }
 }

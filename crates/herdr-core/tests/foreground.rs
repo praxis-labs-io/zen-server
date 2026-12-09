@@ -161,11 +161,9 @@ fn bash(s: &Session) -> String {
     String::from_utf8(path).unwrap().trim().into()
 }
 
-/// A shell outside hc's known names, as ZenTerm starts it: macOS's csh, which
-/// runs tcsh as `csh`, or elsewhere a renamed bash.
+// macOS kills a copy of a system binary, so there the unlisted shell is csh, which takes -l only alone.
 fn unlisted_shell(s: &Session) -> Vec<String> {
     if cfg!(target_os = "macos") {
-        // macOS kills a copy of a system binary, and tcsh takes -l only alone.
         return vec!["/bin/csh".into(), "-l".into()];
     }
     let copy = s.root.join("zen-test-shell");
@@ -173,7 +171,6 @@ fn unlisted_shell(s: &Session) -> Vec<String> {
     vec![copy.display().to_string(), "-l".into(), "-i".into()]
 }
 
-/// `terminal.run` of `argv` with `restart_shell`, as ZenTerm starts its panes; returns the address.
 fn run_with_shell(s: &Session, argv: &[&str], shell: &[&str]) -> String {
     s.json(&["server", "start"]);
     let started = s.connect().call(1, "terminal.run", json!({"argv": argv, "keep": true, "restart_shell": shell}));
