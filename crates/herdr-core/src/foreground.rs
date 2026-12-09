@@ -185,15 +185,19 @@ fn runs_command(arg: &str) -> bool {
         || (arg.starts_with('-') && !arg.starts_with("--") && arg[1..].contains('c'))
 }
 
+// Wrappers can share their foreground group with a live agent. tcsh clears a lone `-l` and leaves a blank, which is
+// the one blank that is not an operand: `bash ""` passes an empty script name.
 fn shell_root(root: &Foreground) -> bool {
-    // Command and script wrappers can share their foreground group with a live agent.
-    if root.argv.iter().skip(1).any(|arg| (!arg.starts_with('-') && !arg.starts_with('+')) || runs_command(arg)) {
-        return false;
-    }
     let program =
         if root.name.is_empty() { root.argv.first().map(String::as_str).unwrap_or_default() } else { &root.name };
     let name = program.rsplit('/').next().unwrap_or(program);
-    matches!(name, "sh" | "bash" | "zsh" | "fish" | "nu" | "dash" | "ksh" | "tcsh")
+    let cleared_login = matches!(name, "csh" | "tcsh") && root.argv.len() == 2 && root.argv[1].is_empty();
+    if !cleared_login
+        && root.argv.iter().skip(1).any(|arg| (!arg.starts_with('-') && !arg.starts_with('+')) || runs_command(arg))
+    {
+        return false;
+    }
+    matches!(name, "sh" | "bash" | "zsh" | "fish" | "nu" | "dash" | "ksh" | "tcsh" | "csh")
 }
 
 impl Core {
@@ -305,5 +309,16 @@ mod tests {
         assert_eq!(cmdline_argv(b"sh\0\0-i\0"), ["sh", "", "-i"]);
         assert_eq!(cmdline_argv(b"rewritten title"), ["rewritten title"]);
         assert!(cmdline_argv(b"").is_empty());
+    }
+
+    #[test]
+    fn a_known_shell_that_blanked_an_argument_is_still_found_by_name() {
+        let tcsh = root(&["tcsh", ""]);
+        assert_eq!(cmdline_argv(b"tcsh\0\0"), tcsh.argv, "Linux reads tcsh -l with its -l blanked");
+        assert!(at_shell(&tcsh, None));
+        assert!(!at_shell(&root(&["tcsh", "", "agent.csh"]), None), "a script still runs");
+        assert!(!at_shell(&root(&["bash", "-s", ""]), None), "a stdin script with an empty $1 runs");
+        assert!(!at_shell(&root(&["bash", ""]), None), "an empty script operand runs");
+        assert!(at_shell(&root(&["csh", ""]), None), "macOS runs tcsh as csh");
     }
 }
