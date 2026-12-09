@@ -10,7 +10,12 @@ pub(super) async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendRe
     let id = resolve(core, &p.terminal)?;
     let text = core.tagged(p.caller.as_deref(), id, &p.text, false);
     let only_if = p.only_if.map(|w| word(&w));
-    let how = crate::input::Typing { force: p.force, only_if: only_if.as_deref(), enter: p.enter };
+    let how = crate::input::Typing {
+        force: p.force,
+        only_if: only_if.as_deref(),
+        enter: p.enter,
+        caller: p.caller.as_deref(),
+    };
     let sent = core.send(id, &text, how).await?;
     if p.enter {
         core.sent_to(p.caller.as_deref(), &crate::terminals::address(id));
@@ -46,7 +51,7 @@ pub(super) async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendRe
 
 pub(super) async fn terminal_keys(core: Ctx<'_>, p: KeysParams) -> Result<KeysResult, RpcError> {
     let id = resolve(core, &p.terminal)?;
-    let (status, turn) = core.keys(id, &p.keys, p.force).await?;
+    let (status, turn) = core.keys(id, &p.keys, p.force, p.caller.as_deref()).await?;
     core.saw(p.caller.as_deref(), id);
     core.flush_observed().await?;
     Ok(KeysResult { status, turn })

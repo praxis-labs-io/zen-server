@@ -357,9 +357,14 @@ fn state_word(t: &Terminal) -> Option<String> {
 }
 
 /// Typing into a blocked program would answer its dialog, which is not the
-/// caller's to answer, unless `force`.
-fn may_type(t: &Terminal, force: bool) -> Result<(), RpcError> {
+/// caller's to answer, unless `force`. A question is its parent's to answer:
+/// the parent gave it the task it asks about.
+fn may_type(t: &Terminal, force: bool, caller: Option<&str>) -> Result<(), RpcError> {
     if force || state_word(t).as_deref() != Some("blocked") {
+        return Ok(());
+    }
+    let asks = t.status.as_ref().and_then(|s| s.kind.as_deref()) == Some("question");
+    if asks && caller.is_some() && t.parent.as_deref() == caller {
         return Ok(());
     }
     let kind = t.status.as_ref().and_then(|s| s.kind.as_deref()).unwrap_or("waiting");
@@ -385,6 +390,8 @@ pub struct Typing<'a> {
     pub only_if: Option<&'a str>,
     /// Press the submit key after the paste.
     pub enter: bool,
+    /// Who types (`t3`, or `machine/t3`): its parent may answer its question.
+    pub caller: Option<&'a str>,
 }
 
 pub struct Sent {
@@ -498,20 +505,21 @@ impl Core {
     }
 
     /// Paste, then Enter unless `how.enter` is false, after a person has paused
-    /// typing. Refuses a blocked program (typing would answer its dialog) unless `force`.
+    /// typing. Refuses a blocked program (typing would answer its dialog) unless
+    /// `force`, or it asks its parent, the caller, a question.
     pub async fn send(&self, id: u32, text: &str, how: Typing<'_>) -> Result<Sent, RpcError> {
         self.send_message(id, text, how, false).await
     }
 
     pub(crate) async fn send_first_task(&self, id: u32, text: &str) -> Result<Sent, RpcError> {
-        self.send_message(id, text, Typing { force: false, only_if: None, enter: true }, true).await
+        self.send_message(id, text, Typing { force: false, only_if: None, enter: true, caller: None }, true).await
     }
 
     async fn send_message(
         &self,
         id: u32,
         text: &str,
-        Typing { force, only_if, enter }: Typing<'_>,
+        Typing { force, only_if, enter, caller }: Typing<'_>,
         first_task: bool,
     ) -> Result<Sent, RpcError> {
         if let Some(t) = self.lock().reg.terminals.get(&id) {
@@ -520,7 +528,7 @@ impl Core {
         self.settle(id).await?;
         let (status, turn, reported) = self
             .type_in(id, quiet(), true, |st, t| {
-                may_type(t, force)?;
+                may_type(t, force, caller)?;
                 let word = state_word(t);
                 if let Some(want) = only_if
                     && word.as_deref() != Some(want)
@@ -597,10 +605,16 @@ impl Core {
     }
 
     /// Named keys, after a person has paused typing. Refuses a blocked program
-    /// unless `force`, as `send` does.
-    pub async fn keys(&self, id: u32, names: &[String], force: bool) -> Result<(Option<String>, u64), RpcError> {
+    /// as `send` does.
+    pub async fn keys(
+        &self,
+        id: u32,
+        names: &[String],
+        force: bool,
+        caller: Option<&str>,
+    ) -> Result<(Option<String>, u64), RpcError> {
         self.type_in(id, quiet(), false, |st, t| {
-            may_type(t, force)?;
+            may_type(t, force, caller)?;
             let screen = st.screens.get(&id).expect("live terminal has a screen");
             let mut steps = Vec::new();
             for name in names {

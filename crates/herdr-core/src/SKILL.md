@@ -270,7 +270,8 @@ paths start at your current folder. Prefer explicit paths for remote work.
   not clear on shell return yet.
 - `blocked` means a person is needed (permission or a question): read the
   screen and ask your user. `send` and `keys` refuse unless `--force`; don't use it to
-  bypass a permission decision. `error`: read why, then send or kill.
+  bypass a permission decision. A child's question is its parent's to answer:
+  from its parent they go in without `--force`. `error`: read why, then send or kill.
 - A new Linux core started over SSH loads the account shell's non-interactive
   login environment once, so remote terminals and commands can find programs
   from login PATH settings. Local Linux starts, macOS and Windows are unchanged.
