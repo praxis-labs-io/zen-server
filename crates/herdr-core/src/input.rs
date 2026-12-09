@@ -500,6 +500,7 @@ impl Core {
                 tokio::time::sleep(left.min(Duration::from_millis(25))).await;
             }
         };
+        let sets_aside = steps.iter().any(|step| matches!(step, Step::SetAside(_)));
         for step in steps {
             match step {
                 Step::MarkTask => crate::task_marks::mark(&mut self.lock(), id),
@@ -524,6 +525,9 @@ impl Core {
         }
         let mut st = self.lock();
         let gate = st.gates.entry(id).or_default();
+        if sets_aside {
+            gate.restored_until = Some(Instant::now() + held::restore_pause());
+        }
         let held = gate.set_busy(false);
         if let Some(link) = st.link(id) {
             link.input(id, &held);
@@ -543,7 +547,8 @@ impl Core {
         self.send_message(id, text, how, true, None).await
     }
 
-    /// `set_aside`: a key pressed first, to set the person's draft aside.
+    /// `set_aside`: a key pressed first, to set the person's draft aside, if
+    /// they still have one as it is typed.
     async fn send_message(
         &self,
         id: u32,
@@ -582,7 +587,8 @@ impl Core {
                 let gap = t.paste_gap_ms.map_or(PASTE_GAP, Duration::from_millis);
                 let bytes = paste(screen.dec_mode(2004), text);
                 let paste = if first_task { Step::FirstTask(bytes) } else { Step::Write(bytes) };
-                let mut steps = match set_aside {
+                let draft = st.gates.get(&id).is_some_and(|g| g.draft > 0);
+                let mut steps = match set_aside.filter(|_| draft) {
                     Some(key) => vec![Step::SetAside(crate::keys::encode(screen, key)?), Step::Pause(gap)],
                     None => Vec::new(),
                 };

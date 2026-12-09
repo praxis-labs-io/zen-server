@@ -136,6 +136,30 @@ fn a_held_send_is_dropped_when_its_agent_stays_blocked() {
 }
 
 #[test]
+fn a_person_pressing_keys_does_not_keep_a_held_send_past_its_blocked_hold() {
+    let s = session();
+    let t = agent(&s, &[], "idle", Some(("block", "blocked:kind=permission")));
+    let mut person = Viewer::attach(&s, &t, 80, 24, json!({}));
+    person.typed(b"\x1b[A");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut conn = s.connect();
+    let held = json!({"terminal": t, "text": "z", "queue": true, "wait": true});
+    std::thread::spawn(move || tx.send(conn.call(1, "terminal.send", held)));
+    std::thread::sleep(Duration::from_millis(200));
+    touch(&s, "block");
+    let pressing = Instant::now();
+    let reply = loop {
+        if let Ok(reply) = rx.try_recv() {
+            break reply;
+        }
+        assert!(pressing.elapsed() < Duration::from_secs(4), "still held while the person presses keys");
+        person.typed(b"\x1b[B");
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert_eq!(reply["error"]["data"]["kind"], "dropped", "{reply}");
+}
+
+#[test]
 fn a_childs_send_to_its_blocked_parent_waits_out_the_block() {
     let s = session();
     let parent = agent(&s, &[], "blocked:kind=permission", Some(("answered", "idle")));

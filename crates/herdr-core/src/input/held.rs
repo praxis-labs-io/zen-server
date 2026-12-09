@@ -9,7 +9,7 @@ fn blocked_hold() -> Duration {
 }
 
 /// How long the agent takes to put back a draft a held send set aside.
-fn restore_pause() -> Duration {
+pub(super) fn restore_pause() -> Duration {
     env_ms("HC_RESTORE_MS", 2000)
 }
 
@@ -116,42 +116,33 @@ impl Core {
         let draft_wait = draft_timeout(&self.paths.config);
         let mut blocked_since: Option<Instant> = None;
         loop {
-            let (over_draft, left, blocked) = {
+            let (left, blocked) = {
                 let st = self.lock();
                 let t = st.reg.terminals.get(&id).filter(|t| t.is_live());
                 let t = t.ok_or_else(|| dropped(id, "its terminal finished"))?;
                 let gate = st.gates.get(&id);
                 let left =
                     gate.map_or(Some(Duration::ZERO), |g| g.release(quiet(), draft_wait, hold.set_aside.is_some()));
-                (gate.is_some_and(|g| g.draft > 0), left, may_type(t, how.force, how.caller).is_err())
+                (left, may_type(t, how.force, how.caller).is_err())
             };
+            if !blocked {
+                blocked_since = None;
+            } else if !hold.waits_out_block
+                && blocked_since.get_or_insert_with(Instant::now).elapsed() >= blocked_hold()
+            {
+                return Err(dropped(id, "its agent stayed blocked"));
+            }
             match left {
-                Some(left) if left.is_zero() => {}
+                Some(left) if left.is_zero() && !blocked => {}
                 left => {
-                    blocked_since = None;
-                    tokio::time::sleep(left.unwrap_or(RECHECK).min(RECHECK)).await;
+                    tokio::time::sleep(left.filter(|l| !l.is_zero()).unwrap_or(RECHECK).min(RECHECK)).await;
                     continue;
                 }
             }
-            if blocked {
-                let since = *blocked_since.get_or_insert_with(Instant::now);
-                if !hold.waits_out_block && since.elapsed() >= blocked_hold() {
-                    return Err(dropped(id, "its agent stayed blocked"));
-                }
-                tokio::time::sleep(RECHECK).await;
-                continue;
-            }
-            let set_aside = hold.set_aside.filter(|_| over_draft);
-            match self.send_message(id, text, how, false, set_aside).await {
+            match self.send_message(id, text, how, false, hold.set_aside).await {
                 Err(e) if e.kind == "blocked" => continue,
                 Err(e) if e.kind == "finished" => return Err(dropped(id, "its terminal finished")),
-                sent => {
-                    if sent.is_ok() && set_aside.is_some() {
-                        let mut st = self.lock();
-                        st.gates.entry(id).or_default().restored_until = Some(Instant::now() + restore_pause());
-                    }
-                    return sent;
-                }
+                sent => return sent,
             }
         }
     }
