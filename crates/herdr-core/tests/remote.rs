@@ -807,6 +807,39 @@ fn a_viewer_back_after_a_dropped_line_does_not_take_the_size() {
     wait_until("the one left leads, at its latest size", || size("t1") == (120, 40));
 }
 
+fn run_output(s: &Session) -> (String, String) {
+    let read = |name: &str| std::fs::read_to_string(s.root.join(name)).unwrap_or_default();
+    (read("run.out"), read("run.err"))
+}
+
+fn wait_started_there(s: &Session, rohan: &Session, run: &mut std::process::Child) {
+    let start = std::time::Instant::now();
+    while rohan.json(&["ls"])["terminals"].as_array().is_none_or(|t| t.is_empty()) {
+        let ended = run.try_wait().unwrap();
+        if ended.is_none() && start.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            continue;
+        }
+        let _ = run.kill();
+        let _ = run.wait();
+        let (out, err) = run_output(s);
+        let tail = |s: &Session| {
+            let log = s.log("core.log");
+            let lines: Vec<&str> = log.lines().collect();
+            lines[lines.len().saturating_sub(40)..].join("\n")
+        };
+        match ended {
+            Some(status) => panic!("the run there ended before it started ({status}): {err}{out}"),
+            None => panic!(
+                "timed out waiting for started there; the run so far: {out}{err}\n\
+                 --- core log here:\n{}\n--- core log on rohan:\n{}",
+                tail(s),
+                tail(rohan)
+            ),
+        }
+    }
+}
+
 #[test]
 fn a_run_or_wait_there_rides_out_a_dropped_line() {
     let (rohan, s) = with_rohan();
@@ -819,18 +852,20 @@ fn a_run_or_wait_there_rides_out_a_dropped_line() {
     };
     // A waited run: the line drops while it runs; it still ends with its output and code.
     let body = script(&s, "echo started; w go; echo finished-fine; exit 3");
-    let waited = {
-        let mut cmd = s.cmd();
-        cmd.args(["run", "--on", "rohan", "--timeout", "30", "sh", "-c", &body]);
-        std::thread::spawn(move || cmd.output().unwrap())
-    };
-    wait_until("started there", || rohan.json(&["ls"])["terminals"].as_array().is_some_and(|t| !t.is_empty()));
+    let mut waited = s
+        .cmd()
+        .args(["run", "--on", "rohan", "--timeout", "30", "sh", "-c", &body])
+        .stdout(std::fs::File::create(s.root.join("run.out")).unwrap())
+        .stderr(std::fs::File::create(s.root.join("run.err")).unwrap())
+        .spawn()
+        .unwrap();
+    wait_started_there(&s, &rohan, &mut waited);
     drop_line();
     touch(&s, "go");
-    let out = waited.join().unwrap();
-    let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("finished-fine"), "{text} / {}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(out.status.code(), Some(3), "its own exit code");
+    let status = waited.wait().unwrap();
+    let (text, err) = run_output(&s);
+    assert!(text.contains("finished-fine"), "{text} / {err}");
+    assert_eq!(status.code(), Some(3), "its own exit code");
 
     // A wait on a terminal there, the same.
     let t = run(&s, &["--on", "rohan", "sh", "-c", &script(&s, "w go2; exit 0")]);
