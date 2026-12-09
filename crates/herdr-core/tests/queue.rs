@@ -55,10 +55,6 @@ fn queue(s: &Session, t: &str, text: &str, extra: &[&str]) -> serde_json::Value 
     s.json(&args)
 }
 
-fn touch(s: &Session, file: &str) {
-    std::fs::write(s.root.join(file), "").unwrap();
-}
-
 #[test]
 fn a_held_send_answers_queued_at_once_and_goes_in_once_the_person_sends() {
     let s = session();
@@ -100,6 +96,20 @@ fn a_held_send_sets_a_draft_aside_with_its_key_and_waits_for_it_to_come_back() {
     wait_until("z goes in", || read(&s, &t).len() >= 9);
     assert!(first.elapsed() >= Duration::from_millis(1000), "z went in {:?} after x", first.elapsed());
     assert_eq!(read(&s, &t)[6..9], ["13", "7a", "0d"]);
+    let reply = s.connect().call(1, "terminal.send", json!({"terminal": t, "text": "y", "set_aside": "ctrl+s"}));
+    assert_eq!(reply["error"]["data"]["kind"], "invalid_params", "set_aside without queue: {reply}");
+}
+
+#[test]
+fn a_paste_without_enter_leaves_the_persons_draft_held() {
+    let s = session();
+    let t = agent(&s, &[], "idle", None);
+    let mut person = Viewer::attach(&s, &t, 80, 24, json!({}));
+    person.typed(b"hey");
+    wait_until("the draft", || read(&s, &t).len() == 3);
+    s.json(&["send", "--no-enter", &t, "p"]);
+    assert_eq!(read(&s, &t)[3..], ["70"]);
+    assert_eq!(queue(&s, &t, "x", &[])["queued"], true, "the draft is still there, under the paste");
 }
 
 #[test]
@@ -116,7 +126,7 @@ fn a_held_send_is_dropped_when_its_agent_stays_blocked() {
             conn.call(1, "terminal.send", json!({"terminal": t, "text": "z", "queue": true, "wait": true}))
         })
     };
-    std::thread::sleep(Duration::from_millis(200)); // z is held before the block, inside the quiet time
+    std::thread::sleep(Duration::from_millis(200));
     touch(&s, "block");
     let reply = waiting.join().unwrap();
     assert_eq!(reply["error"]["data"]["kind"], "dropped", "{reply}");

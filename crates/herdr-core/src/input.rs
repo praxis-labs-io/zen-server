@@ -481,7 +481,8 @@ impl Core {
                         gate.busy = true;
                         let ends_draft = prepared.1.iter().any(|step| matches!(step, Step::EndDraft(_)));
                         let sets_aside = prepared.1.iter().any(|step| matches!(step, Step::SetAside(_)));
-                        if (submits || ends_draft) && !sets_aside {
+                        let enters = prepared.1.iter().any(|step| matches!(step, Step::MarkTask));
+                        if (submits && enters || ends_draft) && !sets_aside {
                             gate.draft = 0;
                             gate.reply = None;
                         }
@@ -727,7 +728,7 @@ impl Core {
 }
 
 mod held;
-pub use held::Hold;
+pub use held::{Hold, Place};
 
 #[cfg(test)]
 mod tests;

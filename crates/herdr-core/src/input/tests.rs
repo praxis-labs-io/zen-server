@@ -175,3 +175,29 @@ fn pastes_are_bracketed_only_when_asked_and_cannot_end_early() {
     assert_eq!(paste(false, "hi"), b"hi");
     assert_eq!(paste(true, "a\x1b[201~b"), b"\x1b[200~ab\x1b[201~");
 }
+
+#[tokio::test]
+async fn held_sends_go_in_the_order_their_places_were_taken() {
+    use std::sync::{Arc, Mutex};
+    let (core, root) = crate::runtime::tests::test_core();
+    let first = core.take_place(1);
+    let cancelled = core.take_place(1);
+    let mut third = core.take_place(1);
+    assert_eq!(core.lock().held[&1].0, 3);
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let went = Arc::clone(&order);
+    let behind = tokio::spawn(async move {
+        third.turn().await;
+        went.lock().unwrap().push(3);
+    });
+    drop(cancelled);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(order.lock().unwrap().is_empty(), "went before the place ahead of it was done");
+    order.lock().unwrap().push(1);
+    drop(first);
+    behind.await.unwrap();
+    assert_eq!(*order.lock().unwrap(), [1, 3]);
+    assert!(!core.lock().held.contains_key(&1), "the line stays once it is empty");
+    drop(core);
+    let _ = std::fs::remove_dir_all(root);
+}

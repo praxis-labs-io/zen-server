@@ -61,9 +61,8 @@ pub struct State {
     pub gates: HashMap<u32, crate::input::Gate>,
     pub queues: HashMap<u32, Arc<tokio::sync::Mutex<()>>>,
     pub sends: HashMap<u32, Arc<tokio::sync::Mutex<()>>>,
-    /// Sends held for a person (`terminal.send` with `queue`), by terminal: how many, and their turns in order.
-    pub held: HashMap<u32, usize>,
-    pub held_turns: HashMap<u32, Arc<tokio::sync::Mutex<()>>>,
+    /// Sends held for a person (`terminal.send` with `queue`), by terminal: how many, and the last place in line.
+    pub held: HashMap<u32, (usize, tokio::sync::watch::Receiver<()>)>,
     pub foreground: HashMap<u32, Vec<oneshot::Sender<(i32, bool)>>>,
     /// Waits matching output: they get every byte viewers get.
     pub output_watch: HashMap<u32, Vec<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>>,
@@ -1062,4 +1061,4 @@ impl Core {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -1,6 +1,7 @@
 //! A send held for a person: answered at once as queued, typed once they release it.
 
 use super::*;
+use std::sync::Arc;
 
 /// How long a held send waits out its agent being blocked before it is dropped.
 fn blocked_hold() -> Duration {
@@ -25,20 +26,42 @@ pub struct Hold<'a> {
     pub waits_out_block: bool,
 }
 
-/// Counts a held send until it is typed or dropped.
-struct Counted<'a> {
-    core: &'a Core,
+/// A held send's place in its terminal's line, taken before its caller is
+/// answered; it goes in after the places ahead of it are typed or dropped.
+pub struct Place {
+    core: Arc<Core>,
     id: u32,
+    ahead: Option<tokio::sync::watch::Receiver<()>>,
+    mine: Option<tokio::sync::watch::Sender<()>>,
 }
 
-impl Drop for Counted<'_> {
+impl Place {
+    pub(super) async fn turn(&mut self) {
+        if let Some(ahead) = &mut self.ahead {
+            while ahead.changed().await.is_ok() {}
+        }
+        self.ahead = None;
+    }
+}
+
+/// A place given up before its turn frees the one behind it only once the
+/// places ahead are done, so a cancelled wait never lets a later send jump the line.
+impl Drop for Place {
     fn drop(&mut self) {
-        let mut st = self.core.lock();
-        if let Some(n) = st.held.get_mut(&self.id) {
-            *n -= 1;
-            if *n == 0 {
-                st.held.remove(&self.id);
+        {
+            let mut st = self.core.lock();
+            if let Some((n, _)) = st.held.get_mut(&self.id) {
+                *n -= 1;
+                if *n == 0 {
+                    st.held.remove(&self.id);
+                }
             }
+        }
+        if let (Some(mut ahead), Some(mine)) = (self.ahead.take(), self.mine.take()) {
+            tokio::spawn(async move {
+                while ahead.changed().await.is_ok() {}
+                drop(mine);
+            });
         }
     }
 }
@@ -62,16 +85,34 @@ impl Core {
             && (st.held.contains_key(&id) || st.gates.get(&id).is_some_and(|g| g.holds(quiet())))
     }
 
-    /// Types `text` once its person releases it, after the sends held before it.
-    /// Fails with `dropped` when the terminal finishes or its agent stays blocked.
-    pub async fn send_held(&self, id: u32, text: &str, how: Typing<'_>, hold: Hold<'_>) -> Result<Sent, RpcError> {
-        let turns = {
-            let mut st = self.lock();
-            *st.held.entry(id).or_default() += 1;
-            st.held_turns.entry(id).or_default().clone()
+    /// Joins the line of sends held for `id`.
+    pub fn take_place(self: &Arc<Self>, id: u32) -> Place {
+        let (mine, last) = tokio::sync::watch::channel(());
+        let mut st = self.lock();
+        let ahead = match st.held.get_mut(&id) {
+            Some((n, tail)) => {
+                *n += 1;
+                Some(std::mem::replace(tail, last))
+            }
+            None => {
+                st.held.insert(id, (1, last));
+                None
+            }
         };
-        let _counted = Counted { core: self, id };
-        let _turn = turns.lock().await;
+        Place { core: Arc::clone(self), id, ahead, mine: Some(mine) }
+    }
+
+    /// Types `text` once its person releases it, after the sends ahead of its
+    /// place. Fails with `dropped` when the terminal finishes or its agent stays blocked.
+    pub async fn send_held(
+        &self,
+        mut place: Place,
+        text: &str,
+        how: Typing<'_>,
+        hold: Hold<'_>,
+    ) -> Result<Sent, RpcError> {
+        let id = place.id;
+        place.turn().await;
         let draft_wait = draft_timeout(&self.paths.config);
         let mut blocked_since: Option<Instant> = None;
         loop {
