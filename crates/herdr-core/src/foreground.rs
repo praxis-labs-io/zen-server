@@ -31,11 +31,16 @@ pub struct Foreground {
 #[cfg(target_os = "linux")]
 pub fn about(pid: i32) -> Option<Foreground> {
     let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?.trim_end().to_string();
-    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
-    let argv =
-        cmdline.split(|b| *b == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
+    let argv = cmdline_argv(&std::fs::read(format!("/proc/{pid}/cmdline")).ok()?);
     let cwd = process_cwd(pid)?;
     Some(Foreground { pid, name, argv, cwd, password_input: false, shell: false })
+}
+
+// Each argument ends in a NUL, and an empty one is still an argument: tcsh blanks its `-l`.
+#[cfg(any(target_os = "linux", test))]
+fn cmdline_argv(cmdline: &[u8]) -> Vec<String> {
+    let Some(args) = cmdline.strip_suffix(&[0]).or((!cmdline.is_empty()).then_some(cmdline)) else { return vec![] };
+    args.split(|b| *b == 0).map(|a| String::from_utf8_lossy(a).into_owned()).collect()
 }
 
 /// A pseudo console has no foreground group: this is the program the
@@ -293,5 +298,13 @@ mod tests {
     fn a_shell_argv_that_runs_a_command_is_a_wrapper() {
         let wrapper: Vec<String> = ["/bin/sh", "-c", "agent; exec /bin/sh"].map(String::from).into();
         assert!(!at_shell(&root(&["/bin/sh", "-c", "agent; exec /bin/sh"]), &wrapper, Some(&wrapper)));
+    }
+
+    #[test]
+    fn cmdline_keeps_empty_arguments_and_drops_only_the_final_nul() {
+        assert_eq!(cmdline_argv(b"/bin/csh\0\0"), ["/bin/csh", ""]);
+        assert_eq!(cmdline_argv(b"sh\0\0-i\0"), ["sh", "", "-i"]);
+        assert_eq!(cmdline_argv(b"rewritten title"), ["rewritten title"]);
+        assert!(cmdline_argv(b"").is_empty());
     }
 }
