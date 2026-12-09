@@ -6,10 +6,10 @@ use super::*;
 pub struct SendParams {
     /// The terminal: `t7`, a name, or `machine/t7`.
     pub terminal: String,
-    /// Pasted, then submitted with Enter.
+    /// Pasted, then submitted with Enter unless `enter` is false.
     pub text: String,
-    /// Submit it. With `false` (`--no-enter`), it is only pasted and no key is pressed.
-    #[arg(long = "no-enter", action = clap::ArgAction::SetFalse, default_value_t = true)]
+    /// Press Enter after the paste (the default). With `false`, only paste.
+    #[arg(long = "no-enter", action = clap::ArgAction::SetFalse, default_value_t = true, help = "Only paste it: press no key")]
     #[serde(default = "submits")]
     pub enter: bool,
     /// Type even if the program is blocked (it may answer its dialog).

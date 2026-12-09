@@ -535,11 +535,11 @@ Usage: hc send [OPTIONS] <TERMINAL> <TEXT>
 
 Arguments:
   <TERMINAL>  The terminal: `t7`, a name, or `machine/t7`
-  <TEXT>      Pasted, then submitted with Enter
+  <TEXT>      Pasted, then submitted with Enter unless `enter` is false
 
 Options:
       --json               JSON output even in a terminal
-      --no-enter           Submit it. With `false` (`--no-enter`), it is only pasted and no key is pressed
+      --no-enter           Only paste it: press no key
       --force              Type even if the program is blocked (it may answer its dialog)
       --if <STATUS>        Only type if the status is exactly this [possible values: idle, working]
       --wait               Then wait for the turn this send started

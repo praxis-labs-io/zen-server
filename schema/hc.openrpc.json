@@ -3000,12 +3000,12 @@
           }
         },
         {
-          "description": "Submit it. With `false` (`--no-enter`), it is only pasted and no key is pressed.",
+          "description": "Press Enter after the paste (the default). With `false`, only paste.",
           "name": "enter",
           "required": false,
           "schema": {
             "default": true,
-            "description": "Submit it. With `false` (`--no-enter`), it is only pasted and no key is pressed.",
+            "description": "Press Enter after the paste (the default). With `false`, only paste.",
             "type": "boolean"
           }
         },
@@ -3067,11 +3067,11 @@
           }
         },
         {
-          "description": "Pasted, then submitted with Enter.",
+          "description": "Pasted, then submitted with Enter unless `enter` is false.",
           "name": "text",
           "required": true,
           "schema": {
-            "description": "Pasted, then submitted with Enter.",
+            "description": "Pasted, then submitted with Enter unless `enter` is false.",
             "type": "string"
           }
         },

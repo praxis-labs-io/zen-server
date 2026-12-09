@@ -40,7 +40,6 @@ fn a_run_waiting_on_output_sees_what_it_printed_before_the_wait_began() {
     s.env.push(("HC_STARTED_MS".into(), "300".into()));
     s.json(&["server", "start"]);
     let mut conn = s.connect();
-    // Its task goes in once it reports idle, after the ready line, and the wait begins after that.
     let program = "printf 'ready on 4000\\n'; printf '\\033]7501;state=idle\\033\\\\'; read -r l; sleep 100";
     let params = json!({"argv": ["sh", "-c", program], "task": "go", "wait": true, "output": "ready on", "timeout": 5});
     let reply = conn.call(1, "terminal.run", params);
