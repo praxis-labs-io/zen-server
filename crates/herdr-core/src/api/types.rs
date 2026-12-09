@@ -278,6 +278,7 @@ pub struct RunParams {
     pub env: BTreeMap<String, String>,
     /// With `keep`: the shell, as argv, that comes back when the program is
     /// lost without a resume command (default: config `shell`, read then).
+    /// An interactive shell: a process in front running this argv reads as the shell at its prompt.
     #[arg(skip)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restart_shell: Option<Vec<String>>,

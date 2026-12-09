@@ -8,7 +8,7 @@ use std::time::Duration;
 
 #[derive(Deserialize, Default)]
 pub struct Config {
-    /// Executable and arguments for new shells (default: this machine's shell).
+    /// Executable and arguments for new interactive shells (default: this machine's shell).
     pub shell: Option<Vec<String>>,
     /// The chord that detaches `hc attach`: `ctrl+<key>`, default `ctrl+\`.
     pub detach_key: Option<String>,

@@ -21,7 +21,8 @@ pub struct Foreground {
     /// It reads a password: canonical input with echo off (Unix).
     #[serde(default)]
     pub password_input: bool,
-    /// The terminal's own shell process is in front: not a job, not a `-c` wrapper (Unix).
+    /// The terminal's own shell process is in front: not a job, not a `-c` wrapper (Unix). It runs the
+    /// terminal's shell argv (`restart_shell`, else config `shell`), blanks aside, or hc knows its name.
     #[serde(default)]
     pub shell: bool,
 }
@@ -30,11 +31,16 @@ pub struct Foreground {
 #[cfg(target_os = "linux")]
 pub fn about(pid: i32) -> Option<Foreground> {
     let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?.trim_end().to_string();
-    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
-    let argv =
-        cmdline.split(|b| *b == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
+    let argv = cmdline_argv(&std::fs::read(format!("/proc/{pid}/cmdline")).ok()?);
     let cwd = process_cwd(pid)?;
     Some(Foreground { pid, name, argv, cwd, password_input: false, shell: false })
+}
+
+// Each argument ends in a NUL, and an empty one is still an argument: tcsh blanks its `-l`.
+#[cfg(any(target_os = "linux", test))]
+fn cmdline_argv(cmdline: &[u8]) -> Vec<String> {
+    let Some(args) = cmdline.strip_suffix(&[0]).or((!cmdline.is_empty()).then_some(cmdline)) else { return vec![] };
+    args.split(|b| *b == 0).map(|a| String::from_utf8_lossy(a).into_owned()).collect()
 }
 
 /// A pseudo console has no foreground group: this is the program the
@@ -163,13 +169,25 @@ pub fn procargs(pid: i32) -> Option<(Vec<String>, Vec<u8>)> {
     Some((argv, rest.to_vec()))
 }
 
+// A shell may blank its own arguments (tcsh blanks `-l`), so a blank matches any argument of `shell`.
+fn at_shell(root: &Foreground, shell: Option<&[String]>) -> bool {
+    let is_shell = |shell: &[String]| {
+        root.argv.first() == shell.first()
+            && root.argv.len() == shell.len()
+            && root.argv.iter().zip(shell).skip(1).all(|(now, was)| now == was || now.is_empty())
+            && !root.argv.iter().skip(1).any(|arg| runs_command(arg))
+    };
+    shell.is_some_and(is_shell) || shell_root(root)
+}
+
+fn runs_command(arg: &str) -> bool {
+    matches!(arg.split('=').next(), Some("--command" | "--commands"))
+        || (arg.starts_with('-') && !arg.starts_with("--") && arg[1..].contains('c'))
+}
+
 fn shell_root(root: &Foreground) -> bool {
     // Command and script wrappers can share their foreground group with a live agent.
-    if root.argv.iter().skip(1).any(|arg| {
-        (!arg.starts_with('-') && !arg.starts_with('+'))
-            || matches!(arg.split('=').next(), Some("--command" | "--commands"))
-            || (arg.starts_with('-') && !arg.starts_with("--") && arg[1..].contains('c'))
-    }) {
+    if root.argv.iter().skip(1).any(|arg| (!arg.starts_with('-') && !arg.starts_with('+')) || runs_command(arg)) {
         return false;
     }
     let program =
@@ -184,6 +202,7 @@ impl Core {
         let ms = std::env::var("HC_FOREGROUND_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(500);
         loop {
             tokio::time::sleep(Duration::from_millis(ms)).await;
+            let configured = crate::config::load(&self.paths.config).and_then(|c| c.shell()).ok();
             let live: Vec<u32> = self.lock().reg.terminals.values().filter(|t| t.is_live()).map(|t| t.id()).collect();
             for id in live {
                 self.reconcile_resume(id);
@@ -194,7 +213,10 @@ impl Core {
                     continue;
                 };
                 let at_shell = crate::platform::foreground_tracks_jobs()
-                    && now.as_ref().is_some_and(|n| Some(n.pid as u32) == t.pid && shell_root(n));
+                    && now.as_ref().is_some_and(|n| {
+                        let shell = t.restart_shell.as_deref().or(configured.as_deref());
+                        Some(n.pid as u32) == t.pid && at_shell(n, shell)
+                    });
                 if let Some(n) = &mut now {
                     n.shell = at_shell;
                 }
@@ -246,5 +268,42 @@ mod tests {
                 assert!(!shell_root(&root), "{shell} {arg}");
             }
         }
+    }
+
+    fn root(argv: &[&str]) -> Foreground {
+        let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
+        let name = argv[0].rsplit('/').next().unwrap().into();
+        Foreground { pid: 1, name, argv, cwd: "/".into(), password_input: false, shell: false }
+    }
+
+    #[test]
+    fn a_shell_whose_integration_argv_has_a_positional_reads_by_its_shell_argv() {
+        let nu = root(&["/opt/homebrew/bin/nu", "--execute", "use ghostty *", "-l", "-i"]);
+        assert!(!shell_root(&nu), "by name alone the positional reads as a wrapper");
+        assert!(at_shell(&nu, Some(&nu.argv)));
+    }
+
+    #[test]
+    fn a_shell_with_blanked_arguments_stays_it_until_it_execs_a_command() {
+        let shell: Vec<String> = ["/bin/csh", "-l"].map(String::from).into();
+        assert!(at_shell(&root(&["/bin/csh", ""]), Some(&shell)), "tcsh blanks its -l");
+        assert!(!at_shell(&root(&["/bin/csh", "-c", "agent"]), Some(&shell)));
+        assert!(!at_shell(&root(&["/bin/csh", "agent.csh"]), Some(&shell)), "a script runs");
+        let rcfile: Vec<String> = ["bash", "--rcfile", "/tmp/init", "-i"].map(String::from).into();
+        assert!(!at_shell(&root(&["bash", "/tmp/init"]), Some(&rcfile)), "a start argument runs as a script");
+    }
+
+    #[test]
+    fn a_shell_argv_that_runs_a_command_is_a_wrapper() {
+        let wrapper: Vec<String> = ["/bin/sh", "-c", "agent; exec /bin/sh"].map(String::from).into();
+        assert!(!at_shell(&root(&["/bin/sh", "-c", "agent; exec /bin/sh"]), Some(&wrapper)));
+    }
+
+    #[test]
+    fn cmdline_keeps_empty_arguments_and_drops_only_the_final_nul() {
+        assert_eq!(cmdline_argv(b"/bin/csh\0\0"), ["/bin/csh", ""]);
+        assert_eq!(cmdline_argv(b"sh\0\0-i\0"), ["sh", "", "-i"]);
+        assert_eq!(cmdline_argv(b"rewritten title"), ["rewritten title"]);
+        assert!(cmdline_argv(b"").is_empty());
     }
 }
