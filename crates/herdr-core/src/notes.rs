@@ -106,11 +106,10 @@ fn hc_note(t: &Terminal, address: &str, last: &[String]) -> String {
             Some(msg) => (format!("hit an error: {}", msg.chars().take(200).collect::<String>()), "See", read),
             None => ("hit an error".into(), "See", read),
         }
-    } else if working(t) {
+    } else if t.working_again.is_some() {
         ("is working again".into(), "Wait", format!("hc wait {address}"))
     } else if t.is_live() {
-        let word = status.map(|s| format!(" ({})", s.state)).unwrap_or_default();
-        (format!("stopped{word}"), "Read", read)
+        (format!("stopped{}", stopped_word(t)), "Read", read)
     } else {
         let how = match (t.exit_code, t.signal) {
             (Some(code), _) => format!("exit {code}"),
@@ -125,6 +124,11 @@ fn hc_note(t: &Terminal, address: &str, last: &[String]) -> String {
         false => format!(". Last lines:\n{}\n", last.join("\n")),
     };
     format!("<hc>{address}{name} {what}{gap}{look}: {how}</hc>")
+}
+
+/// ` (idle)`: the word it stopped with, unless it is already at work again.
+fn stopped_word(t: &Terminal) -> String {
+    t.status.as_ref().filter(|_| !working(t)).map(|s| format!(" ({})", s.state)).unwrap_or_default()
 }
 
 fn escaped(text: &str) -> String {
@@ -153,11 +157,10 @@ fn zen_note(t: &Terminal, address: &str, last: &[String]) -> String {
             Some("auth") => format!("{who} is blocked on a login; that decision is the user's"),
             _ => format!("{who} is blocked; that decision is the user's"),
         }
-    } else if working(t) {
+    } else if t.working_again.is_some() {
         format!("{who} is working again; wait on it with zen wait {pane}")
     } else if t.is_live() {
-        let word = t.status.as_ref().map(|s| format!(" ({})", s.state)).unwrap_or_default();
-        format!("{who} stopped{word}: {read}")
+        format!("{who} stopped{}: {read}", stopped_word(t))
     } else {
         let code = t.exit_code.map(|c| format!(" with code {c}")).unwrap_or_default();
         let lines = match last.is_empty() {
@@ -187,17 +190,18 @@ impl Core {
     pub fn news(&self, st: &mut State, id: u32) {
         let Some(t) = st.reg.terminals.get_mut(&id) else { return };
         t.news += 1;
+        t.working_again = None;
         if std::mem::take(&mut t.told_parent) && !stuck(t) && t.is_live() {
             t.seen = t.news; // a turn that ended after reporting to the parent
         }
         self.wake_parent(t);
     }
 
-    /// `id` left a block to work: the block's news is due again, as a resume,
-    /// unless its parent looked at it (read, answered, waited).
+    /// `id` left a block to work: a note of its own, unless its parent looked
+    /// at it since the block (read, answered, waited).
     pub fn resumed(&self, st: &mut State, id: u32) {
-        let Some(t) = st.reg.terminals.get_mut(&id) else { return };
-        t.noted = t.seen;
+        let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.seen < t.news) else { return };
+        t.working_again = Some(t.news);
         self.wake_parent(t);
     }
 
@@ -219,6 +223,7 @@ impl Core {
         {
             t.seen = t.news;
             t.seen_ms = Some(now_ms());
+            t.working_again = None;
             self.save(&st);
         }
     }
@@ -246,15 +251,15 @@ impl Core {
         }
     }
 
-    /// Children of `parent` with news it hasn't seen, been told, or isn't
-    /// already waiting for.
+    /// Children of `parent` with news it hasn't seen or been told, or back at
+    /// work unheard, that it isn't already waiting for.
     fn unseen(&self, st: &State, address: &str) -> Vec<u32> {
         let address = address.to_string();
         st.reg
             .terminals
             .values()
             .filter(|t| t.parent.as_deref() == Some(address.as_str()) && t.notify)
-            .filter(|t| t.news > t.seen.max(t.noted))
+            .filter(|t| t.news > t.seen.max(t.noted) || t.working_again.is_some())
             .filter(|t| !st.waiting.contains_key(&(address.clone(), t.id())))
             .map(Terminal::id)
             .collect()
@@ -284,6 +289,7 @@ impl Core {
                     for id in &kids {
                         let t = st.reg.terminals.get_mut(id).expect("listed");
                         t.noted = t.noted.max(t.news);
+                        t.working_again = None;
                     }
                     self.save(&st);
                     crate::remote::tell_peer(&self, &mut st, &parent, &notes);
@@ -357,7 +363,10 @@ impl Core {
                     kids.iter().map(|id| self.note_for(st, *id, &st.reg.terminals[id].address)).collect();
                 text.extend(afar.iter().cloned());
                 let bracketed = st.screens.get(&parent).is_some_and(|s| s.dec_mode(2004));
-                let told = kids.iter().map(|id| (*id, st.reg.terminals[id].news)).collect();
+                let told = kids
+                    .iter()
+                    .map(|id| (*id, st.reg.terminals[id].news, st.reg.terminals[id].working_again))
+                    .collect();
                 let steps = vec![
                     Step::Write(paste(bracketed, &text.join("\n"))),
                     Step::Pause(crate::input::PASTE_GAP),
@@ -366,7 +375,7 @@ impl Core {
                 Ok((told, steps))
             })
             .await;
-        let told: Vec<(u32, u64)> = match typed {
+        let told: Vec<(u32, u64, Option<u64>)> = match typed {
             Ok(told) => told,
             Err(e) => {
                 if !afar.is_empty() {
@@ -377,9 +386,12 @@ impl Core {
         };
         let had_afar = !afar.is_empty();
         let mut st = self.lock();
-        for (id, news) in &told {
+        for (id, news, working_again) in &told {
             if let Some(t) = st.reg.terminals.get_mut(id) {
                 t.noted = t.noted.max(*news);
+                if t.working_again == *working_again {
+                    t.working_again = None;
+                }
             }
         }
         self.save(&st);
@@ -410,7 +422,14 @@ mod tests {
         });
         assert_eq!(note(Cli::Hc, t, "t1", &[]), "<hc>t1 reviewer stopped (done). Read: hc read t1</hc>");
         t.status.as_mut().unwrap().state = "working".into();
+        assert_eq!(
+            note(Cli::Hc, t, "t1", &[]),
+            "<hc>t1 reviewer stopped. Read: hc read t1</hc>",
+            "a stop it started a new turn after is still a stop"
+        );
+        t.working_again = Some(1);
         assert_eq!(note(Cli::Hc, t, "t1", &[]), "<hc>t1 reviewer is working again. Wait: hc wait t1</hc>");
+        t.working_again = None;
         t.status.as_mut().unwrap().state = "blocked".into();
         t.status.as_mut().unwrap().kind = Some("permission".into());
         assert_eq!(note(Cli::Hc, t, "t1", &[]), "<hc>t1 reviewer is blocked (permission). See: hc read t1</hc>");
@@ -479,7 +498,7 @@ mod tests {
         let cases = [
             ("idle", None, "zen-1181 stopped (idle): read it with zen pane read --pane 2740"),
             ("error", None, "zen-1181 stopped (error): read it with zen pane read --pane 2740"),
-            ("working", None, "zen-1181 is working again; wait on it with zen wait 2740"),
+            ("working", None, "zen-1181 stopped: read it with zen pane read --pane 2740"),
             (
                 "blocked",
                 Some("question"),
@@ -494,6 +513,10 @@ mod tests {
             t.status = status(state, kind);
             assert_eq!(note(Cli::Zen, t, "t1", &[]), says(text), "{state} {kind:?}");
         }
+        t.status = status("working", None);
+        t.working_again = Some(1);
+        assert_eq!(note(Cli::Zen, t, "t1", &[]), says("zen-1181 is working again; wait on it with zen wait 2740"));
+        t.working_again = None;
         t.status = None;
         assert_eq!(note(Cli::Zen, t, "t1", &[]), says("zen-1181 stopped: read it with zen pane read --pane 2740"));
         assert_eq!(

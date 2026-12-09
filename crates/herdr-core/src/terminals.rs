@@ -99,6 +99,9 @@ pub struct Terminal {
     /// How many of those a note already told its parent about.
     #[serde(default)]
     pub noted: u64,
+    /// It left the block with this news count to work again, and its parent hasn't heard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_again: Option<u64>,
     /// It messaged its parent during this turn: the turn's end tells nothing new.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub told_parent: bool,
@@ -305,6 +308,7 @@ impl Registry {
                 news: 0,
                 seen: 0,
                 noted: 0,
+                working_again: None,
                 told_parent: false,
                 scope: None,
                 resume: None,
@@ -435,6 +439,7 @@ const PRIVATE: &[&str] = &[
     "news",
     "seen",
     "noted",
+    "working_again",
     "seen_ms",
     "told_parent",
     "scope",

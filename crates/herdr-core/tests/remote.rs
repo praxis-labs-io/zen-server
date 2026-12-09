@@ -122,7 +122,7 @@ fn a_reverse_send_waits_for_a_draft_but_bounds_a_stuck_peer() {
     std::fs::write(config, "draft_wait = 3\n").unwrap();
     rohan.json(&["server", "start"]);
     s.json(&["machine", "add", "rohan"]);
-    let (parent, _) = parent_with_child_on_rohan(&s, &script(&rohan, "r state=working; sleep 100"));
+    let (parent, _) = parent_with_child_on_rohan(&s, &[], &script(&rohan, "r state=working; sleep 100"));
     let parent_there = get(&rohan, "t1")["parent"].as_str().unwrap().to_string();
     let mut person = Viewer::attach(&s, &parent, 80, 24, json!({}));
     person.typed(b"draft");
@@ -323,13 +323,15 @@ fn terminals_on_another_machine_work_like_local_ones() {
 
 /// A local agent (it reports status; what is typed into it shows on its
 /// screen) that starts `child` on rohan; returns both addresses.
-fn parent_with_child_on_rohan(s: &Session, child: &str) -> (String, String) {
+fn parent_with_child_on_rohan(s: &Session, flags: &[&str], child: &str) -> (String, String) {
     let parent = run(s, &["sh", "-c", &script(s, "r state=idle; cat")]);
     wait_until("the parent reports", || get(s, &parent)["reported"] == true);
     let out = s
         .cmd()
         .env("HC_TERMINAL_ID", &parent)
-        .args(["--json", "run", "--bg", "--on", "rohan", "sh", "-c", child])
+        .args(["--json", "run", "--bg", "--on", "rohan"])
+        .args(flags)
+        .args(["sh", "-c", child])
         .output()
         .unwrap();
     let started: Value =
@@ -429,7 +431,7 @@ fn a_failed_remote_launch_preserves_a_concurrent_and_then_established_grant() {
 #[test]
 fn a_child_on_another_machine_reports_back_to_its_parent() {
     let (rohan, s) = with_rohan_env(&[("HC_QUIET_MS", "0")]);
-    let (parent, child) = parent_with_child_on_rohan(&s, &script(&s, "r state=working; w go; exit 3"));
+    let (parent, child) = parent_with_child_on_rohan(&s, &[], &script(&s, "r state=working; w go; exit 3"));
     let parent_there = get(&rohan, "t1")["parent"].as_str().unwrap().to_string();
     assert!(parent_there.ends_with(&format!("/{parent}")), "{parent_there}");
 
@@ -511,8 +513,10 @@ fn a_remote_templates_readiness_wait_leaves_its_child_able_to_report_back() {
 
 #[test]
 fn waiting_on_children_counts_the_ones_on_other_machines() {
-    let (_rohan, s) = with_rohan();
-    let (parent, child) = parent_with_child_on_rohan(&s, &script(&s, "r state=working; w go; r state=idle; sleep 100"));
+    let (rohan, s) = with_rohan();
+    // `--no-notify`: its stop stays news for a wait, not a note.
+    let (parent, child) =
+        parent_with_child_on_rohan(&s, &["--no-notify"], &script(&s, "r state=working; w go; r state=idle; sleep 100"));
     let wait = |mode: &str, timeout: &str| {
         let out = s
             .cmd()
@@ -526,13 +530,9 @@ fn waiting_on_children_counts_the_ones_on_other_machines() {
     let still = wait("all", "0.5");
     assert_eq!((&still["ended"], &still["children"][0]["terminal"]), (&json!(false), &json!(child)), "{still}");
 
-    // Waiting already: a stop before the wait reaches that machine is a note there instead.
-    let any = std::thread::scope(|scope| {
-        let any = scope.spawn(|| wait("any", "10"));
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        touch(&s, "go");
-        any.join().unwrap()
-    });
+    touch(&s, "go");
+    wait_until("it stopped there", || get(&rohan, "t1")["status"]["state"] == "idle");
+    let any = wait("any", "10");
     assert_eq!(
         (&any["ended"], &any["terminal"], &any["children"][0]["terminal"]),
         (&json!(true), &json!(parent), &json!(child)),
@@ -557,7 +557,7 @@ fn a_child_ends_with_its_parent_on_another_machine_too() {
 #[test]
 fn a_note_made_while_the_line_is_down_arrives_when_it_is_back() {
     let (rohan, s) = with_rohan_env(&[("HC_QUIET_MS", "0")]);
-    let (parent, child) = parent_with_child_on_rohan(&s, &script(&s, "r state=working; w go; exit 4"));
+    let (parent, child) = parent_with_child_on_rohan(&s, &[], &script(&s, "r state=working; w go; exit 4"));
     std::fs::write(s.root.join("down"), "").unwrap();
     rohan.hc(&["server", "restart"]);
     wait_until("rohan unreachable", || s.json(&["machine", "ls"])["machines"][0]["state"] == "unreachable");

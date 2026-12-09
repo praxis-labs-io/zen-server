@@ -180,6 +180,42 @@ fn every_stop_block_resume_error_and_exit_of_a_child_is_one_note() {
 }
 
 #[test]
+fn a_resume_while_the_block_note_is_typed_still_gets_its_own_note() {
+    let s = session();
+    // The parent frees its child on the block note's first byte, before the Enter that follows 200 ms later.
+    let p = run(
+        &s,
+        &[],
+        "stty -echo -icanon min 1 time 0; r state=idle; dd bs=1 count=1 >/dev/null 2>&1; touch \"$HOME/go\"; stty icanon; while read -r l; do echo \"parent-got:$l\"; done",
+    );
+    let kid = run(
+        &s,
+        &["--parent", &p, "--name", "reviewer"],
+        "r state=working; w a; r state=blocked:kind=permission; w go; r state=working; sleep 100",
+    );
+    wait_until("parent ready", || get(&s, &p)["reported"] == true);
+    touch(&s, "a");
+    wait_until("resume note", || {
+        text(&s, &p).contains(&format!("parent-got:<hc>{kid} reviewer is working again. Wait: hc wait {kid}</hc>"))
+    });
+    assert!(text(&s, &p).contains(&format!("{kid} reviewer is blocked (permission)")), "{}", text(&s, &p));
+}
+
+#[test]
+fn a_child_back_at_work_after_a_told_block_is_no_news_to_wait_for() {
+    let s = session();
+    // Blocked after the first note, so the resume note waits and can't stand in for the wait's answer.
+    let p = run(&s, &[], "stty -echo; r state=idle; read -r l; echo \"parent-got:$l\"; r state=blocked; sleep 100");
+    let kid = run(&s, &["--parent", &p], "r state=working; w a; r state=blocked; w go; r state=working; sleep 100");
+    touch(&s, "a");
+    wait_until("block note", || text(&s, &p).contains(&format!("parent-got:<hc>{kid} is blocked")));
+    touch(&s, "go");
+    wait_until("working", || get(&s, &kid)["status"]["state"] == "working");
+    let r = hc_in(&s, &p, &["wait", "--children", "any", "--timeout", "1"]);
+    assert_eq!(r["reason"], "timeout", "its block was told and it is at work: {r}");
+}
+
+#[test]
 fn a_plain_programs_end_is_a_note_with_its_last_lines_unless_the_parent_saw_it() {
     let s = session();
     let p = run(&s, &[], "stty -echo; r state=idle; while read -r l; do echo \"parent-got:$l\"; done");
