@@ -814,7 +814,12 @@ fn run_output(s: &Session) -> (String, String) {
 
 fn wait_started_there(s: &Session, rohan: &Session, run: &mut std::process::Child) {
     let start = std::time::Instant::now();
-    while rohan.json(&["ls"])["terminals"].as_array().is_none_or(|t| t.is_empty()) {
+    let started = || {
+        let out = rohan.hc(&["--json", "ls"]);
+        let list: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+        list["terminals"].as_array().is_some_and(|t| !t.is_empty())
+    };
+    while !started() {
         let ended = run.try_wait().unwrap();
         if ended.is_none() && start.elapsed() < std::time::Duration::from_secs(10) {
             std::thread::sleep(std::time::Duration::from_millis(20));
@@ -823,20 +828,21 @@ fn wait_started_there(s: &Session, rohan: &Session, run: &mut std::process::Chil
         let _ = run.kill();
         let _ = run.wait();
         let (out, err) = run_output(s);
-        let tail = |s: &Session| {
-            let log = s.log("core.log");
+        let tail = |session: &Session| {
+            let log = session.log("core.log");
             let lines: Vec<&str> = log.lines().collect();
             lines[lines.len().saturating_sub(40)..].join("\n")
         };
-        match ended {
-            Some(status) => panic!("the run there ended before it started ({status}): {err}{out}"),
-            None => panic!(
-                "timed out waiting for started there; the run so far: {out}{err}\n\
-                 --- core log here:\n{}\n--- core log on rohan:\n{}",
-                tail(s),
-                tail(rohan)
-            ),
-        }
+        let why = match ended {
+            Some(status) => format!("the run there ended before it started ({status})"),
+            None => "timed out waiting for started there".into(),
+        };
+        panic!(
+            "{why}\n--- run stdout:\n{out}\n--- run stderr:\n{err}\n\
+             --- core log here:\n{}\n--- core log on rohan:\n{}",
+            tail(s),
+            tail(rohan)
+        );
     }
 }
 
