@@ -814,12 +814,28 @@ fn run_output(s: &Session) -> (String, String) {
 
 fn wait_started_there(s: &Session, rohan: &Session, run: &mut std::process::Child) {
     let start = std::time::Instant::now();
-    let started = || {
-        let out = rohan.hc(&["--json", "ls"]);
-        let list: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
-        list["terminals"].as_array().is_some_and(|t| !t.is_empty())
-    };
-    while !started() {
+    let mut failed_probe = String::from("none");
+    loop {
+        let probe = rohan.hc(&["--json", "ls"]);
+        match serde_json::from_slice::<Value>(&probe.stdout) {
+            Ok(list) if probe.status.success() => {
+                if list["terminals"].as_array().is_some_and(|t| !t.is_empty()) {
+                    return;
+                }
+            }
+            parsed => {
+                let bad_json = match parsed {
+                    Err(e) if probe.status.success() => format!("bad json ({e}): "),
+                    _ => String::new(),
+                };
+                failed_probe = format!(
+                    "{}: {bad_json}{}{}",
+                    probe.status,
+                    String::from_utf8_lossy(&probe.stdout),
+                    String::from_utf8_lossy(&probe.stderr)
+                );
+            }
+        }
         let ended = run.try_wait().unwrap();
         if ended.is_none() && start.elapsed() < std::time::Duration::from_secs(10) {
             std::thread::sleep(std::time::Duration::from_millis(20));
@@ -838,7 +854,7 @@ fn wait_started_there(s: &Session, rohan: &Session, run: &mut std::process::Chil
             None => "timed out waiting for started there".into(),
         };
         panic!(
-            "{why}\n--- run stdout:\n{out}\n--- run stderr:\n{err}\n\
+            "{why}\n--- run stdout:\n{out}\n--- run stderr:\n{err}\n--- last failed ls on rohan:\n{failed_probe}\n\
              --- core log here:\n{}\n--- core log on rohan:\n{}",
             tail(s),
             tail(rohan)
