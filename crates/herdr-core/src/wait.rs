@@ -18,8 +18,8 @@ pub struct WaitSpec {
     /// End at once if this turn already ended (a wait right after a send).
     pub after_turn: Option<u64>,
     /// With `output`: also match what the program printed before the wait
-    /// began, as far back as its screen and kept history go. Read under the
-    /// lock that registers the watch, so no output falls between.
+    /// began: its screen and kept history, and the last 64 KiB it printed.
+    /// Read under the lock that registers the watch, so no output falls between.
     pub from_start: bool,
 }
 
@@ -158,7 +158,13 @@ impl Core {
                 st.output_watch.entry(id).or_default().push(out_tx.clone());
             }
             let printed = spec.output.is_some() && spec.from_start;
-            let seen = printed.then(|| self.screen_text(&st, id)).flatten().unwrap_or_default();
+            let seen = printed
+                .then(|| {
+                    let screen = self.screen_text(&st, id).unwrap_or_default();
+                    let relayed = st.relays.get(&id).map_or(String::new(), |r| strip(r.printed()));
+                    format!("{screen}\n{relayed}")
+                })
+                .unwrap_or_default();
             (st.reg.terminals.get(&id).cloned(), seen)
         };
         let _registered = Registered { core: self, id, events: tx, output: out_tx };

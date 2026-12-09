@@ -52,6 +52,20 @@ fn a_run_waiting_on_output_sees_what_it_printed_before_the_wait_began() {
 }
 
 #[test]
+fn a_wait_from_start_sees_a_ready_line_a_carriage_return_wrote_over() {
+    use serde_json::json;
+    let s = Session::new();
+    let t = s.json(&["run", "--bg", "sh", "-c", "printf 'READY\\rxxxxx\\n'; sleep 100"])["address"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    wait_until("printed", || text(&s, &t).contains("xxxxx"));
+    let params = json!({"terminal": t, "output": "READY", "from_start": true, "timeout": 2});
+    let reply = s.connect().call(1, "terminal.wait", params);
+    assert_eq!(reply["result"]["reason"], "output", "{reply}");
+}
+
+#[test]
 fn initial_display_answers_the_programs_first_color_query() {
     use serde_json::json;
     let s = Session::new();

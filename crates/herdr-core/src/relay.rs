@@ -46,7 +46,12 @@ pub struct Relay {
     query: u64,
     queries: Vec<(graphics::Key, std::sync::Arc<graphics::Query>)>,
     unanswered: Vec<u64>,
+    /// The latest bytes relayed: a wait on output printed before it began
+    /// matches them, which a later carriage return can't erase as it can the screen.
+    printed: Vec<u8>,
 }
+
+const PRINTED_MAX: usize = 64 * 1024;
 
 enum Seq {
     Pending,
@@ -54,6 +59,18 @@ enum Seq {
 }
 
 impl Relay {
+    /// Keeps up to the last 64 KiB relayed.
+    pub fn remember(&mut self, out: &[u8]) {
+        self.printed.extend_from_slice(out);
+        if self.printed.len() > PRINTED_MAX {
+            self.printed.drain(..self.printed.len() - PRINTED_MAX / 2);
+        }
+    }
+
+    pub fn printed(&self) -> &[u8] {
+        &self.printed
+    }
+
     /// In-band resize belongs to the viewer, which knows the pixel geometry.
     /// Ghostty also emits it when 2048 is enabled and when its screen resizes.
     pub fn take_responses(screen: &mut Screen) -> Vec<u8> {
