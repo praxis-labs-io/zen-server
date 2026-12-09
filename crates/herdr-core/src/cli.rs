@@ -386,7 +386,9 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
                 Some(false) => "it did not start working",
                 None => "it doesn't report status",
             };
-            let mut human = if p.enter {
+            let mut human = if r["queued"] == true {
+                "queued: it goes in once the person sends or clears their draft".to_string()
+            } else if p.enter {
                 format!("sent at turn {} ({status}); {started}", r["turn"])
             } else {
                 format!("pasted at turn {} ({status}); nothing was submitted", r["turn"])

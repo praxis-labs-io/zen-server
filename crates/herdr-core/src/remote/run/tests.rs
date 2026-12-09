@@ -57,6 +57,7 @@ fn a_call_an_older_core_would_misread_needs_its_feature() {
         needs_features(method, &params).into_iter().map(|(feature, _)| feature).collect()
     };
     assert_eq!(needs("terminal.send", json!({"text": "hi", "enter": false})), ["paste"]);
+    assert_eq!(needs("terminal.send", json!({"text": "hi", "queue": true})), ["queue"]);
     assert!(needs("terminal.send", json!({"text": "hi", "enter": true})).is_empty());
     assert!(needs("terminal.send", json!({"text": "hi"})).is_empty());
     assert_eq!(needs("terminal.run", json!({"line": "ls"})), ["shell"]);

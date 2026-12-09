@@ -544,6 +544,8 @@ Options:
       --if <STATUS>        Only type if the status is exactly this [possible values: idle, working]
       --wait               Then wait for the turn this send started
       --timeout <TIMEOUT>  With wait: seconds before it checks in (default: config, else 180)
+      --queue              When a person holds the program's prompt (a draft, recent keys, or a send already held for them): answer `queued` at once and type it once they send or clear their draft. A child's send to its blocked parent waits out the block; any other is dropped after 10 minutes blocked. With wait, answers once its turn ends instead
+      --set-aside <KEY>    With queue: a key that sets the person's draft aside (the agent puts it back), pressed once the draft wait has passed. Without it, a held send waits for the person
   -h, --help               Print help
 ```
 

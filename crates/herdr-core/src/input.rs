@@ -51,6 +51,8 @@ pub struct Gate {
     // The reply and its source expire when the core restarts.
     reply: Option<ReplyStart>,
     viewer: Option<(Weak<Conn>, u32)>,
+    /// The agent puts back a draft a held send set aside: held sends wait until then.
+    restored_until: Option<Instant>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -125,6 +127,27 @@ impl Gate {
             }
             _ => {}
         }
+    }
+
+    /// Whether a held send waits for this person: a draft, keys within `quiet`, or a draft coming back.
+    fn holds(&self, quiet: Duration) -> bool {
+        self.draft > 0
+            || self.last_human.is_some_and(|at| at.elapsed() < quiet)
+            || self.restored_until.is_some_and(|at| at > Instant::now())
+    }
+
+    /// How long until a held send may go in; None while only the person can
+    /// release it (a draft and no key to set it aside).
+    fn release(&self, quiet: Duration, draft: Duration, sets_aside: bool) -> Option<Duration> {
+        let restored = self.restored_until.map_or(Duration::ZERO, |at| at.saturating_duration_since(Instant::now()));
+        let Some(at) = self.last_human else { return Some(restored) };
+        let hold = match (self.draft > 0, sets_aside) {
+            (true, false) => return None,
+            (true, true) => quiet.max(draft),
+            (false, _) if self.draft_ended => PASTE_GAP,
+            (false, _) => quiet,
+        };
+        Some(hold.saturating_sub(at.elapsed()).max(restored))
     }
 
     /// Common CSI-u and Win32 press forms; other terminal sequences type no text.
@@ -324,6 +347,8 @@ pub enum Step {
     Write(Vec<u8>),
     Pause(Duration),
     EndDraft(Vec<u8>),
+    /// Sets the person's draft aside; the agent puts it back, so it still counts.
+    SetAside(Vec<u8>),
 }
 
 pub(crate) fn env_ms(var: &str, default: u64) -> Duration {
@@ -359,7 +384,7 @@ fn state_word(t: &Terminal) -> Option<String> {
 /// Typing into a blocked program would answer its dialog, which is not the
 /// caller's to answer, unless `force`. A question is its parent's to answer:
 /// the parent gave it the task it asks about.
-fn may_type(t: &Terminal, force: bool, caller: Option<&str>) -> Result<(), RpcError> {
+pub(crate) fn may_type(t: &Terminal, force: bool, caller: Option<&str>) -> Result<(), RpcError> {
     if force || state_word(t).as_deref() != Some("blocked") {
         return Ok(());
     }
@@ -455,7 +480,8 @@ impl Core {
                         let gate = st.gates.entry(id).or_default();
                         gate.busy = true;
                         let ends_draft = prepared.1.iter().any(|step| matches!(step, Step::EndDraft(_)));
-                        if submits || ends_draft {
+                        let sets_aside = prepared.1.iter().any(|step| matches!(step, Step::SetAside(_)));
+                        if (submits || ends_draft) && !sets_aside {
                             gate.draft = 0;
                             gate.reply = None;
                         }
@@ -487,7 +513,7 @@ impl Core {
                         self.changed.notify_waiters();
                     }
                 }
-                Step::Write(bytes) | Step::EndDraft(bytes) => {
+                Step::Write(bytes) | Step::EndDraft(bytes) | Step::SetAside(bytes) => {
                     if let Some(link) = self.lock().link(id) {
                         link.input(id, &bytes);
                     }
@@ -508,19 +534,22 @@ impl Core {
     /// typing. Refuses a blocked program (typing would answer its dialog) unless
     /// `force`, or it asks its parent, the caller, a question.
     pub async fn send(&self, id: u32, text: &str, how: Typing<'_>) -> Result<Sent, RpcError> {
-        self.send_message(id, text, how, false).await
+        self.send_message(id, text, how, false, None).await
     }
 
     pub(crate) async fn send_first_task(&self, id: u32, text: &str) -> Result<Sent, RpcError> {
-        self.send_message(id, text, Typing { force: false, only_if: None, enter: true, caller: None }, true).await
+        let how = Typing { force: false, only_if: None, enter: true, caller: None };
+        self.send_message(id, text, how, true, None).await
     }
 
+    /// `set_aside`: a key pressed first, to set the person's draft aside.
     async fn send_message(
         &self,
         id: u32,
         text: &str,
         Typing { force, only_if, enter, caller }: Typing<'_>,
         first_task: bool,
+        set_aside: Option<&str>,
     ) -> Result<Sent, RpcError> {
         if let Some(t) = self.lock().reg.terminals.get(&id) {
             t.check_program()?;
@@ -552,11 +581,15 @@ impl Core {
                 let gap = t.paste_gap_ms.map_or(PASTE_GAP, Duration::from_millis);
                 let bytes = paste(screen.dec_mode(2004), text);
                 let paste = if first_task { Step::FirstTask(bytes) } else { Step::Write(bytes) };
-                let steps = if enter {
-                    vec![Step::MarkTask, paste, Step::Pause(gap), Step::Write(submit)]
-                } else {
-                    vec![paste]
+                let mut steps = match set_aside {
+                    Some(key) => vec![Step::SetAside(crate::keys::encode(screen, key)?), Step::Pause(gap)],
+                    None => Vec::new(),
                 };
+                if enter {
+                    steps.extend([Step::MarkTask, paste, Step::Pause(gap), Step::Write(submit)]);
+                } else {
+                    steps.push(paste);
+                }
                 Ok(((word, t.turn, t.reported), steps))
             })
             .await?;
@@ -692,6 +725,9 @@ impl Core {
         tokio::time::timeout(Duration::from_secs(1), rx).await.ok().and_then(Result::ok).unwrap_or((-1, false))
     }
 }
+
+mod held;
+pub use held::Hold;
 
 #[cfg(test)]
 mod tests;

@@ -555,6 +555,19 @@ pub struct SendParams {
     /// With wait: seconds before it checks in (default: config, else 180).
     #[arg(long, value_parser = cli_seconds)]
     pub timeout: Option<f64>,
+    /// When a person holds the program's prompt (a draft, recent keys, or a send
+    /// already held for them): answer `queued` at once and type it once they send
+    /// or clear their draft. A child's send to its blocked parent waits out the
+    /// block; any other is dropped after 10 minutes blocked. With wait, answers
+    /// once its turn ends instead.
+    #[arg(long)]
+    #[serde(default)]
+    pub queue: bool,
+    /// With queue: a key that sets the person's draft aside (the agent puts it
+    /// back), pressed once the draft wait has passed. Without it, a held send
+    /// waits for the person.
+    #[arg(long, requires = "queue", value_name = "KEY")]
+    pub set_aside: Option<String>,
     /// Who is sending (`HC_TERMINAL_ID`, else the calling process's parent), so a
     /// bare wait from the same caller waits for this send's turn.
     #[arg(skip)]
@@ -577,6 +590,9 @@ pub struct SendResult {
     /// With `wait`: how that turn ended.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wait: Option<crate::wait::WaitResult>,
+    /// With `queue`: held for a person and not typed yet (status and turn are now's).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queued: Option<bool>,
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]

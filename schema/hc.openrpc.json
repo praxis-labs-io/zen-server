@@ -1233,6 +1233,13 @@
       },
       "SendResult": {
         "properties": {
+          "queued": {
+            "description": "With `queue`: held for a person and not typed yet (status and turn are now's).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "started": {
             "description": "Whether it went `working` within a few seconds; null when it doesn't\nreport status, so nobody can tell, or when nothing was submitted.",
             "type": [
@@ -2904,7 +2911,7 @@
       }
     },
     {
-      "description": "Paste text and press Enter after a person sends or clears their draft (at most 60 s since their last key), otherwise after ~3 s of quiet. Keys pressed during delivery are held, then delivered. With `enter: false`, only pastes. Refuses a blocked program unless `force`, or it asks a question and the caller is its parent.",
+      "description": "Paste text and press Enter after a person sends or clears their draft (at most 60 s since their last key), otherwise after ~3 s of quiet. Keys pressed during delivery are held, then delivered. With `enter: false`, only pastes. Refuses a blocked program unless `force`, or it asks a question and the caller is its parent. With `queue`, a send held for a person answers `queued` at once and goes in later; with `wait` too, one that never goes in fails `dropped`.",
       "errors": [
         {
           "code": -32000,
@@ -2968,6 +2975,13 @@
             "kind": "cancelled"
           },
           "message": "cancelled"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "dropped"
+          },
+          "message": "dropped"
         }
       ],
       "name": "terminal.send",
@@ -3019,6 +3033,28 @@
               }
             ],
             "description": "Only type if the status is exactly this."
+          }
+        },
+        {
+          "description": "When a person holds the program's prompt (a draft, recent keys, or a send\nalready held for them): answer `queued` at once and type it once they send\nor clear their draft. A child's send to its blocked parent waits out the\nblock; any other is dropped after 10 minutes blocked. With wait, answers\nonce its turn ends instead.",
+          "name": "queue",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "When a person holds the program's prompt (a draft, recent keys, or a send\nalready held for them): answer `queued` at once and type it once they send\nor clear their draft. A child's send to its blocked parent waits out the\nblock; any other is dropped after 10 minutes blocked. With wait, answers\nonce its turn ends instead.",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "With queue: a key that sets the person's draft aside (the agent puts it\nback), pressed once the draft wait has passed. Without it, a held send\nwaits for the person.",
+          "name": "set_aside",
+          "required": false,
+          "schema": {
+            "description": "With queue: a key that sets the person's draft aside (the agent puts it\nback), pressed once the draft wait has passed. Without it, a held send\nwaits for the person.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         {

@@ -87,6 +87,8 @@ fn needs_features(method: &str, params: &Value) -> Vec<(&'static str, &'static s
         (run && !params["output"].is_null(), ("run_output", "wait on a run's output")),
         // An older core ignores `enter` and presses it.
         (method == "terminal.send" && params["enter"] == false, ("paste", "paste without pressing Enter")),
+        // An older core ignores `queue` and holds the call until the person's draft ends.
+        (method == "terminal.send" && params["queue"] == true, ("queue", "queue a send for a person")),
     ]
     .into_iter()
     .filter_map(|(needed, feature)| needed.then_some(feature))
