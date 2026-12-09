@@ -169,8 +169,8 @@ fn at_shell(root: &Foreground, started: &[String], shell: Option<&[String]>) -> 
     let args = || root.argv.iter().skip(1);
     let is_shell = |shell: &[String]| {
         let started_as_shell = started == shell
-            && root.argv.first() == shell.first()
-            && args().all(|arg| arg.is_empty() || started.contains(arg));
+            && root.argv.len() == shell.len()
+            && root.argv.iter().zip(shell).all(|(now, was)| now == was || now.is_empty());
         (root.argv == shell || started_as_shell) && !args().any(|arg| runs_command(arg))
     };
     shell.is_some_and(is_shell) || shell_root(root)
@@ -285,6 +285,8 @@ mod tests {
         assert!(at_shell(&root(&["/bin/csh", ""]), &shell, Some(&shell)), "tcsh blanks its -l");
         assert!(!at_shell(&root(&["/bin/csh", "-c", "agent"]), &shell, Some(&shell)));
         assert!(!at_shell(&root(&["/bin/csh", "agent.csh"]), &shell, Some(&shell)), "a script runs");
+        let rcfile: Vec<String> = ["bash", "--rcfile", "/tmp/init", "-i"].map(String::from).into();
+        assert!(!at_shell(&root(&["bash", "/tmp/init"]), &rcfile, Some(&rcfile)), "a start argument runs as a script");
     }
 
     #[test]
