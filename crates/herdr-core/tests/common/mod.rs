@@ -153,7 +153,11 @@ impl Session {
 }
 
 impl Drop for Session {
+    /// A session posing as a box without hc has no `bin`, yet `machine add` may have started its core.
     fn drop(&mut self) {
+        if !self.bin.exists() {
+            self.bin = BIN.into();
+        }
         // Bring the core up (it adopts the holder's terminals), then stop everything.
         // Never panic here: a panic during cleanup aborts every other test's cleanup.
         let _ = self.try_hc(&["server", "status"]);
