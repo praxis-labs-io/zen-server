@@ -2955,6 +2955,16 @@
             "description": "The terminal: `t7`, a name, or `machine/t7`.",
             "type": "string"
           }
+        },
+        {
+          "description": "With `resumed`: a person typed into it before the line dropped, so it\nkeeps that precedence over viewers never typed into.",
+          "name": "typed",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "With `resumed`: a person typed into it before the line dropped, so it\nkeeps that precedence over viewers never typed into.",
+            "type": "boolean"
+          }
         }
       ],
       "result": {

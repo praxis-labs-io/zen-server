@@ -151,8 +151,9 @@ blocks, works again after a block, hits an error or exits; inspect its screen.
 
 API clients that already know a terminal's pane size can pass `size: {cols, rows}`
 to `terminal.run` (both positive). It applies before the program starts. Omit it
-for the unchanged configured headless size (default 200×120); later viewers
-still resize the terminal normally. `display: {fg, bg, cursor, cell, palette}` (as in
+for the unchanged configured headless size (default 200×120). After that the
+viewer typed into last sets the size, among viewers whose terminal is on screen
+(`shown`, default true); resizing or focusing a viewer never takes it. `display: {fg, bg, cursor, cell, palette}` (as in
 `terminal.attach`) likewise answers the program's color, palette and cell-size queries
 from its start, before any viewer attaches.
 

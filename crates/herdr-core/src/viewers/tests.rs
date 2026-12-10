@@ -40,6 +40,7 @@ fn request(observe: bool, resize_notifications: bool, size: (u16, u16)) -> Attac
         size,
         display: Display::default(),
         resumed: false,
+        typed: false,
         shown: true,
     }
 }
@@ -235,6 +236,33 @@ fn a_terminal_no_viewer_shows_keeps_its_size() {
     assert_eq!(size_of(&core, id), (90, 20), "the shown one left, a hidden one stays");
     core.detach(&a, Some(ach));
     assert_eq!(size_of(&core, id), core.headless(), "no viewer: headless");
+    drop(core);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_viewer_typed_into_before_a_dropped_line_keeps_leading_over_one_only_shown() {
+    let (core, id, root) = core_with_terminal();
+    let resumed = |typed, size| AttachRequest { resumed: true, typed, ..request(false, false, size) };
+    let typed = Arc::new(Conn::default());
+    core.attach(&typed, id, resumed(true, (100, 30))).unwrap();
+    let shown = Arc::new(Conn::default());
+    let channel = core.attach(&shown, id, resumed(false, (120, 40))).unwrap();
+    core.viewer_shown(&shown, channel, false);
+    core.viewer_shown(&shown, channel, true);
+    assert_eq!(size_of(&core, id), (100, 30));
+    drop(core);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn an_observer_resized_is_painted_at_its_own_width() {
+    let (core, id, root) = core_with_terminal();
+    let observer = Arc::new(Conn::default());
+    let channel = core.attach(&observer, id, request(true, false, (40, 6))).unwrap();
+    core.viewer_resize(&observer, channel, 60, 8);
+    assert_eq!(core.lock().viewers[&id][0].size, (60, 8));
+    assert_eq!(size_of(&core, id), (80, 24), "an observer never sizes the terminal");
     drop(core);
     std::fs::remove_dir_all(root).unwrap();
 }

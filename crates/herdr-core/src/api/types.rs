@@ -477,6 +477,11 @@ pub struct AttachParams {
     #[arg(skip)]
     #[serde(default)]
     pub resumed: bool,
+    /// With `resumed`: a person typed into it before the line dropped, so it
+    /// keeps that precedence over viewers never typed into.
+    #[arg(skip)]
+    #[serde(default)]
+    pub typed: bool,
     /// Its terminal is on the viewer's screen (default true). A hidden viewer
     /// never sets the size; SHOWN frames change it later.
     #[arg(skip = true)]

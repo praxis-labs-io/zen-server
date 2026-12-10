@@ -41,7 +41,7 @@ pub struct Viewer {
     size: (u16, u16),
     /// Whether its terminal is on its screen: a hidden viewer never sets the size.
     shown: bool,
-    /// When a person last typed or pasted into it; None since it came back after a dropped line.
+    /// When a person last typed or pasted into it; the core's start for one typed into before a dropped line.
     typed_at: Option<Instant>,
     /// When it last came on screen; None since it came back after a dropped line.
     shown_at: Option<Instant>,
@@ -84,6 +84,7 @@ pub struct AttachRequest {
     pub size: (u16, u16),
     pub display: Display,
     pub resumed: bool,
+    pub typed: bool,
     pub shown: bool,
 }
 
@@ -111,7 +112,7 @@ impl Core {
             repaint_pending: false,
             size: req.size,
             shown: req.shown,
-            typed_at: None,
+            typed_at: (req.resumed && req.typed).then_some(self.started),
             shown_at: (req.shown && !req.resumed).then(Instant::now),
             display: req.display,
             recovering,
@@ -364,9 +365,11 @@ impl Core {
     /// A viewer's new size: the terminal takes it only while that viewer leads.
     pub fn viewer_resize(&self, conn: &Arc<Conn>, channel: u32, cols: u16, rows: u16) {
         let mut st = self.lock();
-        let Some((id, v)) = Self::viewer(&mut st, conn, channel).filter(|(_, v)| !v.observe) else { return };
+        let Some((id, v)) = Self::viewer(&mut st, conn, channel) else { return };
         v.size = (cols, rows);
-        self.apply_size(&mut st, id);
+        if !v.observe {
+            self.apply_size(&mut st, id);
+        }
     }
 
     /// A viewer's terminal came on its screen or left it.
