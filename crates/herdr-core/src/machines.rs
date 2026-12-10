@@ -320,7 +320,7 @@ fn is_windows(target: &str) -> bool {
 const WINDOWS_HC: &str = r".\AppData\Local\Programs\herdr-core\herdr-core.exe";
 
 /// The pipe to the core there: `herdr-core connect`, found on PATH, else in
-/// ~/.local/bin, else inside the host app on a Mac. On Windows, whose shell may be cmd or PowerShell, one line
+/// ~/.local/bin, else inside the host app or its dev build on a Mac. On Windows, whose shell may be cmd or PowerShell, one line
 /// both read alike; the installer put hc on PATH. Never prompts: a login a
 /// person must type fails fast.
 fn pipe(

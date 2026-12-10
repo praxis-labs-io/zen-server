@@ -74,10 +74,9 @@ pub fn serves_from_app(session: Option<&str>) -> Option<String> {
     })
 }
 
-/// Ok only when `exit`, what `serves_from_app()` exited with on `target`,
-/// says its server is not an app's. `app_managed` naming the app around
-/// `served` (its last stdout line) when it is, `install_failed` naming `why`
-/// (its last stderr line) on any other exit.
+/// Ok when `exit`, from `serves_from_app()` on `target`, says its server is in no app.
+/// `app_managed` naming the app around `served`, its last stdout line, when it is;
+/// `install_failed` naming `why`, its last stderr line, on any other exit.
 pub fn not_app(target: &str, exit: Option<i32>, served: &str, why: &str) -> Result<(), RpcError> {
     let app = HOST_APP.trim_end_matches(".app");
     match exit {
@@ -96,7 +95,7 @@ pub fn not_app(target: &str, exit: Option<i32>, served: &str, why: &str) -> Resu
         _ => Err(RpcError::new(
             "install_failed",
             format!(
-                "could not check whether {target} runs the server inside {app}: {}",
+                "could not check whether {target} runs the server inside {app} or {app} Dev: {}",
                 match (why, exit) {
                     ("", Some(code)) => format!("the check exited {code}"),
                     ("", None) => "the check was stopped by a signal".to_string(),
