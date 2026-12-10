@@ -23,12 +23,13 @@ pub struct Battery {
 }
 
 /// `keep-awake-battery-stop` in a host app config: a valid line replaces the
-/// one before it, an invalid one is ignored, `never` means no stop.
+/// one before it, an invalid one is ignored, `never` means no stop. A `#` at
+/// the start of a line or after a space starts a comment, as the app reads it.
 pub fn stop_in(config: &str) -> Option<u8> {
     config
         .lines()
         .rev()
-        .filter_map(|line| line.split_once('='))
+        .filter_map(|line| without_comment(line).split_once('='))
         .filter(|(key, _)| key.trim() == "keep-awake-battery-stop")
         .filter_map(|(_, value)| match value.trim() {
             "never" => Some(None),
@@ -36,6 +37,17 @@ pub fn stop_in(config: &str) -> Option<u8> {
         })
         .next()
         .unwrap_or(Some(DEFAULT_STOP))
+}
+
+fn without_comment(line: &str) -> &str {
+    let mut after_space = true;
+    for (at, c) in line.char_indices() {
+        if c == '#' && after_space {
+            return &line[..at];
+        }
+        after_space = c.is_whitespace();
+    }
+    line
 }
 
 /// The charge when the machine runs on battery below `stop`.
@@ -160,6 +172,9 @@ mod tests {
         assert_eq!(stop_in("keep-awake-battery-stop=5\nkeep-awake-battery-stop = 7"), Some(5));
         assert_eq!(stop_in("keep-awake-battery-stop = never"), None);
         assert_eq!(stop_in("# keep-awake-battery-stop = 20"), Some(10), "a comment sets nothing");
+        assert_eq!(stop_in("keep-awake-battery-stop = 20 # never | 5 | 10 | 20"), Some(20));
+        assert_eq!(stop_in("keep-awake-battery-stop = 5\t# after a tab"), Some(5));
+        assert_eq!(stop_in("keep-awake-battery-stop = 20#x"), Some(10), "a # inside a value");
     }
 
     #[test]
