@@ -32,9 +32,10 @@ pub struct Session {
 impl Session {
     pub fn new() -> Session {
         static N: AtomicU32 = AtomicU32::new(0);
-        static WATCHDOG: std::sync::Once = std::sync::Once::new();
+        static RUN_START: std::sync::Once = std::sync::Once::new();
         // A hung test should fail in seconds, not stall the suite.
-        WATCHDOG.call_once(|| {
+        RUN_START.call_once(|| {
+            sweep_killed_runs();
             std::thread::spawn(|| {
                 // Allow slower hosts the same budget as CI; keep an override for hang diagnosis.
                 let limit = std::env::var("HC_TEST_WATCHDOG_S").ok().and_then(|s| s.parse().ok()).unwrap_or(120);
@@ -159,15 +160,15 @@ impl Drop for Session {
         let _ = self.try_hc(&["server", "stop"]);
         // Anything still running from this session is a bug; never leave it behind.
         let mut leaks = Vec::new();
-        let ours = format!("XDG_STATE_HOME={}\0", self.root.join("state").display());
+        let ours = format!("{}/", self.root.display());
         // A process in the act of exiting is not a leak: give stragglers a moment.
         let start = Instant::now();
         while !procs_with(&ours).is_empty() && start.elapsed() < Duration::from_secs(2) {
             std::thread::sleep(Duration::from_millis(50));
         }
         for pid in procs_with(&ours) {
-            let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-            let cmdline = String::from_utf8_lossy(&cmdline).replace('\0', " ");
+            let cmdline = Command::new("ps").args(["-o", "command=", "-p", &pid.to_string()]).output();
+            let cmdline = cmdline.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
             let test = std::thread::current().name().unwrap_or("?").to_string();
             let note = format!("LEAK in {test}: pid {pid} ({}) still running after server stop\n", cmdline.trim());
             eprint!("{note}");
@@ -212,25 +213,113 @@ impl Conn {
     }
 }
 
-/// Processes (other than us) whose environment mentions `needle`. Linux
-/// only: macOS shows no other process's environment (`ps -E` prints none,
-/// checked on macOS 27), so there the leak check finds nothing; the ghost
-/// tests are what cover leftovers on macOS.
-fn procs_with(needle: &str) -> Vec<i32> {
-    if cfg!(target_os = "macos") {
-        return Vec::new();
-    }
+/// Processes (other than us) whose environment or, on macOS, open files
+/// mention `needle`. Not arguments: a script names other sessions' folders.
+/// macOS hides the environment of its own binaries (`/bin/sh`), and a core
+/// launchd starts gets its environment only after exec: its open logs name its folder.
+pub fn procs_with(needle: &str) -> Vec<i32> {
     let me = std::process::id() as i32;
-    std::fs::read_dir("/proc")
-        .expect("the leak check needs /proc")
-        .flatten()
-        .filter_map(|e| {
-            let pid: i32 = e.file_name().to_string_lossy().parse().ok()?;
-            let env = std::fs::read(e.path().join("environ")).ok()?;
-            let hit = env.windows(needle.len()).any(|w| w == needle.as_bytes());
-            (hit && pid != me).then_some(pid)
-        })
-        .collect()
+    let mentions = |pid: i32| env_and_files(pid).windows(needle.len()).any(|w| w == needle.as_bytes());
+    all_pids().into_iter().filter(|&pid| pid != me && mentions(pid)).collect()
+}
+
+#[cfg(target_os = "linux")]
+fn all_pids() -> Vec<i32> {
+    let proc = std::fs::read_dir("/proc").expect("the leak check needs /proc");
+    proc.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect()
+}
+
+#[cfg(target_os = "linux")]
+fn env_and_files(pid: i32) -> Vec<u8> {
+    std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default()
+}
+
+#[cfg(target_os = "macos")]
+fn all_pids() -> Vec<i32> {
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    let mut pids = vec![0i32; count.max(0) as usize + 256];
+    let size = (pids.len() * size_of::<i32>()) as libc::c_int;
+    let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size) };
+    pids.truncate(count.max(0) as usize);
+    pids
+}
+
+/// `KERN_PROCARGS2` is argc, the executable's path, padding, then argv and the environment.
+#[cfg(target_os = "macos")]
+fn env_and_files(pid: i32) -> Vec<u8> {
+    let mut max: libc::c_int = 0;
+    let mut len = size_of::<libc::c_int>();
+    let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
+    unsafe { libc::sysctl(mib.as_mut_ptr(), 2, (&raw mut max).cast(), &mut len, std::ptr::null_mut(), 0) };
+    let mut text = vec![0u8; max.max(0) as usize];
+    let mut len = text.len();
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let read =
+        unsafe { libc::sysctl(mib.as_mut_ptr(), 3, text.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) };
+    text.truncate(if read == 0 { len } else { 0 });
+    let argc = text.first_chunk::<4>().map_or(0, |n| i32::from_ne_bytes(*n).max(0) as usize);
+    let mut strings = text.get(4..).unwrap_or_default().split(|b| *b == 0).filter(|s| !s.is_empty());
+    let env_start = strings.nth(argc + 1).map_or(text.len(), |s| s.as_ptr() as usize - text.as_ptr() as usize);
+    let mut env = text.split_off(env_start);
+    env.extend(open_paths(pid));
+    env
+}
+
+/// The paths of `pid`'s open files, each also without the `/private` that
+/// macOS puts before `/var` and `/tmp`.
+#[cfg(target_os = "macos")]
+fn open_paths(pid: i32) -> Vec<u8> {
+    #[repr(C)]
+    struct VnodeFdInfoWithPath {
+        file: [u8; 24],
+        vnode: libc::vnode_info_path,
+    }
+    const PROC_PIDFDVNODEPATHINFO: libc::c_int = 2;
+    let fd_size = size_of::<libc::proc_fdinfo>();
+    let size = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+    let mut fds = vec![libc::proc_fdinfo { proc_fd: 0, proc_fdtype: 0 }; size.max(0) as usize / fd_size + 16];
+    let size = (fds.len() * fd_size) as libc::c_int;
+    let size = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, fds.as_mut_ptr().cast(), size) };
+    fds.truncate(size.max(0) as usize / fd_size);
+    let mut text = Vec::new();
+    for fd in fds.iter().filter(|fd| fd.proc_fdtype == libc::PROX_FDTYPE_VNODE as u32) {
+        let mut info: VnodeFdInfoWithPath = unsafe { std::mem::zeroed() };
+        let size = size_of::<VnodeFdInfoWithPath>() as libc::c_int;
+        let flavor = PROC_PIDFDVNODEPATHINFO;
+        if unsafe { libc::proc_pidfdinfo(pid, fd.proc_fd, flavor, (&raw mut info).cast(), size) } != size {
+            continue;
+        }
+        let path = unsafe { std::ffi::CStr::from_ptr(info.vnode.vip_path.as_ptr().cast()) }.to_bytes();
+        for path in [path, path.strip_prefix(b"/private").unwrap_or_default()] {
+            text.extend(path);
+            text.push(0);
+        }
+    }
+    text
+}
+
+/// Ends what killed test runs left behind: for every `hc-test-<pid>-<n>`
+/// folder whose run `<pid>` is gone, the processes that mention it, then the
+/// folder. A live run's folders, another checkout's included, stay.
+pub fn sweep_killed_runs() {
+    for entry in std::fs::read_dir(test_tmp()).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some((run, n)) = name.strip_prefix("hc-test-").and_then(|rest| rest.split_once('-')) else { continue };
+        let (Ok(run), Ok(_)) = (run.parse::<i32>(), n.parse::<u32>()) else { continue };
+        if process_exists(run) {
+            continue;
+        }
+        for pid in procs_with(&format!("{}/", entry.path().display())) {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        let _ = std::fs::remove_dir_all(entry.path());
+    }
+}
+
+/// Whether `pid` is running, someone else's included.
+fn process_exists(pid: i32) -> bool {
+    let alive = unsafe { libc::kill(pid, 0) } == 0;
+    alive || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 /// The env that points `local`'s core at a fake `ssh`: a target containing a host's name
