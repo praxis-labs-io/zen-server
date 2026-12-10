@@ -101,14 +101,19 @@ impl Gate {
         }
     }
 
-    /// Submitting input also waits for the draft, bounded since the last human key.
+    /// Submitting input also waits for the draft, bounded since the last human
+    /// key, and for a draft a held send set aside to come back.
     fn wait(&self, quiet: Duration, submits: bool, draft: Duration) -> Duration {
-        let Some(at) = self.last_human else { return Duration::ZERO };
+        let restored = self
+            .restored_until
+            .filter(|_| submits)
+            .map_or(Duration::ZERO, |at| at.saturating_duration_since(Instant::now()));
+        let Some(at) = self.last_human else { return restored };
         if submits && self.draft_ended {
-            return PASTE_GAP.saturating_sub(at.elapsed());
+            return PASTE_GAP.saturating_sub(at.elapsed()).max(restored);
         }
         let hold = if submits && self.draft > 0 { quiet.max(draft) } else { quiet };
-        hold.saturating_sub(at.elapsed())
+        hold.saturating_sub(at.elapsed()).max(restored)
     }
 
     fn key(&mut self, code: u32, modifiers: u32) {

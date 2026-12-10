@@ -235,3 +235,14 @@ async fn a_held_send_goes_back_to_waiting_when_a_draft_appears_before_it_types()
     drop(core);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn a_submit_waits_for_a_set_aside_draft_to_come_back() {
+    let mut gate = Gate { restored_until: Some(Instant::now() + Duration::from_secs(5)), ..Gate::default() };
+    let draft = Duration::from_secs(60);
+    assert!(gate.wait(quiet(), true, draft) > Duration::from_secs(4), "with no key from the person");
+    gate.viewer(b"x", true);
+    gate.viewer(b"\r", true);
+    assert!(gate.wait(quiet(), true, draft) > Duration::from_secs(4), "after the person's draft ended");
+    assert_eq!(gate.wait(Duration::ZERO, false, draft), Duration::ZERO, "a paste alone doesn't wait for it");
+}
