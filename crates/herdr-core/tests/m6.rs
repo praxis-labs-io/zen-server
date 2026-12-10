@@ -141,6 +141,39 @@ fn the_parent_comes_from_the_caller_or_flags() {
 }
 
 #[test]
+fn a_parent_answers_its_childs_question_without_force_and_nobody_else_does() {
+    let s = session();
+    let p = run(&s, &[], "sleep 100");
+    let other = run(&s, &[], "sleep 100");
+    let body = |kind: &str| format!("r state=blocked:kind={kind}; stty -echo; while read -r l; do echo got:$l; done");
+    let asks = run(&s, &["--parent", &p], &body("question"));
+    let permits = run(&s, &["--parent", &p], &body("permission"));
+    for kid in [&asks, &permits] {
+        wait_until("blocked", || get(&s, kid)["status"]["state"] == "blocked");
+    }
+    let refused = |from: Option<&str>, args: &[&str]| {
+        let mut cmd = s.cmd();
+        if let Some(t) = from {
+            cmd.env("HC_TERMINAL_ID", t);
+        }
+        let out = cmd.args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(9), "{args:?} from {from:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    for from in [None, Some(other.as_str()), Some(asks.as_str())] {
+        refused(from, &["send", &asks, "stranger"]);
+        refused(from, &["keys", &asks, "s", "enter"]);
+    }
+    refused(Some(&p), &["send", &permits, "allow"]);
+    refused(Some(&p), &["keys", &permits, "y", "enter"]);
+    hc_in(&s, &p, &["send", &asks, "answer"]);
+    hc_in(&s, &p, &["keys", &asks, "k", "enter"]);
+    wait_until("answers", || text(&s, &asks).contains("got:answer") && text(&s, &asks).contains("got:k"));
+    let screen = text(&s, &asks);
+    assert!(!screen.contains("stranger") && !screen.contains("got:s"), "{screen}");
+    assert!(!text(&s, &permits).contains("got:"), "the parent answered a permission prompt");
+}
+
+#[test]
 fn children_end_with_their_parent_unless_they_asked_to_outlive_it() {
     let s = session();
     let p = run(&s, &[], "sleep 100");

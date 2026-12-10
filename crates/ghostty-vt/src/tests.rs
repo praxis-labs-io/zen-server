@@ -2,6 +2,14 @@
 use super::*;
 
 #[test]
+fn a_paste_is_encoded_as_ghostty_pastes_it() {
+    assert_eq!(paste("hi", true), b"\x1b[200~hi\x1b[201~");
+    assert_eq!(paste("a\nb", false), b"a\rb", "unbracketed, a newline is Enter");
+    assert_eq!(paste("a\nb", true), b"\x1b[200~a\nb\x1b[201~");
+    assert_eq!(paste("a\x1b[201~b\x03", true), b"\x1b[200~a [201~b \x1b[201~", "it cannot end early");
+}
+
+#[test]
 fn continuation_restores_split_sequences_and_long_strings_resume_at_ground() {
     for prefix in [b"\x1b_Gm=1;AAAA".as_slice(), b"\x1b]2;title", b"\x1bP+q544", b"\x1b[31", b"\xf0\x9f"] {
         let mut screen = Terminal::new(80, 24, 1 << 20);

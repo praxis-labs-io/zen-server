@@ -1,0 +1,262 @@
+//! `send --queue`: a send held for a person answers `queued` at once and goes
+//! in once they send or clear their draft, in order, and is dropped when it
+//! never can.
+
+#![cfg(unix)] // Windows: tests/windows.rs
+
+mod common;
+
+use common::framed::Viewer;
+use common::*;
+use serde_json::json;
+use std::time::{Duration, Instant};
+
+fn session() -> Session {
+    let mut s = Session::new();
+    for (var, ms) in [
+        ("HC_QUIET_MS", "600"),
+        ("HC_STARTED_MS", "300"),
+        ("HC_DRAFT_MS", "1500"),
+        ("HC_RESTORE_MS", "1200"),
+        ("HC_BLOCKED_HOLD_MS", "1000"),
+    ] {
+        s.env.push((var.into(), ms.into()));
+    }
+    s
+}
+
+/// An agent that reports `state`, then prints each byte it reads in hex; once
+/// the file `after` appears in the session root, it reports `then`.
+fn agent(s: &Session, extra: &[&str], state: &str, after: Option<(&str, &str)>) -> String {
+    let r = |state: &str| format!("printf '\\033]7501;state={state}\\033\\\\'");
+    let later = after.map_or(String::new(), |(file, then)| {
+        let file = s.root.join(file).display().to_string();
+        format!("( while [ ! -e {file} ]; do sleep 0.05; done; {} ) & ", r(then))
+    });
+    let body = format!("{}; {later}{BYTES}", r(state));
+    let mut args = vec!["run", "--bg"];
+    args.extend_from_slice(extra);
+    args.extend(["sh", "-c", body.as_str()]);
+    let t = s.json(&args)["address"].as_str().unwrap().to_string();
+    let word = state.split(':').next().unwrap();
+    wait_until("it reports", || get(s, &t)["status"]["state"] == word);
+    t
+}
+
+/// The bytes the agent has read, in order, as hex.
+fn read(s: &Session, t: &str) -> Vec<String> {
+    text(s, t).split_whitespace().map(String::from).collect()
+}
+
+fn queue(s: &Session, t: &str, text: &str, extra: &[&str]) -> serde_json::Value {
+    let mut args = vec!["send", "--queue"];
+    args.extend_from_slice(extra);
+    args.extend([t, text]);
+    s.json(&args)
+}
+
+#[test]
+fn a_held_send_answers_queued_at_once_and_goes_in_once_the_person_sends() {
+    let s = session();
+    let t = agent(&s, &[], "idle", None);
+    let r = queue(&s, &t, "a", &[]);
+    assert!(r["queued"].is_null(), "nobody holds it: {r}");
+    wait_until("a goes in", || read(&s, &t).starts_with(&["61".into(), "0d".into()]));
+
+    let mut person = Viewer::attach(&s, &t, 80, 24, json!({}));
+    person.typed(b"hey");
+    wait_until("the draft", || read(&s, &t).len() == 5);
+    let asked = Instant::now();
+    let r = queue(&s, &t, "x", &[]);
+    assert!(asked.elapsed() < Duration::from_millis(500), "answered after {:?}", asked.elapsed());
+    assert_eq!(r["queued"], true, "{r}");
+    let r = queue(&s, &t, "z", &[]);
+    assert_eq!(r["queued"], true, "a send behind a held one is held too: {r}");
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(read(&s, &t).len(), 5, "typed into the draft past the draft wait");
+    person.typed(b"\r");
+    wait_until("both go in, in order", || read(&s, &t)[5..] == ["0d", "78", "0d", "7a", "0d"]);
+}
+
+#[test]
+fn a_held_send_sets_a_draft_aside_with_its_key_and_waits_for_it_to_come_back() {
+    let s = session();
+    let t = agent(&s, &[], "idle", None);
+    let mut person = Viewer::attach(&s, &t, 80, 24, json!({}));
+    person.typed(b"hey");
+    wait_until("the draft", || read(&s, &t).len() == 3);
+    let typed = Instant::now();
+    for text in ["x", "z"] {
+        assert_eq!(queue(&s, &t, text, &["--set-aside", "ctrl+s"])["queued"], true);
+    }
+    wait_until("x goes in", || read(&s, &t).len() >= 6);
+    assert!(typed.elapsed() >= Duration::from_millis(1400), "set aside after {:?}", typed.elapsed());
+    let first = Instant::now();
+    assert_eq!(read(&s, &t)[3..6], ["13", "78", "0d"]);
+    wait_until("z goes in", || read(&s, &t).len() >= 9);
+    assert!(first.elapsed() >= Duration::from_millis(1000), "z went in {:?} after x", first.elapsed());
+    assert_eq!(read(&s, &t)[6..9], ["13", "7a", "0d"]);
+}
+
+#[test]
+fn a_held_send_typed_before_its_timeout_answers_as_sent() {
+    let mut s = session();
+    s.env.retain(|(var, _)| var != "HC_STARTED_MS");
+    s.env.push(("HC_STARTED_MS".into(), "3000".into()));
+    let t = agent(&s, &[], "idle", None);
+    let mut person = Viewer::attach(&s, &t, 80, 24, json!({}));
+    person.typed(b"hey");
+    wait_until("the draft", || read(&s, &t).len() == 3);
+    let mut conn = s.connect();
+    let held = json!({"terminal": t, "text": "x", "queue": true, "wait": true, "timeout": 1.5});
+    let waiting = std::thread::spawn(move || conn.call(1, "terminal.send", held));
+    std::thread::sleep(Duration::from_millis(300));
+    person.typed(b"\r");
+    wait_until("x goes in", || read(&s, &t)[3..] == ["0d", "78", "0d"]);
+    let reply = waiting.join().unwrap();
+    assert!(reply["result"]["queued"].is_null(), "typed, yet answered as pending: {reply}");
+    assert_eq!(reply["result"]["wait"]["reason"], "not_started", "{reply}");
+}
+
+#[test]
+fn a_held_send_frees_its_place_once_typed() {
+    let mut s = session();
+    s.env.retain(|(var, _)| var != "HC_STARTED_MS");
+    s.env.push(("HC_STARTED_MS".into(), "3000".into()));
+    let t = agent(&s, &[], "idle", None);
+    let mut person = Viewer::attach(&s, &t, 80, 24, json!({}));
+    person.typed(b"hey");
+    wait_until("the draft", || read(&s, &t).len() == 3);
+    assert_eq!(queue(&s, &t, "x", &[])["queued"], true);
+    person.typed(b"\r");
+    wait_until("x goes in", || read(&s, &t).len() >= 6);
+    std::thread::sleep(Duration::from_millis(700));
+    let r = queue(&s, &t, "z", &[]);
+    assert!(r["queued"].is_null(), "held behind a send already typed: {r}");
+}
+
+#[test]
+fn a_plain_send_waits_its_whole_timeout_for_the_turn_after_a_draft_held_it() {
+    let s = session();
+    let r = |state: &str| format!("printf '\\033]7501;state={state}\\033\\\\'");
+    let body = format!("{}; while read l; do {}; sleep 0.5; {}; done", r("idle"), r("working"), r("idle"));
+    let t = s.json(&["run", "--bg", "sh", "-c", &body])["address"].as_str().unwrap().to_string();
+    wait_until("it reports", || get(&s, &t)["status"]["state"] == "idle");
+    let mut person = Viewer::attach(&s, &t, 80, 24, json!({}));
+    person.typed(b"hey");
+    let reply = s.connect().call(1, "terminal.send", json!({"terminal": t, "text": "x", "wait": true, "timeout": 1}));
+    assert_eq!(reply["result"]["wait"]["reason"], "status", "the draft wait ate the turn's budget: {reply}");
+}
+
+#[test]
+fn a_held_send_waited_on_answers_queued_at_its_timeout_and_still_goes_in() {
+    let s = session();
+    let t = agent(&s, &[], "idle", None);
+    let mut person = Viewer::attach(&s, &t, 80, 24, json!({}));
+    person.typed(b"hey");
+    wait_until("the draft", || read(&s, &t).len() == 3);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut conn = s.connect();
+    let held = json!({"terminal": t, "text": "x", "queue": true, "wait": true, "timeout": 1});
+    std::thread::spawn(move || tx.send(conn.call(1, "terminal.send", held)));
+    let reply = rx.recv_timeout(Duration::from_secs(5)).expect("the wait outlived its timeout");
+    assert_eq!(reply["result"]["queued"], true, "{reply}");
+    assert_eq!(reply["result"]["wait"]["reason"], "timeout", "{reply}");
+    person.typed(b"\r");
+    wait_until("x goes in", || read(&s, &t)[3..] == ["0d", "78", "0d"]);
+}
+
+#[test]
+fn a_paste_without_enter_leaves_the_persons_draft_held() {
+    let s = session();
+    let t = agent(&s, &[], "idle", None);
+    let mut person = Viewer::attach(&s, &t, 80, 24, json!({}));
+    person.typed(b"hey");
+    wait_until("the draft", || read(&s, &t).len() == 3);
+    s.json(&["send", "--no-enter", &t, "p"]);
+    assert_eq!(read(&s, &t)[3..], ["70"]);
+    assert_eq!(queue(&s, &t, "x", &[])["queued"], true, "the draft is still there, under the paste");
+}
+
+#[test]
+fn a_held_send_is_dropped_when_its_agent_stays_blocked() {
+    let s = session();
+    let t = agent(&s, &[], "idle", Some(("block", "blocked:kind=permission")));
+    let mut person = Viewer::attach(&s, &t, 80, 24, json!({}));
+    person.typed(b"\x1b[A");
+    assert_eq!(queue(&s, &t, "x", &[])["queued"], true);
+    let waiting = {
+        let mut conn = s.connect();
+        let t = t.clone();
+        std::thread::spawn(move || {
+            conn.call(1, "terminal.send", json!({"terminal": t, "text": "z", "queue": true, "wait": true}))
+        })
+    };
+    std::thread::sleep(Duration::from_millis(200));
+    touch(&s, "block");
+    let reply = waiting.join().unwrap();
+    assert_eq!(reply["error"]["data"]["kind"], "dropped", "{reply}");
+    let log = std::fs::read_to_string(s.root.join("state/herdr-core/test/core.log")).unwrap();
+    assert!(log.contains("dropped: its agent stayed blocked"), "{log}");
+    assert_eq!(read(&s, &t), ["1b", "5b", "41"], "nothing went in");
+}
+
+#[test]
+fn a_person_pressing_keys_does_not_keep_a_held_send_past_its_blocked_hold() {
+    let s = session();
+    let t = agent(&s, &[], "idle", Some(("block", "blocked:kind=permission")));
+    let mut person = Viewer::attach(&s, &t, 80, 24, json!({}));
+    person.typed(b"\x1b[A");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut conn = s.connect();
+    let held = json!({"terminal": t, "text": "z", "queue": true, "wait": true});
+    std::thread::spawn(move || tx.send(conn.call(1, "terminal.send", held)));
+    std::thread::sleep(Duration::from_millis(200));
+    touch(&s, "block");
+    let pressing = Instant::now();
+    let reply = loop {
+        if let Ok(reply) = rx.try_recv() {
+            break reply;
+        }
+        assert!(pressing.elapsed() < Duration::from_secs(4), "still held while the person presses keys");
+        person.typed(b"\x1b[B");
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert_eq!(reply["error"]["data"]["kind"], "dropped", "{reply}");
+}
+
+#[test]
+fn a_held_send_behind_a_childs_report_is_dropped_once_the_block_outlasts_its_hold() {
+    let s = session();
+    let parent = agent(&s, &[], "idle", Some(("block", "blocked:kind=permission")));
+    let child = s.json(&["run", "--bg", "--parent", &parent, "sleep", "100"])["address"].as_str().unwrap().to_string();
+    let mut person = Viewer::attach(&s, &parent, 80, 24, json!({}));
+    person.typed(b"hey");
+    wait_until("the draft", || read(&s, &parent).len() == 3);
+    let out = s.cmd().env("HC_TERMINAL_ID", &child).args(["send", "--queue", &parent, "x"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let mut conn = s.connect();
+    let behind = json!({"terminal": parent, "text": "z", "queue": true, "wait": true, "timeout": 6});
+    let waiting = std::thread::spawn(move || conn.call(1, "terminal.send", behind));
+    std::thread::sleep(Duration::from_millis(200));
+    touch(&s, "block");
+    let reply = waiting.join().unwrap();
+    assert_eq!(reply["error"]["data"]["kind"], "dropped", "{reply}");
+}
+
+#[test]
+fn a_childs_send_to_its_blocked_parent_waits_out_the_block() {
+    let s = session();
+    let parent = agent(&s, &[], "blocked:kind=permission", Some(("answered", "idle")));
+    let child = s.json(&["run", "--bg", "--parent", &parent, "sleep", "100"])["address"].as_str().unwrap().to_string();
+    let (code, _) = s.err(&["send", "--queue", &parent, "stranger"]);
+    assert_eq!(code, 9, "anyone else is refused");
+    let out = s.cmd().env("HC_TERMINAL_ID", &child).args(["send", "--queue", &parent, "x"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let r: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(r["queued"], true, "{r}");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(read(&s, &parent).is_empty(), "typed into the dialog");
+    touch(&s, "answered");
+    wait_until("x goes in", || read(&s, &parent) == ["78", "0d"]);
+}

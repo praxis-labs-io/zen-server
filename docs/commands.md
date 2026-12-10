@@ -270,8 +270,9 @@ Arguments:
   <KEYS>...   Key names: enter, esc, tab, up, ctrl+c, alt+x, f5, a, ...
 
 Options:
-      --json  JSON output even in a terminal
-  -h, --help  Print help
+      --force  Press them even if the program is blocked (they may answer its dialog)
+      --json   JSON output even in a terminal
+  -h, --help   Print help
 ```
 
 ## hc kill
@@ -507,6 +508,7 @@ Options:
       --outlive-parent     Keep it running when its parent's program ends (by default it ends too)
       --rm                 Remove it right after it exits (once a waiting parent has the exit code)
       --keep               Recover a lost terminal in place using its OSC 7577 resume command, if available, or a shell
+      --output <OUTPUT>    With wait: end when the program prints this, counting everything it printed since it started (plain text, escape sequences stripped). Blocked, error or exit end it too
       --bg                 Start it and come back at once (a server, several workers)
       --timeout <TIMEOUT>  Seconds before a wait checks in, leaving it running (default: config `wait_timeout`, else 180)
   -h, --help               Print help
@@ -533,14 +535,17 @@ Usage: hc send [OPTIONS] <TERMINAL> <TEXT>
 
 Arguments:
   <TERMINAL>  The terminal: `t7`, a name, or `machine/t7`
-  <TEXT>      Pasted, then submitted with Enter
+  <TEXT>      Pasted, then submitted with Enter unless `enter` is false
 
 Options:
-      --force              Type even if the program is blocked (it may answer its dialog)
       --json               JSON output even in a terminal
+      --no-enter           Only paste it: press no key. A newline still ends a line where the program takes no bracketed paste
+      --force              Type even if the program is blocked (it may answer its dialog)
       --if <STATUS>        Only type if the status is exactly this [possible values: idle, working]
       --wait               Then wait for the turn this send started
       --timeout <TIMEOUT>  With wait: seconds before it checks in (default: config, else 180)
+      --queue              When a person holds the program's prompt (a draft, recent keys, or a send already held for them): answer `queued` at once and type it once they send or clear their draft. A child's send to its blocked parent waits out the block; any other is dropped after 10 minutes blocked. With wait, answers once its turn ends instead
+      --set-aside <KEY>    With queue: a key that sets the person's draft aside (the agent puts it back), pressed once the draft wait has passed. Without it, a held send waits for the person
   -h, --help               Print help
 ```
 

@@ -922,3 +922,68 @@ fn a_machine_that_drops_off_is_shown_not_waited_on_and_comes_back() {
     wait_until("rohan back", || s.json(&["machine", "ls"])["machines"][0]["state"] == "connected");
     assert_eq!(addresses(&s.json(&["ls"])), ["rohan/t1"]);
 }
+
+#[test]
+fn a_childs_queued_send_from_another_machine_waits_out_its_parents_block() {
+    let (rohan, s) = with_rohan();
+    let parent = run(&s, &["sh", "-c", &script(&s, "r state=blocked:kind=permission; w answered; r state=idle; cat")]);
+    wait_until("the parent blocks", || get(&s, &parent)["status"]["state"] == "blocked");
+    let out = s
+        .cmd()
+        .env("HC_TERMINAL_ID", &parent)
+        .args(["--json", "run", "--bg", "--on", "rohan", "sleep", "100"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let parent_there = get(&rohan, "t1")["parent"].as_str().unwrap().to_string();
+    let out =
+        rohan.cmd().env("HC_TERMINAL_ID", "t1").args(["--json", "send", "--queue", &parent_there, "report"]).output();
+    let out = out.unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(r["queued"], true, "{r}");
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(!text(&s, &parent).contains("report"), "typed into the dialog");
+    touch(&s, "answered");
+    wait_until("the report goes in", || text(&s, &parent).contains("report"));
+}
+
+#[test]
+fn a_wait_there_from_start_keeps_from_start_after_the_line_was_down() {
+    let (rohan, s) = with_rohan();
+    let body = script(&s, "w go; echo ready-now; sleep 100");
+    s.json(&["run", "--bg", "--on", "rohan", "sh", "-c", &body]);
+    let mut conn = s.connect();
+    let params = json!({"terminal": "rohan/t1", "output": "ready-now", "from_start": true, "timeout": 15});
+    let waited = std::thread::spawn(move || conn.call(1, "terminal.wait", params));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    std::fs::write(s.root.join("down"), "").unwrap();
+    rohan.hc(&["server", "restart"]);
+    wait_until("rohan unreachable", || s.json(&["machine", "ls"])["machines"][0]["state"] == "unreachable");
+    touch(&s, "go");
+    wait_until("printed there", || text(&rohan, "t1").contains("ready-now"));
+    std::fs::remove_file(s.root.join("down")).unwrap();
+    let reply = waited.join().unwrap();
+    assert_eq!(reply["result"]["reason"], "output", "{reply}");
+}
+
+#[test]
+fn a_run_there_waiting_on_output_sees_a_line_printed_while_the_line_was_down() {
+    let (rohan, s) = with_rohan();
+    let body = script(&s, "w go; echo ready-now; sleep 100");
+    let waited = {
+        let mut cmd = s.cmd();
+        cmd.args(["--json", "run", "--on", "rohan", "--output", "ready-now", "--timeout", "15", "sh", "-c", &body]);
+        std::thread::spawn(move || cmd.output().unwrap())
+    };
+    wait_until("started there", || rohan.json(&["ls"])["terminals"].as_array().is_some_and(|t| !t.is_empty()));
+    std::fs::write(s.root.join("down"), "").unwrap();
+    rohan.hc(&["server", "restart"]);
+    wait_until("rohan unreachable", || s.json(&["machine", "ls"])["machines"][0]["state"] == "unreachable");
+    touch(&s, "go");
+    wait_until("printed there", || text(&rohan, "t1").contains("ready-now"));
+    std::fs::remove_file(s.root.join("down")).unwrap();
+    let out = waited.join().unwrap();
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    assert_eq!(r["wait"]["reason"], "output", "{r} / {}", String::from_utf8_lossy(&out.stderr));
+}

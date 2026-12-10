@@ -26,10 +26,14 @@ pub(super) fn flags_after_task(paths: &Paths, p: RunParams) -> Result<(RunParams
         keep: p.keep || q.keep,
         bg: p.bg || q.bg,
         timeout: q.timeout.or(p.timeout),
+        output: q.output.or(p.output),
         ..p
     };
     if merged.parent.is_some() && merged.no_parent {
         return Err(RpcError::new("usage", "--parent and --no-parent together", "see `hc run --help`"));
+    }
+    if merged.bg && merged.output.is_some() {
+        return Err(RpcError::new("usage", "--output and --bg together: --output waits", "see `hc run --help`"));
     }
     Ok((merged, json))
 }
@@ -84,13 +88,16 @@ pub(super) fn ran(r: &Value) -> Result<Option<Out>, RpcError> {
     let status = w["status"].as_str().unwrap_or("no status");
     let (note, code) = match w["reason"].as_str() {
         Some("timeout") => (Some(format!("still running as {t}: hc wait {t}, hc read {t}")), 124),
+        Some("output") => (Some(format!("{t} printed it and is still running: hc read {t}")), 0),
         Some("exit") => match (w["exit_code"].as_i64(), w["signal"].as_i64()) {
             (Some(0), _) => (None, 0),
             (Some(c), _) => (Some(format!("{t} exited (exit {c})")), c as i32),
             (_, Some(sig)) => (Some(format!("{t} ended by signal {sig}")), 128 + sig as i32),
             _ => (Some(format!("{t} ended")), 1),
         },
-        _ if status == "blocked" => (Some(format!("{t} is blocked: read it, then answer with hc send or hc keys")), 0),
+        _ if status == "blocked" => {
+            (Some(format!("{t} is blocked: read it, answer its question with hc send, or ask your user")), 0)
+        }
         _ => (Some(format!("{t} is {status}: hc send {t} <text>")), 0),
     };
     let mut text = r["output"].as_str().unwrap_or_default().trim_end().to_string();

@@ -50,3 +50,17 @@ async fn provisional_grants_survive_only_successful_or_ambiguous_launches() {
     drop(core);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_call_an_older_core_would_misread_needs_its_feature() {
+    let needs = |method: &str, params: Value| -> Vec<&str> {
+        needs_features(method, &params).into_iter().map(|(feature, _)| feature).collect()
+    };
+    assert_eq!(needs("terminal.send", json!({"text": "hi", "enter": false})), ["paste"]);
+    assert_eq!(needs("terminal.send", json!({"text": "hi", "queue": true})), ["queue"]);
+    assert!(needs("terminal.send", json!({"text": "hi", "enter": true})).is_empty());
+    assert!(needs("terminal.send", json!({"text": "hi"})).is_empty());
+    assert_eq!(needs("terminal.run", json!({"line": "ls"})), ["shell"]);
+    assert!(needs("terminal.run", json!({"argv": ["ls"]})).is_empty());
+    assert_eq!(needs("terminal.run", json!({"line": "ls", "output": "ready"})), ["shell", "run_output"]);
+}

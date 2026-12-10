@@ -61,6 +61,8 @@ pub struct State {
     pub gates: HashMap<u32, crate::input::Gate>,
     pub queues: HashMap<u32, Arc<tokio::sync::Mutex<()>>>,
     pub sends: HashMap<u32, Arc<tokio::sync::Mutex<()>>>,
+    /// Sends held for a person (`terminal.send` with `queue`), by terminal: how many, and the last place in line.
+    pub held: HashMap<u32, (usize, tokio::sync::watch::Receiver<()>)>,
     pub foreground: HashMap<u32, Vec<oneshot::Sender<(i32, bool)>>>,
     /// Waits matching output: they get every byte viewers get.
     pub output_watch: HashMap<u32, Vec<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>>,
@@ -518,7 +520,7 @@ impl Core {
                 if exact { h.saved_offset.saturating_sub(h.raw_offset).min(tail.len() as u64) as usize } else { 0 };
             // Through a relay, like live output, so requests the screen doesn't keep are seen.
             let mut relay = Relay::default();
-            relay.feed(&mut screen, &tail[replay_from..]);
+            let replayed = relay.feed(&mut screen, &tail[replay_from..]);
             relay.flush(&mut screen);
             // After a handover the tail is new output nobody answered yet; after a
             // crash it was answered long ago and replies would be typed as garbage.
@@ -533,7 +535,9 @@ impl Core {
                 rec.win32_input = on;
             }
             st.screens.insert(id, screen);
-            st.relays.remove(&id); // half a sequence from the old link must not prefix the new
+            let mut fresh = Relay::default(); // half a sequence from the old link must not prefix the new
+            fresh.remember(&replayed);
+            st.relays.insert(id, fresh);
             rec.pid = Some(h.pid);
             rec.cols = h.cols;
             rec.rows = h.rows;
@@ -1072,4 +1076,4 @@ impl Core {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

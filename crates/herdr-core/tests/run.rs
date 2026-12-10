@@ -34,6 +34,68 @@ fn initial_size_is_optional_and_applies_before_the_program_starts() {
 }
 
 #[test]
+fn a_run_waiting_on_output_sees_what_it_printed_before_the_wait_began() {
+    use serde_json::json;
+    let mut s = Session::new();
+    s.env.push(("HC_STARTED_MS".into(), "300".into()));
+    s.json(&["server", "start"]);
+    let mut conn = s.connect();
+    let program = "printf 'ready on 4000\\n'; printf '\\033]7501;state=idle\\033\\\\'; read -r l; sleep 100";
+    let params = json!({"argv": ["sh", "-c", program], "task": "go", "wait": true, "output": "ready on", "timeout": 5});
+    let reply = conn.call(1, "terminal.run", params);
+    assert_eq!(reply["result"]["wait"]["reason"], "output", "{reply}");
+    let reply = conn.call(2, "terminal.run", json!({"argv": ["true"], "output": "ready on"}));
+    assert_eq!(reply["error"]["data"]["kind"], "invalid_params", "{reply}");
+    let (code, out) = hc(&s, &["run", "--output", "listening", "--", "sh", "-c", "echo listening; sleep 100"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("printed it and is still running"), "{out}");
+}
+
+#[test]
+fn a_wait_from_start_sees_a_ready_line_a_carriage_return_wrote_over() {
+    use serde_json::json;
+    let s = Session::new();
+    let t = s.json(&["run", "--bg", "sh", "-c", "printf 'READY\\rxxxxx\\n'; sleep 100"])["address"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    wait_until("printed", || text(&s, &t).contains("xxxxx"));
+    let params = json!({"terminal": t, "output": "READY", "from_start": true, "timeout": 2});
+    let reply = s.connect().call(1, "terminal.wait", params);
+    assert_eq!(reply["result"]["reason"], "output", "{reply}");
+}
+
+#[test]
+fn a_run_with_a_task_waiting_on_output_sees_it_after_the_task_turn_ended() {
+    use serde_json::json;
+    let mut s = Session::new();
+    s.env.push(("HC_STARTED_MS".into(), "300".into()));
+    s.json(&["server", "start"]);
+    let r = |state: &str| format!("printf '\\033]7501;state={state}\\033\\\\'");
+    let program = format!("{}; read -r l; {}; echo ready on 4000; {}; sleep 100", r("idle"), r("working"), r("done"));
+    let params = json!({"argv": ["sh", "-c", program], "task": "go", "wait": true, "output": "ready on", "timeout": 5});
+    let reply = s.connect().call(1, "terminal.run", params);
+    assert_eq!(reply["result"]["wait"]["reason"], "output", "{reply}");
+}
+
+#[test]
+fn a_wait_from_start_sees_a_ready_line_printed_while_its_core_was_down() {
+    use serde_json::json;
+    let s = Session::new();
+    let go = s.root.join("go");
+    let program = format!("while [ ! -e {} ]; do sleep 0.02; done; printf 'READY\\rxxxxx\\n'; sleep 100", go.display());
+    let t = s.json(&["run", "--bg", "sh", "-c", &program])["address"].as_str().unwrap().to_string();
+    let core = s.json(&["server", "status"])["pid"].as_i64().unwrap();
+    unsafe { libc::kill(core as i32, libc::SIGKILL) };
+    std::fs::write(&go, "").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    wait_until("printed", || text(&s, &t).contains("xxxxx"));
+    let params = json!({"terminal": t, "output": "READY", "from_start": true, "timeout": 2});
+    let reply = s.connect().call(1, "terminal.wait", params);
+    assert_eq!(reply["result"]["reason"], "output", "{reply}");
+}
+
+#[test]
 fn initial_display_answers_the_programs_first_color_query() {
     use serde_json::json;
     let s = Session::new();

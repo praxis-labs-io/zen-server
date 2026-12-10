@@ -1,7 +1,7 @@
 // Modified by Praxis Labs.
 //! The method table: every method's description, errors and handler. Its
-//! params and results are in `api/types.rs`; `run` and the waits have their
-//! own files.
+//! params and results are in `api/types.rs`; `run`, the waits, typing and
+//! machines have their own files.
 
 use crate::holder_proto as proto;
 use crate::rpc::{RpcError, methods};
@@ -26,6 +26,9 @@ pub const FEATURES: &[&str] = &[
     "put_chunks",
     "machine_events",
     "quiet_loss",
+    "paste",
+    "run_output",
+    "queue",
 ];
 pub const FINISHED_LINES: usize = 1000;
 /// Terminal identity variables replaced by the core's defaults unless explicitly overridden.
@@ -36,8 +39,12 @@ mod put;
 mod run;
 mod types;
 use doc::*;
+use input::*;
+use machine::*;
 use put::*;
 pub use put::{begin_read, forget_puts};
+mod input;
+mod machine;
 mod waiting;
 use run::*;
 pub(crate) use run::{child_env, not_stopping, tail, terminal_env, terminal_identity};
@@ -111,14 +118,14 @@ methods! { Ctx<'_>;
         "Open a raw stream to a live terminal on this framed connection (see `hello` with `framed`). Loss ends the stream even when kept; reattach after the restarted event.",
         errors ["not_found", "machine_unknown", "finished", "unavailable", "needs_framed"];
     "terminal.send" => terminal_send, SendParams => SendResult,
-        "Paste text and press Enter after a person sends or clears their draft (at most 60 s since their last key), otherwise after ~3 s of quiet. Keys pressed during delivery are held, then delivered. Refuses a blocked program unless `force`.",
-        errors ["not_found", "machine_unknown", "finished", "unavailable", "blocked", "status_mismatch", "invalid_params", "config", "cancelled"];
+        "Paste text and press Enter after a person sends or clears their draft (at most 60 s since their last key), otherwise after ~3 s of quiet. Keys pressed during delivery are held, then delivered. With `enter: false`, only pastes. Refuses a blocked program unless `force`, or it asks a question and the caller is its parent. With `queue`, a send held for a person answers `queued` at once and goes in later; with `wait` too, one that never goes in fails `dropped`.",
+        errors ["not_found", "machine_unknown", "finished", "unavailable", "blocked", "status_mismatch", "invalid_params", "config", "cancelled", "dropped"];
     "terminal.wait" => terminal_wait, WaitParams => crate::wait::WaitResult,
         "Wait until the program is not working (any word but working, or it exited/was lost); already not working returns at once. A program that never reported status is working until it exits. After a send from the same caller, waits for the turn that send started. A message to the caller also ends it: ended false, reason message, from = sender. A timeout is a check-in: ended false, current status.",
         errors ["not_found", "machine_unknown", "invalid_params", "needs_target", "config", "unavailable"];
     "terminal.keys" => terminal_keys, KeysParams => KeysResult,
-        "Press named keys, encoded for the program's current keyboard modes, after ~3 s of quiet. Does not wait for an unsent draft.",
-        errors ["not_found", "machine_unknown", "finished", "unavailable", "invalid_params"];
+        "Press named keys, encoded for the program's current keyboard modes, after ~3 s of quiet. Does not wait for an unsent draft. Refuses a blocked program as `terminal.send` does.",
+        errors ["not_found", "machine_unknown", "finished", "unavailable", "blocked", "invalid_params"];
     "terminal.interrupt" => terminal_interrupt, InterruptParams => InterruptResult,
         "Press the stop key (esc if it reports status, else ctrl+c), then report what was observed. Never escalates.",
         errors ["not_found", "machine_unknown", "finished", "unavailable", "invalid_params"];
@@ -509,41 +516,6 @@ async fn terminal_attach(core: Ctx<'_>, p: AttachParams) -> Result<AttachResult,
     })
 }
 
-async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendResult, RpcError> {
-    let timeout = wait_timeout(core, p.timeout)?; // checked before anything is typed
-    let id = resolve(core, &p.terminal)?;
-    let text = core.tagged(p.caller.as_deref(), id, &p.text, false);
-    let sent = core.send(id, &text, p.force, p.only_if.map(|w| word(&w)).as_deref()).await?;
-    core.sent_to(p.caller.as_deref(), &crate::terminals::address(id));
-    if sent.status.as_deref() == Some("working") {
-        let mut st = core.lock();
-        let from = p
-            .caller
-            .as_deref()
-            .and_then(crate::terminals::parse_id)
-            .and_then(|c| st.reg.terminals.get(&c))
-            .map(|t| t.address.clone());
-        let from = from.or_else(|| p.caller.clone().filter(|c| c.contains('/'))); // a child on another machine
-        st.messages.insert(id, from);
-        drop(st);
-        core.changed.notify_waiters();
-    }
-    core.saw(p.caller.as_deref(), id);
-    if let Some(caller) = &p.caller {
-        core.lock().last_send.insert((caller.clone(), id), sent.turn);
-    }
-    let wait = if p.wait && sent.started == Some(false) {
-        Some(core.wait_result(id, false, "not_started", None))
-    } else if p.wait {
-        let spec = WaitSpec { output: None, timeout, after_turn: Some(sent.turn) };
-        Some(watched(core, p.caller.clone(), id, spec).await)
-    } else {
-        None
-    };
-    core.flush_observed().await?;
-    Ok(SendResult { status: sent.status, turn: sent.turn, started: sent.started, wait })
-}
-
 async fn machine_exec(core: Ctx<'_>, p: ExecParams) -> Result<ExecResult, RpcError> {
     crate::exec::run(core, p, from_afar(core)).await
 }
@@ -569,29 +541,6 @@ async fn file_edit(core: Ctx<'_>, p: FileEditParams) -> Result<FileResult, RpcEr
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, RpcError> + Send + 'static) -> Result<T, RpcError> {
     tokio::task::spawn_blocking(f).await.map_err(|e| RpcError::internal(e.to_string()))?
-}
-
-async fn terminal_keys(core: Ctx<'_>, p: KeysParams) -> Result<KeysResult, RpcError> {
-    let id = resolve(core, &p.terminal)?;
-    let (status, turn) = core.keys(id, &p.keys).await?;
-    core.saw(p.caller.as_deref(), id);
-    core.flush_observed().await?;
-    Ok(KeysResult { status, turn })
-}
-
-async fn terminal_interrupt(core: Ctx<'_>, p: InterruptParams) -> Result<InterruptResult, RpcError> {
-    use crate::input::Interrupted;
-    let timeout = seconds(p.timeout)?.unwrap_or(Duration::from_secs(10));
-    let id = resolve(core, &p.terminal)?;
-    let (outcome, key) = core.interrupt(id, timeout).await?;
-    let outcome = match outcome {
-        Interrupted::Stopped => "stopped",
-        Interrupted::Exited => "exited",
-        Interrupted::StillWorking => "still_working",
-        Interrupted::Unknown => "unknown",
-    };
-    core.flush_observed().await?;
-    Ok(InterruptResult { outcome: outcome.into(), key })
 }
 
 async fn events_subscribe(core: Ctx<'_>, p: SubscribeParams) -> Result<SubscribeResult, RpcError> {
@@ -630,149 +579,6 @@ async fn events_subscribe(core: Ctx<'_>, p: SubscribeParams) -> Result<Subscribe
         crate::server::heartbeat(core.core.clone(), core.conn.expect("framed").clone(), channel);
     }
     Ok(SubscribeResult { seq, terminals, machines, channel })
-}
-
-/// A machine name that is free: valid, not another machine's, not this core's own.
-fn free_name(core: &Core, st: &crate::runtime::State, name: &str) -> Result<(), RpcError> {
-    crate::addr::check_name(name)?;
-    if name == core.info.name || name == core.info.id || st.machines.iter().any(|m| m.name == name) {
-        return Err(RpcError::new(
-            "name_taken",
-            format!("{name:?} is already a machine here"),
-            "pick another with --name",
-        ));
-    }
-    Ok(())
-}
-
-async fn machine_add(core: Ctx<'_>, p: MachineAddParams) -> Result<crate::machines::Machine, RpcError> {
-    let (target, via) = match (p.target, p.via) {
-        (Some(target), None) => (crate::machines::ssh_target(target), false),
-        (None, Some(command)) => (command, true),
-        _ => return Err(RpcError::invalid_params("give either target or via")),
-    };
-    let to = crate::machines::Reach { target: &target, via };
-    crate::machines::check_target(to)?;
-    if let Some(session) = &p.session {
-        crate::addr::check_name(session)?;
-    }
-    let name = |st: &crate::runtime::State| match &p.name {
-        Some(name) => free_name(core, st, name).map(|_| name.clone()),
-        None => (!via)
-            .then(|| crate::machines::default_name(&target, |name| free_name(core, st, name).is_err()))
-            .flatten()
-            .ok_or_else(|| {
-                RpcError::invalid_params(format!("can't make a name from {target:?}")).with_hint("give one with --name")
-            }),
-    };
-    name(&core.lock())?;
-    let hello = crate::machines::hello(&core.paths, to, p.session.as_deref()).await?;
-    let text = |k: &str| hello["core"][k].as_str().unwrap_or_default().to_string();
-    let mut st = core.lock();
-    let machine = crate::machines::Machine {
-        name: name(&st)?,
-        target,
-        via,
-        temporary: p.temporary,
-        session: p.session,
-        id: text("id"),
-        host: text("name"),
-        version: hello["version"].as_str().unwrap_or_default().into(),
-        build: hello["build"].as_str().map(String::from),
-        keeps_running_after_logout: hello["keeps_running_after_logout"].as_bool(),
-        logout_linger_user: hello["logout_linger_user"].as_str().map(String::from),
-        facts: serde_json::from_value(hello.clone()).unwrap_or_default(),
-    };
-    if machine.id == core.info.id {
-        return Err(RpcError::invalid_params(format!("{} is this core", machine.target))
-            .with_hint("add another machine, or another --session"));
-    }
-    if let Some(m) = st.machines.iter().find(|m| m.id == machine.id) {
-        // Reached another way yet the same core: a copy of that machine's disk
-        // whose system kept its machine id (some container images).
-        if (m.target.as_str(), m.via) != (machine.target.as_str(), machine.via) {
-            return Err(RpcError::new(
-                "already_added",
-                format!("{} answers as {}'s core: it looks like a copy of {}", machine.target, m.name, m.name),
-                crate::hints::Hint::CopiedCore.say(),
-            ));
-        }
-        return Err(RpcError::new(
-            "already_added",
-            format!("that core is already added as {}", m.name),
-            crate::hints::Hint::Rename(&m.name).say(),
-        ));
-    }
-    st.machines.push(machine.clone());
-    crate::machines::save(&core.paths.state, &st.machines);
-    let entry = crate::remote::view(&st, &machine);
-    core.machine_event(&mut st, &entry);
-    drop(st);
-    crate::remote::keep_up(core.core, machine.id.clone());
-    Ok(machine)
-}
-
-async fn machine_list(core: Ctx<'_>, _: Empty) -> Result<MachineListResult, RpcError> {
-    let st = core.lock();
-    Ok(MachineListResult { machines: st.machines.iter().map(|m| crate::remote::view(&st, m)).collect() })
-}
-
-async fn machine_connect(core: Ctx<'_>, p: MachineParams) -> Result<crate::remote::MachineView, RpcError> {
-    let m = {
-        let st = core.lock();
-        st.machines
-            .iter()
-            .find(|m| m.name == p.machine)
-            .cloned()
-            .ok_or_else(|| crate::machines::unknown(&st.machines, &p.machine))?
-    };
-    let connected = matches!(core.lock().lines.get(&m.id), Some(crate::remote::LineState::Connected(_)));
-    if !connected {
-        crate::remote::keep_up(core.core, m.id.clone());
-        crate::remote::dialed(core, &m.id).await;
-    }
-    Ok(crate::remote::view(&core.lock(), &m))
-}
-
-async fn machine_rename(core: Ctx<'_>, p: MachineRenameParams) -> Result<crate::machines::Machine, RpcError> {
-    let mut st = core.lock();
-    let i = st
-        .machines
-        .iter()
-        .position(|m| m.name == p.machine)
-        .ok_or_else(|| crate::machines::unknown(&st.machines, &p.machine))?;
-    if p.new_name != p.machine {
-        free_name(core, &st, &p.new_name)?;
-    }
-    let id = st.machines[i].id.clone();
-    st.machines[i].name = p.new_name.clone();
-    if p.new_name != p.machine {
-        crate::remote::rename_mirror(core, &mut st, &id, &p.machine, &p.new_name);
-        let entry = crate::remote::view(&st, &st.machines[i]);
-        core.machine_event(&mut st, &entry);
-    }
-    crate::machines::save(&core.paths.state, &st.machines);
-    Ok(st.machines[i].clone())
-}
-
-async fn machine_rm(core: Ctx<'_>, p: MachineParams) -> Result<RemoveResult, RpcError> {
-    let mut st = core.lock();
-    let i = st
-        .machines
-        .iter()
-        .position(|m| m.name == p.machine)
-        .ok_or_else(|| crate::machines::unknown(&st.machines, &p.machine))?;
-    let gone = st.machines.remove(i);
-    let entry = crate::remote::MachineView { state: "removed".into(), ..crate::remote::view(&st, &gone) };
-    crate::remote::forget(core, &mut st, &gone.id);
-    core.machine_event(&mut st, &entry);
-    crate::machines::save(&core.paths.state, &st.machines);
-    let last_on_target = !st.machines.iter().any(|m| m.target == gone.target);
-    drop(st);
-    if last_on_target {
-        crate::machines::logout(&core.paths, gone.reach());
-    }
-    Ok(RemoveResult { removed: gone.name })
 }
 
 async fn rpc_discover(_: Ctx<'_>, _: Empty) -> Result<serde_json::Value, RpcError> {

@@ -53,7 +53,8 @@ NOT sent, and `kind` says why: `blocked` (it waits on you), `not_ready` (it
 was working, failed or exited), `no_status` (no status report in time).
 `hc get <t>` keeps `first_message: {sent: false, kind, reason}` for later
 inspection, even after the core restarts. To recover: `hc read <t>`; resolve readiness first (a trust dialog may need
-`hc keys <t> down enter`), then send the task. Do not blindly resend after a
+`hc keys <t> down enter`, with `--force` once your user chose, if it reports
+`blocked`), then send the task. Do not blindly resend after a
 failed send: it may still have arrived; read first.
 
 ## Talk, wait, and collect results
@@ -63,6 +64,8 @@ hc ls                              # all live terminals, not just yours
 hc get review                      # one terminal's observed state/status
 hc send review "Focus on the first bug"
 hc send --wait review "Recheck the fix"
+hc send --no-enter review "draft"   # paste only, no Enter; a newline still ends a line unless bracketed
+hc send --queue review "next"       # a person typing there: answers queued, goes in once they send
 hc read --lines 100 review          # screen plus history; waits return status only
 hc read --since task review         # from where the last send or task went in; truncated: its start is gone
 hc interrupt review                # stop its current turn, not the process
@@ -94,7 +97,9 @@ hc wait --children any             # next child's news or a message to you
 
 Never sleep or poll to wait for anything hc runs: `hc wait <t>` (it stops
 working or exits), `hc wait <t> --output X` (it prints X, e.g. a server is
-ready), `hc wait --children` (your helpers). Wait can return before all
+ready), `hc wait --children` (your helpers). To start a server and wait for
+its ready line, use `hc run --output X <program>`: it also sees X printed
+before its wait began, where a separate `hc wait --output` would miss it. Wait can return before all
 children finish:
 - `reason: message`: the message arrives as your next input, possibly late;
   it is not output to fetch with `hc read`. Process it and wait again if needed.
@@ -268,8 +273,9 @@ paths start at your current folder. Prefer explicit paths for remote work.
   PowerShell, clears only when it runs the terminal's shell argv. Windows does
   not clear on shell return yet.
 - `blocked` means a person is needed (permission or a question): read the
-  screen and ask your user. `send` refuses unless `--force`; don't use it to
-  bypass a permission decision. `error`: read why, then send or kill.
+  screen and ask your user. `send` and `keys` refuse unless `--force`; don't use it to
+  bypass a permission decision. A child's question is its parent's to answer:
+  from its parent they go in without `--force`. `error`: read why, then send or kill.
 - A new Linux core started over SSH loads the account shell's non-interactive
   login environment once, so remote terminals and commands can find programs
   from login PATH settings. Local Linux starts, macOS and Windows are unchanged.

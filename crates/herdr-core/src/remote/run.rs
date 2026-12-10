@@ -75,6 +75,23 @@ fn not_started(e: &RpcError) -> bool {
     }
 }
 
+/// The features a call needs from the core there, where an older core would
+/// do something else with it (ignore `output`, `enter` or `queue`, or read no
+/// program as nothing to run), each with what it couldn't do.
+fn needs_features(method: &str, params: &Value) -> Vec<(&'static str, &'static str)> {
+    let own_shell = params["argv"].as_array().is_none_or(Vec::is_empty) || params.get("line").is_some();
+    let run = method == "terminal.run";
+    [
+        (run && own_shell, ("shell", "pick its own shell")),
+        (run && !params["output"].is_null(), ("run_output", "wait on a run's output")),
+        (method == "terminal.send" && params["enter"] == false, ("paste", "paste without pressing Enter")),
+        (method == "terminal.send" && params["queue"] == true, ("queue", "queue a send for a person")),
+    ]
+    .into_iter()
+    .filter_map(|(needed, feature)| needed.then_some(feature))
+    .collect()
+}
+
 pub(super) async fn forward_once(core: &Core, m: &Machine, method: &str, mut params: Value) -> Result<Value, RpcError> {
     if method == "terminal.run" {
         // An older core ends a child with its parent only when asked to.
@@ -82,12 +99,12 @@ pub(super) async fn forward_once(core: &Core, m: &Machine, method: &str, mut par
     }
     let deadline = if method == "terminal.send" { Duration::MAX } else { deadline_for(core, method, &params) };
     let line = line(core, m).await?;
-    // An older core would read no program as "nothing to run".
-    let own_shell = params["argv"].as_array().is_none_or(Vec::is_empty) || params.get("line").is_some();
-    if method == "terminal.run" && own_shell && !line.features.iter().any(|f| f == "shell") {
+    if let Some((_, cannot)) =
+        needs_features(method, &params).into_iter().find(|(feature, _)| !line.features.iter().any(|f| f == feature))
+    {
         return Err(RpcError::new(
             "needs_update",
-            format!("{}'s hc is older and can't pick its own shell", m.name),
+            format!("{}'s hc is older and can't {cannot}", m.name),
             crate::hints::Hint::Update(&m.name).say(),
         ));
     }

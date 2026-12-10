@@ -1,6 +1,18 @@
 use super::*;
 use serde_json::{Value, json};
 
+/// A live terminal on a fake holder, and the frames the core sends that holder.
+pub(crate) fn fake_terminal(core: &Core) -> (u32, mpsc::Receiver<Vec<u8>>) {
+    let (writer, frames) = mpsc::channel();
+    let (bye, _) = mpsc::channel();
+    let mut st = core.lock();
+    let id = st.reg.create(crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() }, 0).unwrap();
+    st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
+    st.screens.insert(id, Screen::new(80, 24, 1 << 20));
+    st.holders.push(Link { writer, pid: 0, instance: "fake".into(), current: true, bye, bye_rx: None });
+    (id, frames)
+}
+
 #[tokio::test(start_paused = true)]
 async fn expiring_an_ended_terminals_image_wait_does_not_recreate_its_gate() {
     let (core, root) = test_core();
@@ -20,17 +32,7 @@ async fn expiring_an_ended_terminals_image_wait_does_not_recreate_its_gate() {
 async fn image_streams_share_one_timer_task_and_keep_the_latest_deadline() {
     use crate::viewers::{AttachRequest, Display};
     let (core, root) = test_core();
-    let (writer, frames) = mpsc::channel();
-    let (bye, _) = mpsc::channel();
-    let id = {
-        let mut st = core.lock();
-        let id =
-            st.reg.create(crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() }, 0).unwrap();
-        st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
-        st.screens.insert(id, Screen::new(80, 24, 1 << 20));
-        st.holders.push(Link { writer, pid: 0, instance: "fake".into(), current: true, bye, bye_rx: None });
-        id
-    };
+    let (id, frames) = fake_terminal(&core);
     let viewer = Arc::new(crate::wire::Conn::default());
     let channel = core
         .attach(
@@ -231,17 +233,7 @@ async fn keys_pressed_during_a_paste_follow_its_submit() {
     use std::task::Poll;
 
     let (core, root) = test_core();
-    let (writer, frames) = mpsc::channel();
-    let (bye, _) = mpsc::channel();
-    let id = {
-        let mut st = core.lock();
-        let id =
-            st.reg.create(crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() }, 0).unwrap();
-        st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
-        st.screens.insert(id, Screen::new(80, 24, 1 << 20));
-        st.holders.push(Link { writer, pid: 0, instance: "fake".into(), current: true, bye, bye_rx: None });
-        id
-    };
+    let (id, frames) = fake_terminal(&core);
     let person = Arc::new(crate::wire::Conn::default());
     let channel = core
         .attach(
@@ -260,7 +252,8 @@ async fn keys_pressed_during_a_paste_follow_its_submit() {
     // Ignore attach's resize frames. From here the fake holder sees only input.
     while frames.try_recv().is_ok() {}
     {
-        let sending = core.send(id, "abc", false, None);
+        let sending =
+            core.send(id, "abc", crate::input::Typing { force: false, only_if: None, enter: true, caller: None });
         tokio::pin!(sending);
         poll_fn(|cx| {
             assert!(sending.as_mut().poll(cx).is_pending(), "the paste must pause before submit");
@@ -332,7 +325,12 @@ async fn server_stop_succeeds_even_when_the_registry_flush_times_out() {
 #[tokio::test]
 async fn a_wait_leaves_nothing_registered_however_it_ends() {
     let (core, root) = test_core();
-    let spec = || crate::wait::WaitSpec { output: Some("never".into()), timeout: Duration::ZERO, after_turn: None };
+    let spec = || crate::wait::WaitSpec {
+        output: Some("never".into()),
+        timeout: Duration::ZERO,
+        after_turn: None,
+        from_start: false,
+    };
     let new = || crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() };
     let (done, quiet) = {
         let mut st = core.lock();
@@ -352,7 +350,7 @@ async fn a_wait_leaves_nothing_registered_however_it_ends() {
     assert_eq!(left, (0, 0), "(event subscriptions, output watchers) left behind");
 }
 
-fn test_core() -> (Arc<Core>, PathBuf) {
+pub(crate) fn test_core() -> (Arc<Core>, PathBuf) {
     let root = std::env::temp_dir().join(format!("hc-persistence-{}", platform::random_hex()));
     let paths = Paths {
         state: root.join("state"),

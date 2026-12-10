@@ -9,6 +9,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+mod input;
+pub use input::*;
+
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
 pub struct CoreInfo {
     /// Permanent random id, reset only when state is wiped.
@@ -319,6 +322,11 @@ pub struct RunParams {
     #[arg(skip)]
     #[serde(default)]
     pub wait: bool,
+    /// With wait: end when the program prints this, counting everything it
+    /// printed since it started (plain text, escape sequences stripped). Blocked,
+    /// error or exit end it too.
+    #[arg(long, conflicts_with = "bg")]
+    pub output: Option<String>,
     /// Start it and come back at once (a server, several workers).
     #[arg(long)]
     #[serde(skip)]
@@ -523,112 +531,6 @@ pub struct PlainSub {
     pub rx: tokio::sync::mpsc::Receiver<String>,
     pub behind: Arc<std::sync::atomic::AtomicBool>,
     pub filter: crate::events::Filter,
-}
-
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
-pub struct SendParams {
-    /// The terminal: `t7`, a name, or `machine/t7`.
-    pub terminal: String,
-    /// Pasted, then submitted with Enter.
-    pub text: String,
-    /// Type even if the program is blocked (it may answer its dialog).
-    #[arg(long)]
-    #[serde(default)]
-    pub force: bool,
-    /// Only type if the status is exactly this.
-    #[arg(long = "if", value_name = "STATUS")]
-    #[serde(rename = "if")]
-    pub only_if: Option<IdleOrWorking>,
-    /// Then wait for the turn this send started.
-    #[arg(long)]
-    #[serde(default)]
-    pub wait: bool,
-    /// With wait: seconds before it checks in (default: config, else 180).
-    #[arg(long, value_parser = cli_seconds)]
-    pub timeout: Option<f64>,
-    /// Who is sending (`HC_TERMINAL_ID`, else the calling process's parent), so a
-    /// bare wait from the same caller waits for this send's turn.
-    #[arg(skip)]
-    pub caller: Option<String>,
-}
-
-#[derive(Serialize, JsonSchema)]
-pub struct SendResult {
-    /// The program's status word when the text went in (null: it never said).
-    pub status: Option<String>,
-    /// The turn when the text went in.
-    pub turn: u64,
-    /// Whether it went `working` within a few seconds; null when it doesn't
-    /// report status, so nobody can tell.
-    pub started: Option<bool>,
-    /// With `wait`: how that turn ended.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub wait: Option<crate::wait::WaitResult>,
-}
-
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
-pub struct WaitParams {
-    /// The terminal; with `children`, whose children (default: the caller).
-    pub terminal: Option<String>,
-    /// Wait on children instead: all = until none is working, any = next news or a message to you.
-    ///
-    /// `all`: until none of the children is working (one that hasn't reported
-    /// yet counts as working). `any`: the parent's unseen news (a turn ended, it
-    /// blocked, it hit an error, it exited), else the next child to stop working; for the parent
-    /// itself, also a message typed into it while it worked (reason `message`).
-    /// A child with a sent launch task counts as working until its turn advances
-    /// past delivery, or it reports done, blocked, error, or exits. Startup idle
-    /// does not complete that task in either mode. Without a launch task, idle
-    /// still counts as stopped.
-    #[arg(long)]
-    pub children: Option<Children>,
-    /// For programs, not agents: end when output printed after the wait started
-    /// contains this text (plain text, escape sequences stripped). Blocked,
-    /// error or exit end it too.
-    #[arg(long)]
-    pub output: Option<String>,
-    /// Seconds before it checks in (default: config `wait_timeout`, else 180).
-    #[arg(long, value_parser = cli_seconds)]
-    pub timeout: Option<f64>,
-    /// See `terminal.send`.
-    #[arg(skip)]
-    pub caller: Option<String>,
-}
-
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
-pub struct KeysParams {
-    /// The terminal: `t7`, a name, or `machine/t7`.
-    pub terminal: String,
-    #[arg(skip)]
-    pub caller: Option<String>,
-    /// Key names: enter, esc, tab, up, ctrl+c, alt+x, f5, a, ...
-    #[arg(required = true)]
-    pub keys: Vec<String>,
-}
-
-#[derive(Serialize, JsonSchema)]
-pub struct KeysResult {
-    pub status: Option<String>,
-    pub turn: u64,
-}
-
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
-pub struct InterruptParams {
-    /// The terminal: `t7`, a name, or `machine/t7`.
-    #[arg(default_value = "", hide_default_value = true)]
-    pub terminal: String,
-    /// Seconds to watch for an effect (default 10).
-    #[arg(long, value_parser = cli_seconds)]
-    pub timeout: Option<f64>,
-}
-
-#[derive(Serialize, JsonSchema)]
-pub struct InterruptResult {
-    /// stopped (left working, or a shell got its prompt back), exited,
-    /// still_working (no change in time), or unknown (it doesn't report status).
-    pub outcome: String,
-    /// The key sent: esc for programs that report status, else ctrl+c.
-    pub key: String,
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
