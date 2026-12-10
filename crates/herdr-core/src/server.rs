@@ -588,14 +588,17 @@ mod tests {
         assert_eq!(id(Some("a")), first, "the same machine keeps its id");
         assert_eq!(id(None), first, "none readable: kept");
 
-        for f in ["terminals.json", "peers.json", "machines.json", "docs.json"] {
+        for f in ["terminals.json", "peers.json", "orphan_notices.json", "machines.json", "docs.json"] {
             std::fs::write(dir.join(f), "{}").unwrap();
         }
         let copy = id(Some("b"));
         assert_ne!(copy, first, "a copy is another machine");
         assert_eq!(id(Some("b")), copy);
         let left = |f: &str| dir.join(f).exists();
-        assert!(!left("terminals.json") && !left("peers.json") && !left("screens"), "its life forgotten");
+        assert!(
+            !left("terminals.json") && !left("peers.json") && !left("orphan_notices.json") && !left("screens"),
+            "its life forgotten"
+        );
         assert!(left("machines.json") && left("docs.json"), "its settings kept");
 
         // A core.json from before machine ids adopts the current one, same id.

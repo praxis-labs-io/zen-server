@@ -131,6 +131,19 @@ pub struct Link {
 }
 
 impl State {
+    /// The live children of `parent` that asked to die with it, marked as being killed.
+    pub fn end_with_parent(&mut self, parent: &str) -> Vec<u32> {
+        let kids: Vec<u32> = self
+            .reg
+            .terminals
+            .values()
+            .filter(|t| t.is_live() && t.die_with_parent && t.parent.as_deref() == Some(parent))
+            .map(crate::terminals::Terminal::id)
+            .collect();
+        self.killing.extend(&kids);
+        kids
+    }
+
     /// The holder that runs terminal `id`.
     pub fn link(&self, id: u32) -> Option<&Link> {
         let instance = self.reg.terminals.get(&id)?.holder.as_deref()?;

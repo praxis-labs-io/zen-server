@@ -117,12 +117,14 @@ fn a_child_on_another_machine_reports_back_to_its_parent() {
 }
 
 /// A local core and `rohan`, each added to the other as a machine (`rohan`
-/// calls it `desk`), both connected. Remove `desk` on rohan before they stop.
+/// calls it `desk`), both connected. Rohan starts first with its own way to
+/// desk, and the local core stops first; remove `desk` on rohan before they
+/// stop, or it dials a stopped desk back up.
 fn added_each_other() -> (Session, Session) {
-    let (mut rohan, mut s) = (Session::new(), Session::new()); // s stops first: it would dial rohan back up
+    let (mut rohan, mut s) = (Session::new(), Session::new());
     s.env.push(fake_ssh(&s, &[("rohan", &rohan)]));
     rohan.env.push(fake_ssh(&rohan, &[("desk", &s)]));
-    rohan.json(&["server", "start"]); // with its own way to desk, before desk dials it up
+    rohan.json(&["server", "start"]);
     s.json(&["machine", "add", "rohan"]);
     rohan.json(&["machine", "add", "desk"]);
     wait_until("both connected", || {
@@ -322,7 +324,7 @@ fn a_child_ends_with_its_parent_when_the_machines_added_each_other() {
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert_eq!(get(&rohan, "t2")["state"], "live", "--outlive-parent keeps running");
     rohan.json(&["kill", "t2"]);
-    rohan.json(&["machine", "rm", "desk"]); // else it dials a stopped desk back up
+    rohan.json(&["machine", "rm", "desk"]);
 }
 
 #[test]
@@ -340,6 +342,8 @@ fn a_child_ends_with_a_parent_that_ended_while_the_line_was_down_and_the_core_re
     s.hc(&["server", "restart"]);
     std::fs::remove_file(s.root.join("down")).unwrap();
     wait_until("the child there ended", || get(&rohan, "t1")["state"] == "finished");
+    let kept = s.root.join("state/herdr-core/test/orphan_notices.json");
+    wait_until("the answered notice forgotten", || std::fs::read_to_string(&kept).is_ok_and(|k| k == "{}"));
 }
 
 #[test]

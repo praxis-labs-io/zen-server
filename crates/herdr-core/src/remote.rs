@@ -24,6 +24,7 @@ type Sink = (Arc<Conn>, u32);
 type Waiting = (oneshot::Sender<Value>, Option<(Sink, bool)>);
 
 mod mirror;
+mod orphans;
 mod put;
 mod run;
 mod viewers;
@@ -31,6 +32,8 @@ mod viewers;
 use mirror::mirror_event;
 pub use mirror::rename_mirror;
 use mirror::{mirror_events, mirror_replace};
+use orphans::deliver_orphan_notices;
+pub use orphans::{forget_orphan_notices, orphaned, orphaned_afar, send_orphan_notices};
 use run::forward_once;
 #[cfg(test)]
 use viewers::automatic_input;
@@ -274,6 +277,7 @@ pub fn keep_up(core: &Arc<Core>, id: String) {
 }
 
 pub fn forget(core: &Core, st: &mut State, id: &str) {
+    forget_orphan_notices(core, st, id);
     for (address, record) in st.mirrors.remove(id).unwrap_or_default() {
         core.deliver(st, "removed", &address, json!({}), &record, Some(&record));
     }
@@ -643,89 +647,6 @@ pub fn tell_peer(core: &Core, st: &mut State, parent: &str, notes: &[String]) {
             save_peers(core, st);
         }
     }
-}
-
-/// A parent here finished: machines it started work on end its children that
-/// asked to die with it. The notice is kept on disk until each machine answers
-/// it; [`send_orphan_notices`] sends it.
-pub fn orphaned_afar(core: &Core, st: &mut State, parent: u32) {
-    let afar = st.reg.terminals.get(&parent).map(|t| t.afar.clone()).unwrap_or_default();
-    if afar.is_empty() {
-        return;
-    }
-    let notice = json!({"parent": format!("{}/{}", core.info.id, crate::terminals::address(parent))});
-    for id in afar {
-        st.orphan_notices.entry(id).or_default().push(notice.clone());
-    }
-    save_orphan_notices(core, st);
-}
-
-/// Sends the kept parent-finished notices to every connected machine.
-pub fn send_orphan_notices(core: &Arc<Core>) {
-    let st = core.lock();
-    for id in st.orphan_notices.keys() {
-        if let Some(LineState::Connected(line)) = st.lines.get(id) {
-            tokio::spawn(deliver_orphan_notices(core.clone(), id.clone(), line.clone()));
-        }
-    }
-}
-
-/// Each notice is forgotten once the machine answers it; one the line lost
-/// waits for the next connection.
-async fn deliver_orphan_notices(core: Arc<Core>, id: String, line: Arc<Line>) {
-    let (name, notices) = {
-        let st = core.lock();
-        let name = st.machines.iter().find(|m| m.id == id).map_or_else(|| id.clone(), |m| m.name.clone());
-        (name, st.orphan_notices.get(&id).cloned().unwrap_or_default())
-    };
-    for notice in notices {
-        let answer = line.call(&name, "$/orphaned", notice.clone(), Duration::from_secs(30)).await;
-        if answer.as_ref().is_err_and(|e| e.kind == "unavailable") {
-            return;
-        }
-        let mut st = core.lock();
-        if let Some(kept) = st.orphan_notices.get_mut(&id) {
-            kept.retain(|n| *n != notice);
-            if kept.is_empty() {
-                st.orphan_notices.remove(&id);
-            }
-        }
-        save_orphan_notices(&core, &st);
-    }
-}
-
-fn save_orphan_notices(core: &Core, st: &State) {
-    let bytes = serde_json::to_vec(&st.orphan_notices).expect("notices serialize");
-    if let Err(e) = crate::paths::write_atomic(&core.paths.state.join("orphan_notices.json"), &bytes) {
-        crate::log::line(format_args!("core: cannot save the parent-finished notices: {e}"));
-    }
-}
-
-/// From a peer: its terminal `parent` finished. Children here that asked to
-/// die with it end.
-pub async fn orphaned(core: &Arc<Core>, conn: Option<&Arc<Conn>>, params: &Value) -> Result<Value, RpcError> {
-    let kids = orphans_of(&mut core.lock(), conn, &params["parent"])
-        .ok_or_else(|| RpcError::new("denied", "only a core that dialed in says its own terminals finished", ""))?;
-    core.kill(&kids).await;
-    Ok(json!({}))
-}
-
-/// The children here of `parent`, a terminal on the peer that sent it over
-/// `conn`, that asked to die with it, marked as being killed.
-fn orphans_of(st: &mut State, conn: Option<&Arc<Conn>>, parent: &Value) -> Option<Vec<u32>> {
-    let key = conn_key(conn?);
-    let (id, _) = st.peer_lines.iter().find(|(_, (k, _))| *k == key)?;
-    let rest = parent.as_str()?.strip_prefix(id.as_str())?.strip_prefix('/')?;
-    let address = format!("{}/{rest}", st.peers.get(id)?.name);
-    let kids: Vec<u32> = st
-        .reg
-        .terminals
-        .values()
-        .filter(|t| t.is_live() && t.die_with_parent && t.parent.as_deref() == Some(address.as_str()))
-        .map(|t| t.id())
-        .collect();
-    st.killing.extend(&kids);
-    Some(kids)
 }
 
 /// An address on a core that dialed in, as parents from there are kept here
