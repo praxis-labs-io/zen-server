@@ -517,7 +517,7 @@ impl Core {
                 if exact { h.saved_offset.saturating_sub(h.raw_offset).min(tail.len() as u64) as usize } else { 0 };
             // Through a relay, like live output, so requests the screen doesn't keep are seen.
             let mut relay = Relay::default();
-            relay.feed(&mut screen, &tail[replay_from..]);
+            let replayed = relay.feed(&mut screen, &tail[replay_from..]);
             relay.flush(&mut screen);
             // After a handover the tail is new output nobody answered yet; after a
             // crash it was answered long ago and replies would be typed as garbage.
@@ -532,7 +532,9 @@ impl Core {
                 rec.win32_input = on;
             }
             st.screens.insert(id, screen);
-            st.relays.remove(&id); // half a sequence from the old link must not prefix the new
+            let mut fresh = Relay::default(); // half a sequence from the old link must not prefix the new
+            fresh.remember(&replayed);
+            st.relays.insert(id, fresh);
             rec.pid = Some(h.pid);
             rec.cols = h.cols;
             rec.rows = h.rows;

@@ -79,6 +79,23 @@ fn a_run_with_a_task_waiting_on_output_sees_it_after_the_task_turn_ended() {
 }
 
 #[test]
+fn a_wait_from_start_sees_a_ready_line_printed_while_its_core_was_down() {
+    use serde_json::json;
+    let s = Session::new();
+    let go = s.root.join("go");
+    let program = format!("while [ ! -e {} ]; do sleep 0.02; done; printf 'READY\\rxxxxx\\n'; sleep 100", go.display());
+    let t = s.json(&["run", "--bg", "sh", "-c", &program])["address"].as_str().unwrap().to_string();
+    let core = s.json(&["server", "status"])["pid"].as_i64().unwrap();
+    unsafe { libc::kill(core as i32, libc::SIGKILL) };
+    std::fs::write(&go, "").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    wait_until("printed", || text(&s, &t).contains("xxxxx"));
+    let params = json!({"terminal": t, "output": "READY", "from_start": true, "timeout": 2});
+    let reply = s.connect().call(1, "terminal.wait", params);
+    assert_eq!(reply["result"]["reason"], "output", "{reply}");
+}
+
+#[test]
 fn initial_display_answers_the_programs_first_color_query() {
     use serde_json::json;
     let s = Session::new();
