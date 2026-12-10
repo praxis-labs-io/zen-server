@@ -6,13 +6,12 @@ pub(super) async fn awake_on(core: Ctx<'_>, p: AwakeOnParams) -> Result<AwakeSta
     if p.duration.is_some_and(|d| !(1..=crate::awake::LONGEST_S).contains(&d)) {
         return Err(RpcError::invalid_params(format!("duration is 1 to {} seconds, a week", crate::awake::LONGEST_S)));
     }
+    live(&core.lock(), id)?;
     crate::awake::refuse_below_stop(core)?;
     {
         let mut st = core.lock();
-        let t = st.reg.terminals.get_mut(&id).filter(|t| t.is_live()).ok_or_else(|| {
-            let address = crate::terminals::address(id);
-            RpcError::new("finished", format!("{address} has finished"), crate::hints::Hint::Read(&address).say())
-        })?;
+        live(&st, id)?;
+        let t = st.reg.terminals.get_mut(&id).expect("live");
         let was = t.clone();
         t.awake = Some(Awake { until_ms: p.duration.map(|s| now_ms() + s * 1000) });
         if let Err(why) = crate::platform::hold_awake(true) {
@@ -29,17 +28,31 @@ pub(super) async fn awake_on(core: Ctx<'_>, p: AwakeOnParams) -> Result<AwakeSta
 }
 
 pub(super) async fn awake_off(core: Ctx<'_>, p: AwakeOffParams) -> Result<AwakeStatus, RpcError> {
+    if p.terminal.is_some() && p.on.is_some() {
+        return Err(RpcError::invalid_params("give terminal or on, not both: `machine/t7` names a terminal there"));
+    }
     let ids = match &p.terminal {
         Some(terminal) => vec![resolve(core, terminal)?],
         None => core.lock().reg.terminals.values().filter(|t| t.awake.is_some()).map(Terminal::id).collect(),
     };
-    core.end_holds(&mut core.lock(), &ids);
+    let released = core.end_holds(&mut core.lock(), &ids);
     core.flush_saved().await?;
+    released.map_err(RpcError::internal)?;
     Ok(status(core))
 }
 
 pub(super) async fn awake_status(core: Ctx<'_>, _: AwakeStatusParams) -> Result<AwakeStatus, RpcError> {
     Ok(status(core))
+}
+
+fn live(st: &crate::runtime::State, id: u32) -> Result<(), RpcError> {
+    match st.reg.terminals.get(&id).is_some_and(|t| t.is_live()) {
+        true => Ok(()),
+        false => {
+            let address = crate::terminals::address(id);
+            Err(RpcError::new("finished", format!("{address} has finished"), crate::hints::Hint::Read(&address).say()))
+        }
+    }
 }
 
 fn status(core: &Core) -> AwakeStatus {

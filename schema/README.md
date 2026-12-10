@@ -262,8 +262,10 @@ never the display, while the terminal is live. The core keeps one
 `PreventUserIdleSystemSleep` assertion, named after its bundle, while any
 terminal holds, and releases it when none does or the core exits. A hold ends
 on `awake.off`, when the terminal finishes, `duration` seconds later (1 to
-604800), or when the Mac runs on battery below the stop. A second `awake.on`
-replaces the terminal's hold. The record carries the hold as `awake`, with
+604800), or when the Mac runs on battery below the stop. A kept terminal
+keeps its hold while it waits for a new shell. A second `awake.on` replaces
+the terminal's hold. `awake.off` with both `terminal` and `on` is
+`invalid_params`; name a terminal there as `machine/t7`. The record carries the hold as `awake`, with
 `until_ms` when it has an end, and each change is an `awake` event.
 
 The stop is `keep-awake-battery-stop` (`never`, `5`, `10`, `20`; default 10)
@@ -274,7 +276,7 @@ its message: `Battery is at 8%, below the 10% stop.` Any machine but a Mac
 refuses every hold the same way.
 
 `awake.off {terminal?, on?}` ends one terminal's hold, or every hold on the
-machine. `awake.status {on?}` answers the holds, oldest first, each with
+machine. `awake.status {on?}` answers the holds in terminal order, each with
 `terminal`, `name` and the whole seconds `remaining` when it has an end, and
 the machine's `battery_stop`. `awake.on` and `awake.off` answer the same.
 These methods are API-only, with no CLI verb.

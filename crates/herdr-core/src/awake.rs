@@ -101,29 +101,32 @@ pub fn refuse_below_stop(core: &Core) -> Result<(), RpcError> {
 
 impl Core {
     /// Ends the holds of `ids`, says so, and lets the machine sleep once none is left.
-    pub(crate) fn end_holds(&self, st: &mut State, ids: &[u32]) {
+    pub(crate) fn end_holds(&self, st: &mut State, ids: &[u32]) -> Result<(), String> {
+        let mut ended = false;
         for &id in ids {
             let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.awake.is_some()) else { continue };
             let was = t.clone();
             t.awake = None;
             self.emit_from(st, "awake", id, json!({"awake": null}), Some(&was));
+            ended = true;
+        }
+        if !ended {
+            return Ok(());
         }
         self.save(st);
-        self.follow_holds(st);
+        self.follow_holds(st)
     }
 
-    /// Asserts while any live terminal holds the machine, releases once none does.
-    pub(crate) fn follow_holds(&self, st: &State) {
-        if let Err(e) = crate::platform::hold_awake(holding(st)) {
-            crate::log::line(format_args!("core: awake: {e}"));
-        }
+    /// Asserts while any live terminal holds the machine, releases once none does; a failure is logged too.
+    pub(crate) fn follow_holds(&self, st: &State) -> Result<(), String> {
+        crate::platform::hold_awake(holding(st)).inspect_err(|e| crate::log::line(format_args!("core: awake: {e}")))
     }
 
     /// Ends holds as their time passes or the battery falls below the stop.
     pub async fn keep_awake(self: Arc<Core>) {
         let check =
             std::env::var("HC_AWAKE_CHECK_MS").ok().and_then(|ms| ms.parse().ok()).map_or(CHECK, Duration::from_millis);
-        self.follow_holds(&self.lock());
+        let _ = self.follow_holds(&self.lock());
         loop {
             let due = self.awake_due.notified();
             tokio::pin!(due);
@@ -135,12 +138,9 @@ impl Core {
                 if holding(&st) && below_stop(battery(), stop(&self)).is_some() {
                     ending = st.reg.terminals.values().filter(|t| t.awake.is_some()).map(Terminal::id).collect();
                 }
-                if !ending.is_empty() {
-                    self.end_holds(&mut st, &ending);
-                }
+                let _ = self.end_holds(&mut st, &ending);
                 next_check(st.reg.terminals.values(), now, check)
             };
-            self.flush_saved().await.ok();
             tokio::select! {
                 _ = due => {}
                 _ = tokio::time::sleep(wait) => {}

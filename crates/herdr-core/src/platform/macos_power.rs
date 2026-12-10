@@ -37,7 +37,6 @@ fn same(a: CfRef, b: CfRef) -> bool {
     !a.is_null() && !b.is_null() && unsafe { CFEqual(a, b) } != 0
 }
 
-/// A Core Foundation object this code owns, released when dropped.
 struct Owned(CfRef);
 
 impl Owned {
@@ -68,7 +67,10 @@ pub fn hold(on: bool) -> Result<(), String> {
             *held = Some(id);
         }
         (false, Some(id)) => {
-            unsafe { IOPMAssertionRelease(id) };
+            let result = unsafe { IOPMAssertionRelease(id) };
+            if result != 0 {
+                return Err(format!("releasing the idle sleep assertion failed ({result:#x})"));
+            }
             *held = None;
         }
         _ => {}

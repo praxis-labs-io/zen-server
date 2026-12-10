@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{Notify, oneshot};
 
+mod finish;
 mod persistence;
 mod screens;
 use persistence::RegistryWriter;
@@ -803,101 +804,6 @@ impl Core {
         if let Some(tx) = st.pending.remove(&id) {
             let _ = tx.send(result);
         }
-    }
-
-    /// A program ended: record it, keep its final screen on disk, let the holder forget it.
-    pub fn finish(&self, st: &mut State, id: u32, exit: Exit) {
-        let reason = finish_reason(st.killing.contains(&id), st.stopping, platform::host_shutdown_in_progress());
-        if let Some(link) = st.link(id) {
-            link.send(&proto::frame(proto::RELEASE, id, &[]));
-        }
-        self.record_finish(st, id, exit, reason);
-        self.save(st);
-        self.changed.notify_waiters();
-    }
-
-    pub(crate) fn record_finish(&self, st: &mut State, id: u32, exit: Exit, reason: &str) {
-        if !st.reg.terminals.get(&id).is_some_and(|t| t.is_live()) {
-            return;
-        }
-        let reason = if st.killing.remove(&id) {
-            "killed"
-        } else if reason == "exited" && st.reg.terminals[&id].keep && exit.code.is_none() && exit.signal.is_some() {
-            "signaled"
-        } else {
-            reason
-        };
-        if let Some(t) = st.reg.terminals.get_mut(&id) {
-            if let Some(resume) = &mut t.resume {
-                crate::resume::remove_launch(&self.paths.state, resume.launch.take().as_deref());
-            }
-            t.first_task_turn = None;
-            let change = crate::status::reset(t);
-            self.status_changed(st, id, change);
-        }
-        st.reg.finish(id, exit.code, exit.signal, reason, now_ms());
-        crate::log::line(format_args!(
-            "core: {} ended: {reason}, exit code {}, signal {}",
-            crate::terminals::address(id),
-            exit.code.map_or_else(|| "none".into(), |c| c.to_string()),
-            exit.signal.map_or_else(|| "none".into(), |s| s.to_string())
-        ));
-        let finished_ms = st.reg.terminals.get(&id).and_then(|t| t.finished_ms);
-        let end = serde_json::json!({"reason": reason, "exit_code": exit.code, "signal": exit.signal, "finished_ms": finished_ms});
-        let pending = st.reg.terminals[&id].is_live();
-        self.emit(st, if pending { "lost" } else { "finished" }, id, end.clone());
-        if pending {
-            let t = st.reg.terminals.get_mut(&id).expect("lost");
-            t.news += 1;
-            t.told_parent = false;
-        } else {
-            self.news(st, id);
-            self.end_holds(st, &[id]);
-            let _ = self.jobs.send(crate::notes::Job::Orphaned(id));
-            crate::remote::orphaned_afar(self, st, id); // before `--rm` forgets where it reached
-        }
-        if let (Some(relay), Some(screen)) = (st.relays.get_mut(&id), st.screens.get_mut(&id)) {
-            relay.flush(screen);
-        }
-        self.queue_resize_paints(st, id, None);
-        for v in st.viewers.remove(&id).unwrap_or_default() {
-            v.conn.with(|out| out.finish(v.channel, end.to_string().as_bytes()));
-        }
-        st.relays.remove(&id);
-        crate::task_marks::settle(st, id);
-        if let Some(snapshot) = st.screens.remove(&id).and_then(|s| s.snapshot())
-            && let Err(e) = write_atomic(&self.snapshot_path(id), &snapshot)
-        {
-            crate::log::line(format_args!("core: cannot save screen of {}: {e}", crate::terminals::address(id)));
-        }
-        // `--rm`: gone now, unless its parent is waiting for the exit code.
-        let rm = st.reg.terminals.get(&id).is_some_and(|t| {
-            !t.is_live() && t.rm && !t.parent.as_ref().is_some_and(|p| st.waiting.contains_key(&(p.clone(), id)))
-        });
-        if rm {
-            self.remove(st, id);
-        }
-        self.prune(st);
-    }
-
-    /// Forgets finished terminals past their retention. Runs when one finishes,
-    /// at startup and on every list, so a quiet core keeps nothing too long.
-    pub fn prune(&self, st: &mut State) {
-        for gone in st.reg.expired(now_ms()) {
-            self.remove(st, gone);
-        }
-    }
-
-    pub fn remove(&self, st: &mut State, id: u32) {
-        // Gone before it is announced: a fresh snapshot for a subscriber that
-        // fell behind must not bring it back.
-        let Some(was) = st.reg.terminals.remove(&id) else { return };
-        st.task_marks.remove(&id);
-        self.emit_from(st, "removed", id, serde_json::json!({}), Some(&was));
-        let _ = std::fs::remove_file(self.snapshot_path(id));
-        crate::api::forget_puts(st, |t| t.terminal == id);
-        let _ = std::fs::remove_dir_all(crate::put::dir(&self.paths.state, id));
-        self.save(st);
     }
 
     pub fn signal(&self, st: &State, id: u32, signal: i32) {

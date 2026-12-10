@@ -857,7 +857,7 @@ pub struct AwakeStatusParams {
     pub on: Option<String>,
 }
 
-/// What holds the machine awake, oldest hold first.
+/// What holds the machine awake, in terminal order.
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct AwakeStatus {
     pub holds: Vec<AwakeHold>,

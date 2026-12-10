@@ -72,7 +72,7 @@
         "type": "object"
       },
       "AwakeStatus": {
-        "description": "What holds the machine awake, oldest hold first.",
+        "description": "What holds the machine awake, in terminal order.",
         "properties": {
           "battery_stop": {
             "description": "Below this charge on battery, every hold ends and none starts; null: never.",
@@ -4561,7 +4561,7 @@
       }
     },
     {
-      "description": "Hold this machine awake from idle sleep, never the display, while the terminal is live: until `awake.off`, its end, `duration`, or the battery falling below the stop. Again replaces its hold. Refused below the stop on battery, and on any machine but a Mac.",
+      "description": "Hold this machine awake from idle sleep, never the display, while the terminal is live: until `awake.off`, its end, `duration`, or the battery falling below the stop. Again replaces its hold. A kept terminal keeps it while it waits for a new shell. Refused below the stop on battery, and on any machine but a Mac.",
       "errors": [
         {
           "code": -32000,
@@ -4658,6 +4658,20 @@
           "message": "machine_unknown"
         },
         {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32603,
+          "data": {
+            "kind": "internal"
+          },
+          "message": "internal"
+        },
+        {
           "code": -32000,
           "data": {
             "kind": "unavailable"
@@ -4701,7 +4715,7 @@
       }
     },
     {
-      "description": "What holds the machine (`on`) awake, oldest first, and its battery stop.",
+      "description": "What holds the machine (`on`) awake, in terminal order, and its battery stop.",
       "errors": [
         {
           "code": -32000,

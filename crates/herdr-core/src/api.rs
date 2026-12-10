@@ -165,13 +165,13 @@ methods! { Ctx<'_>;
         "Write an opaque JSON document (at most 1 MiB) if its version still matches. Null deletes the value but retains its version. Persists atomically and emits a doc event.",
         errors ["invalid_params", "conflict", "internal", "machine_unknown", "unavailable", "needs_update"];
     "awake.on" => awake_on, AwakeOnParams => AwakeStatus,
-        "Hold this machine awake from idle sleep, never the display, while the terminal is live: until `awake.off`, its end, `duration`, or the battery falling below the stop. Again replaces its hold. Refused below the stop on battery, and on any machine but a Mac.",
+        "Hold this machine awake from idle sleep, never the display, while the terminal is live: until `awake.off`, its end, `duration`, or the battery falling below the stop. Again replaces its hold. A kept terminal keeps it while it waits for a new shell. Refused below the stop on battery, and on any machine but a Mac.",
         errors ["not_found", "machine_unknown", "finished", "invalid_params", "refused", "unavailable"];
     "awake.off" => awake_off, AwakeOffParams => AwakeStatus,
         "End the terminal's hold, or with no terminal every hold on the machine (`on`). A terminal with no hold gets the same answer.",
-        errors ["not_found", "machine_unknown", "unavailable"];
+        errors ["not_found", "machine_unknown", "invalid_params", "internal", "unavailable"];
     "awake.status" => awake_status, AwakeStatusParams => AwakeStatus,
-        "What holds the machine (`on`) awake, oldest first, and its battery stop.",
+        "What holds the machine (`on`) awake, in terminal order, and its battery stop.",
         errors ["machine_unknown", "unavailable"];
     "events.subscribe" => events_subscribe, SubscribeParams => SubscribeResult,
         "Snapshot of matching terminals and, unfiltered, added machines, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, turn, title, labels, size, awake, doc, machine) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Document-only subscriptions receive empty terminal snapshots.",
