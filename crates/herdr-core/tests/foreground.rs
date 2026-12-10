@@ -252,7 +252,7 @@ fn a_launch_task_ends_when_its_program_returns_to_the_shell_without_a_word() {
     std::fs::create_dir_all(&templates).unwrap();
     let back = s.root.join("back");
     let command = format!(
-        "sh -c 'stty -echo; echo ready; read -r task; while [ ! -e {} ]; do sleep 0.02; done; exec {}'",
+        "stty -echo; echo ready; read -r task; while [ ! -e {} ]; do sleep 0.02; done; exec {}",
         back.display(),
         shell.join(" ")
     );
