@@ -23,8 +23,11 @@ pub(super) async fn terminal_wait(core: Ctx<'_>, p: WaitParams) -> Result<WaitRe
     let bare = p.output.is_none();
     // The turn the caller's last send started: kept through timeouts (a retry
     // still waits for it), dropped once a wait ends unless a newer send replaced it.
+    // Else a first task's turn, until that task's turn ends: idle before it is startup idle.
     let key = p.caller.clone().filter(|_| bare).map(|c| (c, id));
-    let after_turn = key.as_ref().and_then(|k| core.lock().last_send.get(k).copied());
+    let sent = key.as_ref().and_then(|k| core.lock().last_send.get(k).copied());
+    let first_task = || core.lock().reg.terminals.get(&id).and_then(|t| t.first_task_turn);
+    let after_turn = sent.or_else(|| if bare { first_task() } else { None });
     let spec = WaitSpec { output: p.output, timeout, after_turn, from_start: p.from_start };
     let r = watched(core, p.caller.clone(), id, spec).await;
     if r.ended
