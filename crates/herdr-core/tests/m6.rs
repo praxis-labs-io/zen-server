@@ -249,6 +249,17 @@ fn a_child_back_at_work_after_a_told_block_is_no_news_to_wait_for() {
 }
 
 #[test]
+fn a_child_its_parent_killed_is_no_news_to_wait_for() {
+    let s = session();
+    let p = run(&s, &[], "stty -echo; r state=idle; sleep 100");
+    let closed = run(&s, &["--parent", &p], "r state=working; sleep 100");
+    run(&s, &["--parent", &p], "r state=working; sleep 100");
+    hc_in(&s, &p, &["kill", &closed]);
+    let r = hc_in(&s, &p, &["wait", "--children", "any", "--timeout", "1"]);
+    assert_eq!(r["reason"], "timeout", "the parent ended it, and its sibling works: {r}");
+}
+
+#[test]
 fn a_plain_programs_end_is_a_note_with_its_last_lines_unless_the_parent_saw_it() {
     let s = session();
     let p = run(&s, &[], "stty -echo; r state=idle; while read -r l; do echo \"parent-got:$l\"; done");
