@@ -105,8 +105,8 @@ fn a_hold_on_another_machine_reaches_this_machines_subscribers() {
     assert_eq!(snapshot["result"]["terminals"][0]["awake"], json!({}), "a later subscriber sees it: {snapshot}");
     let status = call(&s, "awake.status", json!({"on": "rohan"}));
     assert_eq!(status["result"]["holds"][0]["terminal"], there.as_str(), "{status}");
-    let both = call(&s, "awake.off", json!({"terminal": t, "on": "rohan"}));
-    assert_eq!(both["error"]["data"]["kind"], "invalid_params", "a bare t1 is never rohan's: {both}");
+    let both = call(&s, "awake.off", json!({"terminal": there, "on": "rohan"}));
+    assert_eq!(both["error"]["data"]["kind"], "invalid_params", "refused before it is routed: {both}");
     call(&s, "awake.off", json!({"on": "rohan"}));
     let event = next_event(&mut conn, |m| m["params"]["type"] == "awake");
     assert!(event["params"]["data"]["awake"].is_null(), "{event}");

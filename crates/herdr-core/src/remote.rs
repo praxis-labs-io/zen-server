@@ -598,6 +598,9 @@ fn named(core: &Core, st: &State, prefix: &str) -> Result<Option<To>, RpcError> 
 /// Where a call goes: here (`None`), or elsewhere with the params to send,
 /// addresses as they are seen there.
 pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Value)>, RpcError> {
+    if method == "awake.off" && !params["terminal"].is_null() && !params["on"].is_null() {
+        return Err(RpcError::invalid_params("give terminal or on, not both: `machine/t7` names a terminal there"));
+    }
     let st = core.lock();
     let mut params = params.clone();
     let to = if matches!(

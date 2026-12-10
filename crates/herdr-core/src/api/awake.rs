@@ -28,9 +28,6 @@ pub(super) async fn awake_on(core: Ctx<'_>, p: AwakeOnParams) -> Result<AwakeSta
 }
 
 pub(super) async fn awake_off(core: Ctx<'_>, p: AwakeOffParams) -> Result<AwakeStatus, RpcError> {
-    if p.terminal.is_some() && p.on.is_some() {
-        return Err(RpcError::invalid_params("give terminal or on, not both: `machine/t7` names a terminal there"));
-    }
     let ids = match &p.terminal {
         Some(terminal) => vec![resolve(core, terminal)?],
         None => core.lock().reg.terminals.values().filter(|t| t.awake.is_some()).map(Terminal::id).collect(),

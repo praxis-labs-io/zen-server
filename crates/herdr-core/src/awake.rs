@@ -110,10 +110,9 @@ impl Core {
             self.emit_from(st, "awake", id, json!({"awake": null}), Some(&was));
             ended = true;
         }
-        if !ended {
-            return Ok(());
+        if ended {
+            self.save(st);
         }
-        self.save(st);
         self.follow_holds(st)
     }
 
