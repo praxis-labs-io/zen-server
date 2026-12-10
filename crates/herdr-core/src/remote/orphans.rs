@@ -35,8 +35,8 @@ pub fn send_orphan_notices(core: &Arc<Core>) {
     }
 }
 
-/// Each notice is forgotten once the machine answers it; one the line lost
-/// waits for the next connection.
+/// Each notice is forgotten once the machine says its children ended; any
+/// other answer keeps it for the next connection or the next parent to finish.
 pub(super) async fn deliver_orphan_notices(core: Arc<Core>, id: String, line: Arc<Line>) {
     let (name, notices) = {
         let st = core.lock();
@@ -44,9 +44,9 @@ pub(super) async fn deliver_orphan_notices(core: Arc<Core>, id: String, line: Ar
         (name, st.orphan_notices.get(&id).cloned().unwrap_or_default())
     };
     for notice in notices {
-        let answer = line.call(&name, "$/orphaned", notice.clone(), Duration::from_secs(30)).await;
-        if answer.as_ref().is_err_and(|e| e.kind == "unavailable") {
-            return;
+        if let Err(e) = line.call(&name, "$/orphaned", notice.clone(), Duration::from_secs(30)).await {
+            crate::log::line(format_args!("core: {name} kept a finished parent's children: {}", e.message));
+            continue;
         }
         let mut st = core.lock();
         if let Some(kept) = st.orphan_notices.get_mut(&id) {
@@ -67,12 +67,20 @@ fn save_orphan_notices(core: &Core, st: &State) {
 }
 
 /// From a peer: its terminal `parent` finished. Children here that asked to
-/// die with it end.
+/// die with it end; the answer is an error while any is still running.
 pub async fn orphaned(core: &Arc<Core>, conn: Option<&Arc<Conn>>, params: &Value) -> Result<Value, RpcError> {
     let kids = orphans_of(&mut core.lock(), conn, &params["parent"])
         .ok_or_else(|| RpcError::new("denied", "only a core that dialed in says its own terminals finished", ""))?;
     core.kill(&kids).await;
-    Ok(json!({}))
+    let st = core.lock();
+    match kids.iter().filter_map(|id| st.reg.terminals.get(id)).find(|t| t.is_live()) {
+        Some(t) => Err(RpcError::new(
+            "unavailable",
+            format!("{} is still running", crate::terminals::address(t.id())),
+            "send it again",
+        )),
+        None => Ok(json!({})),
+    }
 }
 
 fn orphans_of(st: &mut State, conn: Option<&Arc<Conn>>, parent: &Value) -> Option<Vec<u32>> {
