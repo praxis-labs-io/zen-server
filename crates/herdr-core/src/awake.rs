@@ -23,19 +23,36 @@ pub struct Battery {
 }
 
 /// `keep-awake-battery-stop` in a host app config: a valid line replaces the
-/// one before it, an invalid one is ignored, `never` means no stop.
+/// one before it, an invalid one is ignored, `never` means no stop. A `#` at
+/// the start of a line or after a space starts a comment, as the app reads it.
 pub fn stop_in(config: &str) -> Option<u8> {
     config
-        .lines()
+        .split(is_line_end)
         .rev()
-        .filter_map(|line| line.split_once('='))
+        .filter_map(|line| without_comment(line).split_once('='))
         .filter(|(key, _)| key.trim() == "keep-awake-battery-stop")
-        .filter_map(|(_, value)| match value.trim() {
+        .filter_map(|(_, value)| match value.trim().to_ascii_lowercase().as_str() {
             "never" => Some(None),
             n => n.parse().ok().filter(|n| STOPS.contains(n)).map(Some),
         })
         .next()
         .unwrap_or(Some(DEFAULT_STOP))
+}
+
+// Swift's `Character.isNewline`, which the app splits its config on.
+fn is_line_end(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{0B}' | '\u{0C}' | '\u{85}' | '\u{2028}' | '\u{2029}')
+}
+
+fn without_comment(line: &str) -> &str {
+    let mut after_space = true;
+    for (at, c) in line.char_indices() {
+        if c == '#' && after_space {
+            return &line[..at];
+        }
+        after_space = c.is_whitespace();
+    }
+    line
 }
 
 /// The charge when the machine runs on battery below `stop`.
@@ -160,6 +177,12 @@ mod tests {
         assert_eq!(stop_in("keep-awake-battery-stop=5\nkeep-awake-battery-stop = 7"), Some(5));
         assert_eq!(stop_in("keep-awake-battery-stop = never"), None);
         assert_eq!(stop_in("# keep-awake-battery-stop = 20"), Some(10), "a comment sets nothing");
+        assert_eq!(stop_in("keep-awake-battery-stop = 20 # never | 5 | 10 | 20"), Some(20));
+        assert_eq!(stop_in("keep-awake-battery-stop = 5\t# after a tab"), Some(5));
+        assert_eq!(stop_in("keep-awake-battery-stop = 20#x"), Some(10), "a # inside a value");
+        assert_eq!(stop_in("keep-awake-battery-stop = Never"), None);
+        assert_eq!(stop_in("font-size = 13\rkeep-awake-battery-stop = 5\r"), Some(5));
+        assert_eq!(stop_in("keep-awake-battery-stop = never # off\u{2028}keep-awake-battery-stop = 20"), Some(20));
     }
 
     #[test]
