@@ -217,7 +217,9 @@ server.status report this machine's. machine ls refreshes a connected
 machine's every few seconds; null facts come from a core too old to say.
 A server running as a Mac app's login item reports the app's own
 integration folder, and is found there over ssh when none is on PATH or
-in ~/.local/bin. install and update refuse such a Mac with `app_managed`:
+in ~/.local/bin. So is the app's dev build, `<name> Dev.app`: first for
+the `dev-app` session, after the app otherwise. install and update refuse
+such a Mac with `app_managed`:
 update the app on that machine instead. They also refuse a Mac with
 `install_failed` when that check gives no clean answer, such as a dropped
 line, and change nothing there.

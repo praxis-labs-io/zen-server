@@ -637,6 +637,72 @@ fn a_mac_whose_server_is_inside_its_host_app_is_reached_there_and_never_replaced
 }
 
 #[test]
+fn a_dev_app_session_is_reached_through_the_dev_apps_server_and_others_through_the_release_apps() {
+    use herdr_core::brand::{HOST_APP, HOST_INTEGRATION, bundled_executable};
+    let Some(name) = HOST_APP.strip_suffix(".app") else {
+        return;
+    };
+    let dev_app = format!("{name} Dev.app");
+    let install_app = |mac: &Session, app: &str| {
+        let app = mac.root.join("Applications").join(app);
+        let exe = app.join("Contents/Library/LoginItems").join(bundled_executable());
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::copy(BIN, &exe).unwrap();
+        let folder = app.join(HOST_INTEGRATION);
+        std::fs::create_dir_all(folder.join("shell-integration")).unwrap();
+        folder.canonicalize().unwrap().display().to_string()
+    };
+    let mut dev = Session::new();
+    dev.bin = dev.root.join("bin/herdr-core");
+    let dev_only = install_app(&dev, &dev_app);
+    let mut both = Session::new();
+    both.bin = both.root.join("bin/herdr-core");
+    let both_dev = install_app(&both, &dev_app);
+    let both_release = install_app(&both, HOST_APP);
+    let mut s = Session::new();
+    s.env.push(fake_ssh(&s, &[("dev", &dev), ("both", &both)]));
+
+    let added = s.json(&["machine", "add", "dev", "--session", "dev-app"]);
+    assert_eq!(added["integration"], dev_only, "only the dev app there: {added}");
+    let (_, refused) = s.err(&["--json", "machine", "update", "dev"]);
+    assert_eq!(refused["error"]["kind"], "app_managed", "{refused}");
+    assert!(refused["error"]["message"].as_str().unwrap().ends_with(&format!("inside {name} Dev")), "{refused}");
+    assert!(std::fs::read_dir(dev.root.join(".local/bin")).is_err(), "nothing was installed beside it");
+
+    let added = s.json(&["machine", "add", "both", "--session", "dev-app"]);
+    assert_eq!(added["integration"], both_dev, "a dev-app dial runs the dev app's server: {added}");
+    let added = s.json(&["machine", "add", "both", "--name", "both-release"]);
+    assert_eq!(added["integration"], both_release, "a default dial runs the release app's server: {added}");
+    let (_, refused) = s.err(&["--json", "machine", "update", "both-release"]);
+    assert!(refused["error"]["message"].as_str().unwrap().ends_with(&format!("inside {name}")), "{refused}");
+
+    let stop_dev_app = |mac: &Session| {
+        let stop = || {
+            let out = mac.program(BIN).env("HC_SESSION", "dev-app").args(["server", "stop"]).output().unwrap();
+            serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["stopped"] == true
+        };
+        wait_until("no dev-app core comes back", || {
+            stop();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            !stop()
+        });
+    };
+    s.json(&["machine", "rm", "both"]);
+    stop_dev_app(&both);
+    let local = both.root.join(".local/bin").join(herdr_core::brand::EXECUTABLE);
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    std::fs::copy(BIN, &local).unwrap();
+    let added = s.json(&["machine", "add", "both", "--session", "dev-app"]);
+    assert_eq!(added["integration"], json!(null), "~/.local/bin still comes first: {added}");
+
+    for machine in ["dev", "both", "both-release"] {
+        s.json(&["machine", "rm", machine]);
+    }
+    stop_dev_app(&dev);
+    stop_dev_app(&both);
+}
+
+#[test]
 fn a_mac_whose_app_check_does_not_answer_cleanly_is_never_installed_to() {
     use herdr_core::brand::{HOST_APP, bundled_executable};
     if HOST_APP.is_empty() {
