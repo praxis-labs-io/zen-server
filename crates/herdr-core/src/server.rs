@@ -158,9 +158,10 @@ struct Identity {
 }
 
 /// What a copy of another machine's disk must not bring along: that
-/// machine's terminals, screens, files, execs and the cores that dialed it.
+/// machine's terminals, screens, files, execs, the cores that dialed it and
+/// what it still owes the machines it reaches.
 /// Kept: the machines it reaches and the clients' docs (settings, not life).
-const CLONE_FORGETS: &[&str] = &["terminals.json", "peers.json", "screens", "files", "execs"];
+const CLONE_FORGETS: &[&str] = &["terminals.json", "peers.json", "orphan_notices.json", "screens", "files", "execs"];
 
 /// Permanent core identity: created on first start, kept until state is
 /// wiped, or until the disk turns up under another machine id (a snapshot,
@@ -588,14 +589,17 @@ mod tests {
         assert_eq!(id(Some("a")), first, "the same machine keeps its id");
         assert_eq!(id(None), first, "none readable: kept");
 
-        for f in ["terminals.json", "peers.json", "machines.json", "docs.json"] {
+        for f in ["terminals.json", "peers.json", "orphan_notices.json", "machines.json", "docs.json"] {
             std::fs::write(dir.join(f), "{}").unwrap();
         }
         let copy = id(Some("b"));
         assert_ne!(copy, first, "a copy is another machine");
         assert_eq!(id(Some("b")), copy);
         let left = |f: &str| dir.join(f).exists();
-        assert!(!left("terminals.json") && !left("peers.json") && !left("screens"), "its life forgotten");
+        assert!(
+            !left("terminals.json") && !left("peers.json") && !left("orphan_notices.json") && !left("screens"),
+            "its life forgotten"
+        );
         assert!(left("machines.json") && left("docs.json"), "its settings kept");
 
         // A core.json from before machine ids adopts the current one, same id.
