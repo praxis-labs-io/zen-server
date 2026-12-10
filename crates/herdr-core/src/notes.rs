@@ -377,7 +377,7 @@ impl Core {
                     .map(|id| (*id, st.reg.terminals[id].news, st.reg.terminals[id].working_again))
                     .collect();
                 let steps = vec![
-                    Step::Write(ghostty_vt::paste(&text.join("\n"), bracketed)),
+                    Step::Write(note_paste(&text.join("\n"), bracketed)),
                     Step::Pause(crate::input::PASTE_GAP),
                     Step::Write(b"\r".to_vec()),
                 ];
@@ -408,9 +408,21 @@ impl Core {
     }
 }
 
+/// A note pasted as one message: bracketed as Ghostty pastes it, or raw, so a
+/// program without bracketed paste reads its newlines as line breaks, not Enter.
+fn note_paste(text: &str, bracketed: bool) -> Vec<u8> {
+    if bracketed { ghostty_vt::paste(text, true) } else { text.as_bytes().to_vec() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_note_is_one_message_with_or_without_bracketed_paste() {
+        assert_eq!(note_paste("a\nb", false), b"a\nb");
+        assert_eq!(note_paste("a\nb", true), b"\x1b[200~a\nb\x1b[201~");
+    }
     use crate::terminals::{NewTerminal, Registry};
 
     #[test]
