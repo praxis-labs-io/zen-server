@@ -187,7 +187,7 @@ impl Core {
         // is working until it exits. Not after a send whose turn hasn't started:
         // idle then is the old turn's word.
         let now = start.status.as_ref().map(|s| s.state.as_str());
-        let pending = (spec.after_turn.is_some() || first_task) && !stuck(now);
+        let pending = (spec.after_turn.is_some() && !stuck(now)) || first_task;
         let already =
             if spec.output.is_some() { stuck(now) } else { start.reported && !pending && ends(Some("working"), now) };
         if already {
