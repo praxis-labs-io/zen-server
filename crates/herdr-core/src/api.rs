@@ -506,7 +506,7 @@ async fn terminal_attach(core: Ctx<'_>, p: AttachParams) -> Result<AttachResult,
         size: (p.cols, p.rows),
         display: p.display,
         resumed: p.resumed,
-        typed: p.typed,
+        typed_ms_ago: p.typed_ms_ago,
         shown: p.shown,
     };
     let channel = core.attach(conn, id, req)?;

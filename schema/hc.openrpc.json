@@ -2957,13 +2957,18 @@
           }
         },
         {
-          "description": "With `resumed`: a person typed into it before the line dropped, so it\nkeeps that precedence over viewers never typed into.",
-          "name": "typed",
+          "description": "With `resumed`: milliseconds since a person last typed into it before\nthe line dropped, so it keeps its place among viewers typed into.",
+          "name": "typed_ms_ago",
           "required": false,
           "schema": {
-            "default": false,
-            "description": "With `resumed`: a person typed into it before the line dropped, so it\nkeeps that precedence over viewers never typed into.",
-            "type": "boolean"
+            "default": null,
+            "description": "With `resumed`: milliseconds since a person last typed into it before\nthe line dropped, so it keeps its place among viewers typed into.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         }
       ],

@@ -40,7 +40,7 @@ fn request(observe: bool, resize_notifications: bool, size: (u16, u16)) -> Attac
         size,
         display: Display::default(),
         resumed: false,
-        typed: false,
+        typed_ms_ago: None,
         shown: true,
     }
 }
@@ -241,16 +241,23 @@ fn a_terminal_no_viewer_shows_keeps_its_size() {
 }
 
 #[test]
-fn a_viewer_typed_into_before_a_dropped_line_keeps_leading_over_one_only_shown() {
+fn a_viewer_back_after_a_dropped_line_keeps_its_place_in_the_typing_order() {
     let (core, id, root) = core_with_terminal();
-    let resumed = |typed, size| AttachRequest { resumed: true, typed, ..request(false, false, size) };
-    let typed = Arc::new(Conn::default());
-    core.attach(&typed, id, resumed(true, (100, 30))).unwrap();
+    let resumed = |typed_ms_ago, size| AttachRequest { resumed: true, typed_ms_ago, ..request(false, false, size) };
+    let (stayed, channel) = attach_at(&core, id, (80, 24), true);
+    core.viewer_input(&stayed, channel, b"x", false);
+    let back = Arc::new(Conn::default());
+    let back_channel = core.attach(&back, id, resumed(Some(0), (100, 30))).unwrap();
+    assert_eq!(size_of(&core, id), (100, 30), "typed into after the one that stayed");
+    core.detach(&back, Some(back_channel));
+    core.attach(&back, id, resumed(Some(60_000), (100, 30))).unwrap();
+    assert_eq!(size_of(&core, id), (80, 24), "typed into before the one that stayed");
+
     let shown = Arc::new(Conn::default());
-    let channel = core.attach(&shown, id, resumed(false, (120, 40))).unwrap();
-    core.viewer_shown(&shown, channel, false);
-    core.viewer_shown(&shown, channel, true);
-    assert_eq!(size_of(&core, id), (100, 30));
+    let shown_channel = core.attach(&shown, id, resumed(None, (120, 40))).unwrap();
+    core.viewer_shown(&shown, shown_channel, false);
+    core.viewer_shown(&shown, shown_channel, true);
+    assert_eq!(size_of(&core, id), (80, 24), "shown again, but never typed into");
     drop(core);
     std::fs::remove_dir_all(root).unwrap();
 }

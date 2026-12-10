@@ -40,7 +40,7 @@ pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
         let mut params = r.params.clone();
         params["history"] = 0.into();
         params["resumed"] = true.into();
-        params["typed"] = r.typed_at.is_some().into();
+        params["typed_ms_ago"] = r.typed_at.map(|at| at.elapsed().as_millis() as u64).into();
         negotiate_resize(&line, &mut params);
         let deadline = deadline_for(&core, "terminal.attach", &params);
         let sink = ((r.conn.clone(), here), r.params["resize_notifications"] == true);
@@ -181,8 +181,9 @@ pub fn relay_in(core: &Core, conn: &Arc<Conn>, here: u32, kind: u8, payload: &[u
     let mut st = core.lock();
     let Some(r) = st.relayed.get_mut(&(conn_key(conn), here)) else { return false };
     let resize = kind == wire::RESIZE && payload.len() == 4;
+    let forwarded = r.line.frames.send(wire::encode(r.there, kind, payload)).is_ok();
     if r.params["observe"] != true {
-        if kind == wire::DATA {
+        if kind == wire::DATA && forwarded {
             r.typed_at = Some(Instant::now());
         } else if kind == wire::SHOWN && payload.first() == Some(&1) && r.params["shown"] == false {
             r.shown_at = Instant::now();
@@ -203,8 +204,6 @@ pub fn relay_in(core: &Core, conn: &Arc<Conn>, here: u32, kind: u8, payload: &[u
     if kind == wire::CREDIT && payload.len() == 4 {
         conn.with(|out| out.credit(here, u32::from_le_bytes(payload.try_into().unwrap()) as usize));
     }
-    // While the line is down this goes nowhere: typing into a gap is lost, not queued.
-    let _ = r.line.frames.send(wire::encode(r.there, kind, payload));
     true
 }
 

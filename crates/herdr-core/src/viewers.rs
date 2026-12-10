@@ -41,7 +41,7 @@ pub struct Viewer {
     size: (u16, u16),
     /// Whether its terminal is on its screen: a hidden viewer never sets the size.
     shown: bool,
-    /// When a person last typed or pasted into it; the core's start for one typed into before a dropped line.
+    /// When a person last typed or pasted into it, kept across a dropped line.
     typed_at: Option<Instant>,
     /// When it last came on screen; None since it came back after a dropped line.
     shown_at: Option<Instant>,
@@ -84,7 +84,7 @@ pub struct AttachRequest {
     pub size: (u16, u16),
     pub display: Display,
     pub resumed: bool,
-    pub typed: bool,
+    pub typed_ms_ago: Option<u64>,
     pub shown: bool,
 }
 
@@ -112,7 +112,10 @@ impl Core {
             repaint_pending: false,
             size: req.size,
             shown: req.shown,
-            typed_at: (req.resumed && req.typed).then_some(self.started),
+            typed_at: req
+                .typed_ms_ago
+                .filter(|_| req.resumed)
+                .and_then(|ms| Instant::now().checked_sub(std::time::Duration::from_millis(ms))),
             shown_at: (req.shown && !req.resumed).then(Instant::now),
             display: req.display,
             recovering,
