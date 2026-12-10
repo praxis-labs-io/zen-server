@@ -152,7 +152,14 @@ impl Core {
     /// A `blocked` or `error` report ends the wait unsent.
     /// Without that, nothing is typed: the screen may be a dialog.
     /// From an agent, it says who asked and how to answer.
-    pub async fn first_message(&self, id: u32, quiet: bool, text: &str, from: Option<&str>) -> FirstMessage {
+    pub async fn first_message(
+        &self,
+        id: u32,
+        quiet: bool,
+        text: &str,
+        from: Option<&str>,
+        from_name: Option<&str>,
+    ) -> FirstMessage {
         let not_sent = |kind, reason: String| FirstMessage {
             sent: false,
             started: None,
@@ -204,7 +211,7 @@ impl Core {
         if !live(&self.lock()) {
             return exited();
         }
-        let text = self.tagged(from, id, text, true);
+        let text = self.tagged(from, from_name, id, text, true);
         loop {
             match self.send_first_task(id, &text).await {
                 Ok(sent) => {

@@ -73,6 +73,12 @@ pub fn who(t: &Terminal) -> String {
 }
 
 impl Cli {
+    /// Whether a tag says how to answer: zen's always, as the app's did; hc's on
+    /// a worker's first message (`reach`).
+    fn answers(self, reach: bool) -> bool {
+        reach || matches!(self, Cli::Zen)
+    }
+
     fn envelope(self, from: &str, reach: Option<&str>, text: &str) -> String {
         let tag = self.tag();
         let reach = match (self, reach) {
@@ -239,8 +245,9 @@ impl Core {
 
     /// Text from the agent `from` (a caller address) to the agent `to`, wrapped in
     /// a tag that says who sent it. As is when either isn't an agent: a person,
-    /// a shell, a dialog. `reach`: also say how to answer (a worker's first message).
-    pub fn tagged(&self, from: Option<&str>, to: u32, text: &str, reach: bool) -> String {
+    /// a shell, a dialog. `from_name`: the name of a caller on another machine.
+    /// `reach`: also say how to answer (a worker's first message; always in zen's words).
+    pub fn tagged(&self, from: Option<&str>, from_name: Option<&str>, to: u32, text: &str, reach: bool) -> String {
         // `notes = false`: nothing hc adds on its own, tags included.
         if !self.notes_on() {
             return text.to_string();
@@ -252,10 +259,17 @@ impl Core {
         if let Some(afar) = from.filter(|f| f.rsplit_once('/').is_some_and(|(_, local)| parse_id(local).is_some()))
             && target.is_some_and(|t| t.reported)
         {
-            return Cli::of_build().envelope(afar, None, text);
+            let afar = crate::remote::as_listed(&st, afar);
+            let named = match from_name.filter(|n| crate::addr::check_name(n).is_ok()) {
+                Some(name) => format!("{afar} {name}"),
+                None => afar.clone(),
+            };
+            return Cli::of_build().envelope(&named, Cli::of_build().answers(reach).then_some(afar.as_str()), text);
         }
         match sender.filter(|s| s.reported && target.is_some_and(|t| t.reported)) {
-            Some(s) => Cli::of_build().envelope(&who(s), reach.then_some(s.address.as_str()), text),
+            Some(s) => {
+                Cli::of_build().envelope(&who(s), Cli::of_build().answers(reach).then_some(s.address.as_str()), text)
+            }
             None => text.to_string(),
         }
     }
@@ -494,6 +508,8 @@ mod tests {
             "an upstream build keeps hc's words"
         );
         assert_eq!(Cli::Hc.envelope("t7", None, "hi"), "<hc from=\"t7\">hi</hc>");
+        assert!(Cli::Zen.answers(false), "every zen tag says how to answer, as the app's did");
+        assert!(!Cli::Hc.answers(false) && Cli::Hc.answers(true), "hc says it on a worker's first message");
     }
 
     fn status(state: &str, kind: Option<&str>) -> Option<crate::status::Status> {

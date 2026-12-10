@@ -695,6 +695,17 @@ pub fn peer_address(core: &Core, address: &str) -> Option<String> {
     st.peers.iter().find(|(id, p)| *id == prefix || p.name == prefix).map(|(_, p)| format!("{}/{rest}", p.name))
 }
 
+/// `address` as `machine ls` names its machine: a terminal on a peer this core
+/// also added as a machine goes by that machine's name; anything else as is.
+pub fn as_listed(st: &State, address: &str) -> String {
+    let Some((prefix, rest)) = address.split_once('/') else { return address.into() };
+    let peer = st.peers.iter().find(|(id, p)| *id == prefix || p.name == prefix).map(|(id, _)| id);
+    match peer.and_then(|id| st.machines.iter().find(|m| m.id == *id)) {
+        Some(m) => format!("{}/{rest}", m.name),
+        None => address.into(),
+    }
+}
+
 /// How terminals here are called on the peer `parent` lives on (`rohan`).
 pub fn called_there(st: &State, parent: &str) -> Option<String> {
     let prefix = parent.split_once('/')?.0;
@@ -776,6 +787,14 @@ pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Va
         None
     };
     let Some(to) = to else { return Ok(None) };
+    // A caller's name goes with it: the other side has no record of it.
+    if matches!(method, "terminal.send" | "terminal.run")
+        && let Some(t) =
+            params["caller"].as_str().and_then(crate::terminals::parse_id).and_then(|id| st.reg.terminals.get(&id))
+        && let Some(name) = t.name.as_ref().or(t.template.as_ref())
+    {
+        params["caller_name"] = name.clone().into();
+    }
     // Our callers travel by our id (the machine names them; see `from_peer`);
     // a peer names callers from here itself.
     if let (To::Machine(_), Some(caller)) = (&to, params["caller"].as_str()) {

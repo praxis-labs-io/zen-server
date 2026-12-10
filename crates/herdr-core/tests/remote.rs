@@ -451,6 +451,41 @@ fn a_child_on_another_machine_reports_back_to_its_parent() {
 }
 
 #[test]
+fn machines_that_added_each_other_name_a_caller_as_their_machine_list_does() {
+    let (mut rohan, mut s) = (Session::new(), Session::new()); // s stops first: it would dial rohan back up
+    s.env.push(fake_ssh(&s, &[("rohan", &rohan)]));
+    rohan.env.push(fake_ssh(&rohan, &[("desk", &s)]));
+    rohan.json(&["server", "start"]); // with its own way to desk, before desk dials it up
+    s.json(&["machine", "add", "rohan"]);
+    rohan.json(&["machine", "add", "desk"]);
+    wait_until("both connected", || {
+        [&s, &rohan].iter().all(|s| s.json(&["machine", "ls"])["machines"][0]["state"] == "connected")
+    });
+    // Both cores call themselves by this host's name, so neither goes by its own name on the other.
+    let lead = run(&s, &["--name", "lead", "sh", "-c", &script(&s, "r state=idle; cat")]);
+    wait_until("the parent reports", || get(&s, &lead)["reported"] == true);
+    let out = s
+        .cmd()
+        .env("HC_TERMINAL_ID", &lead)
+        .args(["--json", "run", "--bg", "--on", "rohan", "--name", "kid", "--task", "go"])
+        .args(["sh", "-c", &script(&s, "r state=idle; cat")])
+        .output()
+        .unwrap();
+    let started: Value =
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
+    let child = started["address"].as_str().unwrap().to_string();
+    assert_eq!(get(&s, &child)["parent"], lead.as_str(), "the parent is still its own here");
+    let parent_there = format!("desk/{lead}");
+    let task = format!("<hc from=\"{parent_there} lead\" reach=\"hc send {parent_there} when done or stuck\">go</hc>");
+    wait_until("the task", || text(&rohan, "t1").contains(&task));
+
+    let said = rohan.cmd().env("HC_TERMINAL_ID", "t1").args(["send", &parent_there, "hi-parent"]).output().unwrap();
+    assert!(said.status.success(), "{}", String::from_utf8_lossy(&said.stderr));
+    wait_until("the child's message", || text(&s, &lead).contains(&format!("<hc from=\"{child} kid\">hi-parent</hc>")));
+    rohan.json(&["machine", "rm", "desk"]); // else it dials a stopped desk back up
+}
+
+#[test]
 fn a_send_from_a_plain_shell_on_another_machine_arrives_as_is() {
     let (_rohan, s) = with_rohan();
     let agent = run(&s, &["--on", "rohan", "sh", "-c", &script(&s, "r state=idle; cat")]);
@@ -507,7 +542,9 @@ fn a_remote_templates_readiness_wait_leaves_its_child_able_to_report_back() {
         let parent_there = get(&rohan, local)["parent"].as_str().unwrap().to_string();
         let said = rohan.cmd().env("HC_TERMINAL_ID", local).args(["send", &parent_there, name]).output().unwrap();
         assert!(said.status.success(), "{}", String::from_utf8_lossy(&said.stderr));
-        wait_until("child reports back", || text(&s, &parent).contains(&format!("<hc from=\"{child}\">{name}</hc>")));
+        wait_until("child reports back", || {
+            text(&s, &parent).contains(&format!("<hc from=\"{child} {name}\">{name}</hc>"))
+        });
     }
 }
 
