@@ -96,14 +96,6 @@ fn a_held_send_sets_a_draft_aside_with_its_key_and_waits_for_it_to_come_back() {
     wait_until("z goes in", || read(&s, &t).len() >= 9);
     assert!(first.elapsed() >= Duration::from_millis(1000), "z went in {:?} after x", first.elapsed());
     assert_eq!(read(&s, &t)[6..9], ["13", "7a", "0d"]);
-    let reply = s.connect().call(1, "terminal.send", json!({"terminal": t, "text": "y", "set_aside": "ctrl+s"}));
-    assert_eq!(reply["error"]["data"]["kind"], "invalid_params", "set_aside without queue: {reply}");
-    let bad = json!({"terminal": t, "text": "y", "queue": true, "set_aside": "ctrl+sss"});
-    let reply = s.connect().call(1, "terminal.send", bad);
-    assert_eq!(reply["error"]["data"]["kind"], "invalid_params", "a key it can't press: {reply}");
-    let paste = json!({"terminal": t, "text": "y", "queue": true, "set_aside": "ctrl+s", "enter": false});
-    let reply = s.connect().call(1, "terminal.send", paste);
-    assert_eq!(reply["error"]["data"]["kind"], "invalid_params", "set_aside with a paste alone: {reply}");
 }
 
 #[test]

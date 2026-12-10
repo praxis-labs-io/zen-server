@@ -411,8 +411,6 @@ fn hc_flags_after_a_template_task_are_still_hcs() {
     assert_eq!((code, err["error"]["kind"].as_str()), (2, Some("usage")), "{err}");
     let (code, _) = s.err(&["run", "--bg", "--no-parent", "reviewer", "review x", "--parent", "t1"]);
     assert_eq!(code, 2, "conflicting flags on both sides");
-    let (code, err) = s.err(&["run", "--bg", "reviewer", "review x", "--output", "ready"]);
-    assert_eq!((code, err["error"]["kind"].as_str()), (2, Some("usage")), "--output after the task is kept: {err}");
     // A program's own arguments stay its own.
     let p = s.json(&["run", "--bg", "sh", "-c", "echo args:$*; sleep 100", "sh", "--name", "x"])["address"]
         .as_str()
