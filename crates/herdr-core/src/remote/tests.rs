@@ -546,7 +546,7 @@ fn frames_on_a_local_channel_do_not_wait_for_the_state_lock_when_another_channel
 }
 
 #[tokio::test]
-async fn a_machines_name_wins_over_a_peers_in_a_children_wait_unless_they_are_one_core() {
+async fn a_machine_wins_over_a_peer_in_a_children_wait_unless_they_are_one_core() {
     let root = std::path::PathBuf::from(format!("/var/tmp/hc-peer-{}", crate::platform::random_hex()));
     let paths = Paths {
         socket: root.join("core.sock"),
@@ -565,5 +565,8 @@ async fn a_machines_name_wins_over_a_peers_in_a_children_wait_unless_they_are_on
         core.lock().machines = vec![m];
         assert_eq!(peer_address(&core, "desk/t1"), wait, "machine {machine}");
     }
+    core.lock().peers.insert("p2".into(), Peer { name: "other".into(), ..Default::default() });
+    core.lock().machines[0].id = "other".into();
+    assert_eq!(peer_address(&core, "other/t1"), None, "a machine's id wins too");
     let _ = std::fs::remove_dir_all(root);
 }
