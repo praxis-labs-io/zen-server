@@ -324,7 +324,7 @@ fn is_windows(target: &str) -> bool {
 const WINDOWS_HC: &str = r".\AppData\Local\Programs\herdr-core\herdr-core.exe";
 
 /// The pipe to the core there: `herdr-core connect`, found on PATH, else in
-/// ~/.local/bin, else inside the host app on a Mac. On Windows, whose shell may be cmd or PowerShell, one line
+/// ~/.local/bin, else inside the host app or its dev build on a Mac. On Windows, whose shell may be cmd or PowerShell, one line
 /// both read alike; the installer put hc on PATH. Never prompts: a login a
 /// person must type fails fast.
 fn pipe(
@@ -339,8 +339,8 @@ fn pipe(
             "cmd /d /c \"if exist {WINDOWS_HC} ({WINDOWS_HC} connect{session}) else (echo {NOT_HERE} 1>&2 & exit /b 127)\""
         )
     } else {
+        let lookup = crate::host_app::lookup(session);
         let session = session.map(|s| format!("HC_SESSION={s} ")).unwrap_or_default();
-        let lookup = crate::host_app::lookup();
         format!(
             "sh -c '{lookup}[ -x \"$p\" ] || {{ echo \"{NOT_HERE}\" >&2; exit 127; }}; {session}exec \"$p\" connect'"
         )
@@ -591,10 +591,10 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
         ));
     }
     if there.starts_with("macos ")
-        && let Some(check) = crate::host_app::serves_from_app()
+        && let Some(check) = crate::host_app::serves_from_app(session)
     {
         let out = run_raw(paths, to, &check, b"")?;
-        crate::host_app::not_app(target, out.status.code(), &last_line(&out.stderr))?;
+        crate::host_app::not_app(target, out.status.code(), &last_line(&out.stdout), &last_line(&out.stderr))?;
     }
     // Same OS and CPU: this very hc. Else this version's released build for it.
     let scratch = crate::releases::Scratch::new()?;
