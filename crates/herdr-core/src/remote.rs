@@ -650,14 +650,19 @@ pub fn tell_peer(core: &Core, st: &mut State, parent: &str, notes: &[String]) {
 }
 
 /// An address on a core that dialed in, as parents from there are kept here
-/// (`<its name>/t3`); `None` for anything else.
+/// (`<its name>/t3`); `None` for anything else. A machine's name wins over a
+/// peer's, as in routing, unless the two are one core.
 pub fn peer_address(core: &Core, address: &str) -> Option<String> {
     let (prefix, rest) = address.split_once('/')?;
     let st = core.lock();
     if prefix == core.info.id || prefix == core.info.name {
         return None;
     }
-    st.peers.iter().find(|(id, p)| *id == prefix || p.name == prefix).map(|(_, p)| format!("{}/{rest}", p.name))
+    let (id, peer) = st.peers.iter().find(|(id, p)| *id == prefix || p.name == prefix)?;
+    if st.machines.iter().any(|m| m.name == prefix && m.id != *id) {
+        return None;
+    }
+    Some(format!("{}/{rest}", peer.name))
 }
 
 /// `address` as `machine ls` names its machine: a terminal on a machine this

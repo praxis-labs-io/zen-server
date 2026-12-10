@@ -544,3 +544,26 @@ fn frames_on_a_local_channel_do_not_wait_for_the_state_lock_when_another_channel
     drop(core);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[tokio::test]
+async fn a_machines_name_wins_over_a_peers_in_a_children_wait_unless_they_are_one_core() {
+    let root = std::path::PathBuf::from(format!("/var/tmp/hc-peer-{}", crate::platform::random_hex()));
+    let paths = Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.clone(),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    core.lock().peers.insert("p1".into(), Peer { name: "desk".into(), ..Default::default() });
+    for (machine, wait) in [("other", None), ("p1", Some("desk/t1".to_string()))] {
+        let m: Machine = serde_json::from_value(json!({
+            "name": "desk", "target": "desk", "id": machine, "host": "desk", "version": "test", "session": null
+        }))
+        .unwrap();
+        core.lock().machines = vec![m];
+        assert_eq!(peer_address(&core, "desk/t1"), wait, "machine {machine}");
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
