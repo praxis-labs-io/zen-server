@@ -368,6 +368,14 @@
               "null"
             ]
           },
+          "bin": {
+            "default": null,
+            "description": "The host app's executable folder, which the server appends to its\nterminals' PATH. Null when the server is not inside a host app.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "build": {
             "description": "The commit this build was made from; null when the build names none.",
             "type": [
@@ -635,6 +643,14 @@
               "null"
             ]
           },
+          "bin": {
+            "default": null,
+            "description": "The host app's executable folder, which the server appends to its\nterminals' PATH. Null when the server is not inside a host app.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "build": {
             "default": null,
             "description": "The commit its build was made from when last seen; null when it names none.",
@@ -761,6 +777,14 @@
           "arch": {
             "default": null,
             "description": "Its CPU, Rust's `std::env::consts::ARCH` there: `aarch64`, `x86_64`, ...",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bin": {
+            "default": null,
+            "description": "The host app's executable folder, which the server appends to its\nterminals' PATH. Null when the server is not inside a host app.",
             "type": [
               "string",
               "null"
@@ -1328,6 +1352,14 @@
           "arch": {
             "default": null,
             "description": "Its CPU, Rust's `std::env::consts::ARCH` there: `aarch64`, `x86_64`, ...",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bin": {
+            "default": null,
+            "description": "The host app's executable folder, which the server appends to its\nterminals' PATH. Null when the server is not inside a host app.",
             "type": [
               "string",
               "null"

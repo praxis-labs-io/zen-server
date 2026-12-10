@@ -69,6 +69,7 @@ impl Core {
             }
         };
         let base_env = crate::platform::program_env().await;
+        let bin = crate::host_app::exe().as_deref().and_then(crate::host_app::bin);
         let mut st = self.lock();
         if st.stopping
             || self.restart.load(Ordering::SeqCst)
@@ -89,7 +90,7 @@ impl Core {
             let instance = holder.instance.clone();
             let t = st.reg.terminals.get_mut(&id).expect("pending");
             let shell = t.restart_shell.clone().unwrap_or_else(|| configured.clone());
-            let env = crate::api::child_env(base_env.clone(), t.restart_env.clone());
+            let env = crate::api::child_env(base_env.clone(), t.restart_env.clone(), bin.as_deref());
             t.identity = crate::api::terminal_identity(&env);
             let cwd = t
                 .last_cwd

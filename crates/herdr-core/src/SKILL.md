@@ -210,7 +210,7 @@ not applicable) and `logout_linger_user`, also in hello and server.status.
 hello, server.status and each machine carry `build`: the commit the build
 was made from, or null when the build names none.
 Each machine also reports `home`, `shell` (its own shell's argv), `os`,
-`arch` and `integration`. `integration` is the core's data folder,
+`arch`, `integration` and `bin`. `integration` is the core's data folder,
 `$XDG_DATA_HOME/herdr-core` or else `~/.local/share/herdr-core`, once
 ghostty's `shell-integration/` is installed in it, else null. hello and
 server.status report this machine's. machine ls refreshes a connected
@@ -218,11 +218,13 @@ machine's every few seconds; null facts come from a core too old to say.
 A server running as a Mac app's login item reports the app's own
 integration folder, and is found there over ssh when none is on PATH or
 in ~/.local/bin. So is the app's dev build, `<name> Dev.app`: first for
-the `dev-app` session, after the app otherwise. install and update refuse
-such a Mac with `app_managed`:
-update the app on that machine instead. They also refuse a Mac with
-`install_failed` when that check gives no clean answer, such as a dropped
-line, and change nothing there.
+the `dev-app` session, after the app otherwise. Its `bin` is the app's
+executable folder, which it appends to the non-empty PATH of every
+terminal it starts unless the run sets PATH. A server outside such an app
+reports a null `bin`. install and update refuse such a Mac with
+`app_managed`: update the app on that machine instead. They also refuse a
+Mac with `install_failed` when that check gives no clean answer, such as a
+dropped line, and change nothing there.
 
 `hc machine ls` lists configured machines; see
 `hc machine --help` to configure SSH or `--via <cmd>` connections.
