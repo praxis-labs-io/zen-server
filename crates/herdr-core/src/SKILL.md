@@ -143,7 +143,8 @@ Ask children to write long answers to a file and send its path. If you receive:
 ```
 
 Report with `hc send t3 "<result or blocker>"` when done or stuck, not just to
-acknowledge. hc itself notifies you when a child stops without reporting,
+acknowledge. A sender on another machine is named with its machine, as in
+`rohan/t3`: answer that whole address. hc itself notifies you when a child stops without reporting,
 blocks, works again after a block, hits an error or exits; inspect its screen.
 
 ## Run programs

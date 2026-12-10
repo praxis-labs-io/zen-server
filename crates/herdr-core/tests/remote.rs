@@ -486,6 +486,23 @@ fn machines_that_added_each_other_name_a_caller_as_their_machine_list_does() {
 }
 
 #[test]
+fn a_task_from_a_machine_that_cannot_be_answered_says_no_way_to_answer() {
+    let (rohan, s) = with_rohan();
+    let lead = run(&s, &["--name", "lead", "sh", "-c", &script(&s, "r state=idle; cat")]);
+    wait_until("the lead reports", || get(&s, &lead)["reported"] == true);
+    let out = s
+        .cmd()
+        .env("HC_TERMINAL_ID", &lead)
+        .args(["--json", "run", "--bg", "--on", "rohan", "--no-parent", "--task", "go"])
+        .args(["sh", "-c", &script(&s, "r state=idle; cat")])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    wait_until("the task", || text(&rohan, "t1").contains(&format!("/{lead} lead\">go</hc>")));
+    assert!(!text(&rohan, "t1").contains("reach="), "rohan may not send to a lead that is no parent there");
+}
+
+#[test]
 fn a_send_from_a_plain_shell_on_another_machine_arrives_as_is() {
     let (_rohan, s) = with_rohan();
     let agent = run(&s, &["--on", "rohan", "sh", "-c", &script(&s, "r state=idle; cat")]);

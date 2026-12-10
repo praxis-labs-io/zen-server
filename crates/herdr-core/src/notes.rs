@@ -259,12 +259,14 @@ impl Core {
         if let Some(afar) = from.filter(|f| f.rsplit_once('/').is_some_and(|(_, local)| parse_id(local).is_some()))
             && target.is_some_and(|t| t.reported)
         {
+            let answerable = crate::remote::answerable(&st, afar);
             let afar = crate::remote::as_listed(&st, afar);
             let named = match from_name.filter(|n| crate::addr::check_name(n).is_ok()) {
                 Some(name) => format!("{afar} {name}"),
                 None => afar.clone(),
             };
-            return Cli::of_build().envelope(&named, Cli::of_build().answers(reach).then_some(afar.as_str()), text);
+            let reply = (answerable && Cli::of_build().answers(reach)).then_some(afar.as_str());
+            return Cli::of_build().envelope(&named, reply, text);
         }
         match sender.filter(|s| s.reported && target.is_some_and(|t| t.reported)) {
             Some(s) => {

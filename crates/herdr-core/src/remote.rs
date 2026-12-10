@@ -695,15 +695,30 @@ pub fn peer_address(core: &Core, address: &str) -> Option<String> {
     st.peers.iter().find(|(id, p)| *id == prefix || p.name == prefix).map(|(_, p)| format!("{}/{rest}", p.name))
 }
 
-/// `address` as `machine ls` names its machine: a terminal on a peer this core
-/// also added as a machine goes by that machine's name; anything else as is.
+/// `address` as `machine ls` names its machine: a terminal on a machine this
+/// core added, or on a peer it also added as a machine, goes by that machine's
+/// name; anything else as is.
 pub fn as_listed(st: &State, address: &str) -> String {
     let Some((prefix, rest)) = address.split_once('/') else { return address.into() };
-    let peer = st.peers.iter().find(|(id, p)| *id == prefix || p.name == prefix).map(|(id, _)| id);
-    match peer.and_then(|id| st.machines.iter().find(|m| m.id == *id)) {
+    if st.machines.iter().any(|m| m.name == prefix) {
+        return address.into();
+    }
+    let id = match st.peers.iter().find(|(id, p)| *id == prefix || p.name == prefix) {
+        Some((id, _)) => id.as_str(),
+        None => prefix,
+    };
+    match st.machines.iter().find(|m| m.id == id) {
         Some(m) => format!("{}/{rest}", m.name),
         None => address.into(),
     }
+}
+
+/// Whether a terminal here may send to `address`, a terminal elsewhere: any on
+/// a machine this core added; on a peer, only a parent of a terminal here.
+pub fn answerable(st: &State, address: &str) -> bool {
+    let listed = as_listed(st, address);
+    let on_machine = listed.split_once('/').is_some_and(|(prefix, _)| st.machines.iter().any(|m| m.name == prefix));
+    on_machine || st.reg.terminals.values().any(|t| t.parent.as_deref() == Some(address))
 }
 
 /// How terminals here are called on the peer `parent` lives on (`rohan`).
