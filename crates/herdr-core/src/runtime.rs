@@ -101,8 +101,8 @@ pub struct State {
     pub afar_notes: HashMap<u32, Vec<String>>,
     /// Provisional callback grants: (parent, machine) -> (runs pending, keep after failure).
     pub afar_runs: HashMap<(u32, String), (usize, bool)>,
-    /// What a machine must hear once its line is back (a parent here finished).
-    pub machine_outbox: HashMap<String, Vec<serde_json::Value>>,
+    /// By machine id: `$/orphaned` params it has not answered yet (a parent here finished).
+    pub orphan_notices: HashMap<String, Vec<serde_json::Value>>,
     /// When each holder was last reconnected to after our reading of it failed.
     pub relinked: HashMap<String, Instant>,
     /// The next relink's deadline, and where its watchdog reports whether it cut the link.
@@ -131,6 +131,19 @@ pub struct Link {
 }
 
 impl State {
+    /// The live children of `parent` that asked to die with it, marked as being killed.
+    pub fn end_with_parent(&mut self, parent: &str) -> Vec<u32> {
+        let kids: Vec<u32> = self
+            .reg
+            .terminals
+            .values()
+            .filter(|t| t.is_live() && t.die_with_parent && t.parent.as_deref() == Some(parent))
+            .map(crate::terminals::Terminal::id)
+            .collect();
+        self.killing.extend(&kids);
+        kids
+    }
+
     /// The holder that runs terminal `id`.
     pub fn link(&self, id: u32) -> Option<&Link> {
         let instance = self.reg.terminals.get(&id)?.holder.as_deref()?;
@@ -192,6 +205,7 @@ impl Core {
         std::fs::create_dir_all(paths.state.join("screens"))?;
         let machines = read_state(&paths.state.join("machines.json"))?;
         let peers = read_state(&paths.state.join("peers.json"))?;
+        let orphan_notices = read_state(&paths.state.join("orphan_notices.json"))?;
         let (jobs, jobs_rx) = tokio::sync::mpsc::unbounded_channel();
         let core = Arc::new(Core {
             info,
@@ -201,7 +215,7 @@ impl Core {
             restart: Default::default(),
             registry_writer: RegistryWriter::new(paths.state.join("terminals.json"))?,
             paths,
-            state: Mutex::new(State { reg, docs, machines, peers, ..Default::default() }),
+            state: Mutex::new(State { reg, docs, machines, peers, orphan_notices, ..Default::default() }),
             changed: Notify::new(),
             jobs,
             jobs_rx: Mutex::new(Some(jobs_rx)),

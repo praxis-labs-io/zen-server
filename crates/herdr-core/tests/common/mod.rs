@@ -268,6 +268,45 @@ pub fn fake_ssh(local: &Session, hosts: &[(&str, &Session)]) -> (String, String)
     ("HC_SSH".into(), path.display().to_string())
 }
 
+/// A local core with `rohan` added (reconnects within 200 ms in tests).
+pub fn with_rohan() -> (Session, Session) {
+    with_rohan_env(&[])
+}
+
+pub fn with_rohan_env(env: &[(&str, &str)]) -> (Session, Session) {
+    let rohan = Session::new();
+    let mut s = Session::new();
+    s.env.push(fake_ssh(&s, &[("rohan", &rohan)]));
+    s.env.push(("HC_RECONNECT_MS".into(), "200".into()));
+    s.env.extend(env.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+    s.json(&["machine", "add", "rohan"]);
+    (rohan, s)
+}
+
+/// Every listed terminal's address.
+pub fn addresses(list: &Value) -> Vec<String> {
+    list["terminals"].as_array().unwrap().iter().map(|t| t["address"].as_str().unwrap().to_string()).collect()
+}
+
+/// A local agent (it reports status; what is typed into it shows on its
+/// screen) that starts `child` on rohan; returns both addresses.
+pub fn parent_with_child_on_rohan(s: &Session, flags: &[&str], child: &str) -> (String, String) {
+    let parent = run(s, &["sh", "-c", &script(s, "r state=idle; cat")]);
+    wait_until("the parent reports", || get(s, &parent)["reported"] == true);
+    let out = s
+        .cmd()
+        .env("HC_TERMINAL_ID", &parent)
+        .args(["--json", "run", "--bg", "--on", "rohan"])
+        .args(flags)
+        .args(["sh", "-c", child])
+        .output()
+        .unwrap();
+    let started: Value =
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
+    assert_eq!(started["parent"], parent.as_str(), "{started}");
+    (parent, started["address"].as_str().unwrap().into())
+}
+
 /// On a runner too loaded to keep fixed timings (CI): timing-only checks skip.
 pub fn slow_runner() -> bool {
     std::env::var_os("HC_TEST_SLOW_RUNNER").is_some()
