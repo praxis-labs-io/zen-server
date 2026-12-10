@@ -218,9 +218,10 @@ machine's every few seconds; null facts come from a core too old to say.
 A server running as a Mac app's login item reports the app's own
 integration folder, and is found there over ssh when none is on PATH or
 in ~/.local/bin. Its `bin` is the app's executable folder, which it
-appends to the PATH of every terminal it starts unless the run sets PATH.
-Elsewhere `bin` is null. install and update refuse such a Mac with `app_managed`:
-update the app on that machine instead. They also refuse a Mac with
+appends to the non-empty PATH of every terminal it starts unless the run
+sets PATH. A server outside such an app reports a null `bin`. install and
+update refuse such a Mac with `app_managed`: update the app on that
+machine instead. They also refuse a Mac with
 `install_failed` when that check gives no clean answer, such as a dropped
 line, and change nothing there.
 

@@ -127,7 +127,11 @@ pub(super) async fn start(
     // A caller on another machine has no folder here: home, then.
     let from_afar = p.caller.as_deref().is_some_and(|c| c.contains('/'));
     let cwd = crate::exec::folder(p.cwd.as_deref(), from_afar);
-    let env = child_env(crate::platform::program_env().await, p.env.clone(), crate::host_app::exe().as_deref().and_then(crate::host_app::bin).as_deref());
+    let env = child_env(
+        crate::platform::program_env().await,
+        p.env.clone(),
+        crate::host_app::exe().as_deref().and_then(crate::host_app::bin).as_deref(),
+    );
     let identity = terminal_identity(&env);
     // Set once, at start: an explicit parent, else the calling terminal.
     let parent = match (&p.parent, &p.caller) {
