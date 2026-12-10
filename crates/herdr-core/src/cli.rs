@@ -389,11 +389,11 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
                 None => "it doesn't report status",
             };
             let mut human = if r["queued"] == true {
-                "queued: it goes in once the person sends or clears their draft".to_string()
+                "queued: it goes in once the person sends or clears their draft, or a block ends".to_string()
             } else if p.enter {
                 format!("sent at turn {} ({status}); {started}", r["turn"])
             } else {
-                format!("pasted at turn {} ({status}); nothing was submitted", r["turn"])
+                format!("pasted at turn {} ({status}); no Enter pressed", r["turn"])
             };
             if !r["wait"].is_null() {
                 human = format!("{human}\n{}", describe_wait(&r["wait"]));

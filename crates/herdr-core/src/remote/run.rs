@@ -76,10 +76,9 @@ fn not_started(e: &RpcError) -> bool {
 }
 
 /// The features a call needs from the core there, where an older core would
-/// do something else with it (ignore `output`, `enter` or `queue`), each with
-/// what it couldn't do.
+/// do something else with it (ignore `output`, `enter` or `queue`, or read no
+/// program as nothing to run), each with what it couldn't do.
 fn needs_features(method: &str, params: &Value) -> Vec<(&'static str, &'static str)> {
-    // An older core would read no program as "nothing to run".
     let own_shell = params["argv"].as_array().is_none_or(Vec::is_empty) || params.get("line").is_some();
     let run = method == "terminal.run";
     [
