@@ -329,6 +329,7 @@ async fn a_wait_leaves_nothing_registered_however_it_ends() {
         output: Some("never".into()),
         timeout: Duration::ZERO,
         after_turn: None,
+        first_task: false,
         from_start: false,
     };
     let new = || crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() };

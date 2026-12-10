@@ -284,11 +284,11 @@ fn children_wait_for_a_sent_first_task_not_startup_idle() {
 
 #[test]
 fn a_wait_on_one_terminal_waits_for_its_sent_first_task_not_startup_idle() {
-    for caller in [true, false] {
+    for (caller, startup, task) in [(true, "idle", "working"), (false, "idle", "working"), (false, "done", "done")] {
         let s = session();
         let gate = s.root.join("start");
         let command = format!(
-            r#"sh -c 'stty -echo; printf "\033]7501;state=idle\033\\"; read -r task; while [ ! -f "{}" ]; do sleep 0.01; done; printf "\033]7501;state=working\033\\"; printf "\033]7501;state=done\033\\"; sleep 100'"#,
+            r#"sh -c 'stty -echo; printf "\033]7501;state={startup}\033\\"; read -r task; while [ ! -f "{}" ]; do sleep 0.01; done; printf "\033]7501;state={task}\033\\"; printf "\033]7501;state=done\033\\"; sleep 100'"#,
             gate.display()
         );
         let parent = s.json(&["run", "--bg", "sh", "-c", "sleep 100"])["address"].as_str().unwrap().to_string();
@@ -306,7 +306,7 @@ fn a_wait_on_one_terminal_waits_for_its_sent_first_task_not_startup_idle() {
             serde_json::from_slice::<Value>(&out.stdout).unwrap()
         };
         let r = wait("0.1");
-        assert_eq!(r["reason"], "timeout", "caller {caller}: startup idle is not the task's end: {r}");
+        assert_eq!(r["reason"], "timeout", "caller {caller}: startup {startup} is not the task's end: {r}");
         std::fs::write(&gate, "").unwrap();
         let r = wait("5");
         assert_eq!(r["reason"], "status", "caller {caller}: {r}");

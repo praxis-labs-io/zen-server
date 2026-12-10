@@ -46,7 +46,8 @@ pub(super) async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendRe
     let wait = if wait && sent.started == Some(false) {
         Some(core.wait_result(id, false, "not_started", None))
     } else if wait {
-        let spec = WaitSpec { output: None, timeout, after_turn: Some(sent.turn), from_start: false };
+        let spec =
+            WaitSpec { output: None, timeout, after_turn: Some(sent.turn), first_task: false, from_start: false };
         Some(watched(core, caller, id, spec).await)
     } else {
         None

@@ -17,6 +17,8 @@ pub struct WaitSpec {
     pub timeout: Duration,
     /// End at once if this turn already ended (a wait right after a send).
     pub after_turn: Option<u64>,
+    /// Ends when the terminal's launch task is done, as the children modes judge it, not on its startup words.
+    pub first_task: bool,
     /// With `output`: also match what the program printed before the wait
     /// began: its screen and kept history, and the last 64 KiB it printed.
     /// Read under the lock that registers the watch, so no output falls between.
@@ -173,7 +175,7 @@ impl Core {
         let Some(start) = start.filter(|t| t.is_live() && !t.program_lost()) else {
             return result(true, "exit", None);
         };
-        if spec.after_turn.is_some_and(|k| start.turn > k) {
+        if spec.after_turn.is_some_and(|k| start.turn > k) || (spec.first_task && start.first_task_turn.is_none()) {
             return result(true, "status", None);
         }
         if spec.output.as_deref().is_some_and(|needle| seen.contains(needle)) {
@@ -183,12 +185,16 @@ impl Core {
         // is working until it exits. Not after a send whose turn hasn't started:
         // idle then is the old turn's word.
         let now = start.status.as_ref().map(|s| s.state.as_str());
-        let pending = spec.after_turn.is_some() && !stuck(now);
+        let pending = (spec.after_turn.is_some() || spec.first_task) && !stuck(now);
         let already =
             if spec.output.is_some() { stuck(now) } else { start.reported && !pending && ends(Some("working"), now) };
         if already {
             return result(true, "status", None);
         }
+        let task_done = || {
+            let working = |t: &crate::terminals::Terminal| t.status.as_ref().is_some_and(|s| s.state == "working");
+            self.lock().reg.terminals.get(&id).is_none_or(|t| t.first_task_turn.is_none() && !working(t))
+        };
         let deadline = tokio::time::Instant::now() + spec.timeout;
         let mut prev = start.status.map(|s| s.state);
         let mut held = Vec::new();
@@ -206,15 +212,22 @@ impl Core {
                     match event["type"].as_str() {
                         Some("status") => {
                             let new = event["data"]["status"]["state"].as_str().map(String::from);
-                            let stop = if spec.output.is_some() { stuck(new.as_deref()) } else { ends(prev.as_deref(), new.as_deref()) };
+                            let stop = if spec.output.is_some() {
+                                stuck(new.as_deref())
+                            } else if spec.first_task {
+                                task_done()
+                            } else {
+                                ends(prev.as_deref(), new.as_deref())
+                            };
                             // A finish clears the status just before it says how the program
                             // ended: that is an exit, and its finished or lost event follows.
                             let gone = || !self.lock().reg.terminals.get(&id).is_some_and(|t| t.is_live() && !t.program_lost());
                             if stop && !(new.is_none() && gone()) {
-                                return result(true, "status", Some(new));
+                                return result(true, "status", (!spec.first_task).then_some(new));
                             }
                             prev = new;
                         }
+                        Some("turn") if spec.first_task && task_done() => return result(true, "status", None),
                         Some("finished") | Some("lost") | Some("removed") => {
                             // With --rm the record may already be gone: the event says how it ended.
                             let mut r = result(true, "exit", Some(None));
