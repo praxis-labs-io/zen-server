@@ -23,7 +23,6 @@ pub(super) async fn terminal_wait(core: Ctx<'_>, p: WaitParams) -> Result<WaitRe
     let bare = p.output.is_none();
     // The turn the caller's last send started: kept through timeouts (a retry
     // still waits for it), dropped once a wait ends unless a newer send replaced it.
-    // Else its launch task, until that task is done: idle before it is startup idle.
     let key = p.caller.clone().filter(|_| bare).map(|c| (c, id));
     let after_turn = key.as_ref().and_then(|k| core.lock().last_send.get(k).copied());
     let first_task = after_turn.is_none() && bare;
@@ -33,7 +32,7 @@ pub(super) async fn terminal_wait(core: Ctx<'_>, p: WaitParams) -> Result<WaitRe
         && let Some(k) = key
     {
         let mut st = core.lock();
-        if after_turn.is_some() && st.last_send.get(&k).copied() == after_turn {
+        if st.last_send.get(&k).copied() == after_turn {
             st.last_send.remove(&k);
         }
     }

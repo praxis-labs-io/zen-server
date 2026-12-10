@@ -239,3 +239,33 @@ fn a_shell_that_execs_a_program_no_longer_reads_as_at_its_shell() {
     still_working_after_samples(&s, &t);
     assert_eq!(get(&s, &t)["foreground"]["shell"], false);
 }
+
+#[test]
+fn a_launch_task_ends_when_its_program_returns_to_the_shell_without_a_word() {
+    let mut s = Session::new();
+    s.env.push(("HC_FOREGROUND_MS".into(), "50".into()));
+    let shell = unlisted_shell(&s);
+    let config = s.root.join("config").join(option_env!("HC_DATA_DIR").unwrap_or("herdr-core")).join("config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, format!("shell = {shell:?}")).unwrap();
+    let templates = s.root.join("config").join(option_env!("HC_DATA_DIR").unwrap_or("herdr-core")).join("templates");
+    std::fs::create_dir_all(&templates).unwrap();
+    let back = s.root.join("back");
+    let command = format!(
+        "sh -c 'stty -echo; echo ready; read -r task; while [ ! -e {} ]; do sleep 0.02; done; exec {}'",
+        back.display(),
+        shell.join(" ")
+    );
+    std::fs::write(templates.join("quiet.md"), format!("---\nready: quiet\ncommand: {command}\n---\n")).unwrap();
+    let r = s.json(&["run", "--bg", "quiet", "first task"]);
+    assert_eq!(r["first_message"]["sent"], true, "{r}");
+    let t = r["address"].as_str().unwrap().to_string();
+    let mut held = s.cmd();
+    held.args(["--json", "wait", &t, "--timeout", "5"]);
+    let waiting = std::thread::spawn(move || serde_json::from_slice::<Value>(&held.output().unwrap().stdout).unwrap());
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    std::fs::write(&back, "").unwrap();
+    let r = waiting.join().unwrap();
+    assert_eq!(r["reason"], "status", "a task whose program is back at the shell is over: {r}");
+    assert_eq!(get(&s, &t)["foreground"]["shell"], true, "{r}");
+}

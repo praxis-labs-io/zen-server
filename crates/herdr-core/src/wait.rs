@@ -18,7 +18,8 @@ pub struct WaitSpec {
     /// End at once if this turn already ended (a wait right after a send).
     pub after_turn: Option<u64>,
     /// While the terminal's launch task is pending as the wait registers, ends when that task is done, as the
-    /// children modes judge it, not on its startup words.
+    /// children modes judge it, not on its startup words. Each status or turn event says whether the task was
+    /// still pending when it happened, since reports read together queue together.
     pub first_task: bool,
     /// With `output`: also match what the program printed before the wait
     /// began: its screen and kept history, and the last 64 KiB it printed.
@@ -193,7 +194,6 @@ impl Core {
         if already {
             return result(true, "status", None);
         }
-        // Judged by what the event saw, since reports read together queue together.
         let task_done =
             |data: &serde_json::Value, word: Option<&str>| data["first_task"] == false && word != Some("working");
         // A finish clears the status just before it says how the program

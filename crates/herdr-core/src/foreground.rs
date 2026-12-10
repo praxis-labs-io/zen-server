@@ -224,10 +224,11 @@ impl Core {
                 if let Some(n) = &mut now {
                     n.shell = at_shell;
                 }
-                let change = (at_shell && (t.status.is_some() || !t.records.is_empty())).then(|| {
-                    t.first_task_turn = None;
-                    crate::status::reset(t)
-                });
+                let change = (at_shell && (t.status.is_some() || !t.records.is_empty() || t.first_task_turn.is_some()))
+                    .then(|| {
+                        t.first_task_turn = None;
+                        crate::status::Change { status: true, ..crate::status::reset(t) }
+                    });
                 let foreground_changed = t.foreground != now;
                 if let Some(f) = &now {
                     t.last_cwd = Some(f.cwd.clone());
