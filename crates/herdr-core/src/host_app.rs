@@ -27,9 +27,9 @@ pub fn bin(exe: &Path) -> Option<PathBuf> {
     Some(app(exe)?.join("Contents/MacOS")).filter(|d| d.is_dir())
 }
 
-/// `bin` for this server's own executable.
-pub fn bin_here() -> Option<PathBuf> {
-    bin(&std::env::current_exe().and_then(|e| e.canonicalize()).ok()?)
+/// This server's own executable, links resolved, as the walks above take it.
+pub fn exe() -> Option<PathBuf> {
+    std::env::current_exe().and_then(|e| e.canonicalize()).ok()
 }
 
 fn app(exe: &Path) -> Option<&Path> {

@@ -74,7 +74,7 @@ impl MachineFacts {
         let data = var("XDG_DATA_HOME")
             .map(PathBuf::from)
             .or_else(|| home.as_ref().map(|h| Path::new(h).join(".local/share")));
-        let exe = std::env::current_exe().and_then(|e| e.canonicalize()).ok();
+        let exe = crate::host_app::exe();
         let in_app = exe.as_deref().and_then(crate::host_app::integration);
         let integration = in_app
             .or_else(|| data.map(|d| d.join(crate::brand::DATA_DIR)).filter(|d| d.join("shell-integration").is_dir()));

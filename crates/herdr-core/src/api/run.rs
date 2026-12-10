@@ -127,7 +127,7 @@ pub(super) async fn start(
     // A caller on another machine has no folder here: home, then.
     let from_afar = p.caller.as_deref().is_some_and(|c| c.contains('/'));
     let cwd = crate::exec::folder(p.cwd.as_deref(), from_afar);
-    let env = child_env(crate::platform::program_env().await, p.env.clone(), crate::host_app::bin_here().as_deref());
+    let env = child_env(crate::platform::program_env().await, p.env.clone(), crate::host_app::exe().as_deref().and_then(crate::host_app::bin).as_deref());
     let identity = terminal_identity(&env);
     // Set once, at start: an explicit parent, else the calling terminal.
     let parent = match (&p.parent, &p.caller) {
@@ -254,7 +254,7 @@ pub(crate) fn terminal_identity(env: &BTreeMap<String, String>) -> String {
 }
 
 /// The core's environment with its own terminal identity and explicit client overrides.
-/// `bin` goes on the end of PATH unless `extra` sets PATH.
+/// `bin` goes on the end of a non-empty PATH unless `extra` sets PATH.
 pub(crate) fn child_env(
     base: BTreeMap<String, String>,
     extra: BTreeMap<String, String>,
@@ -276,15 +276,14 @@ pub(crate) fn child_env(
     env.insert("TERM_PROGRAM".into(), "ghostty".into());
     let extra = extra.into_iter().map(|(key, value)| (identity_key(&key).map_or(key, str::to_owned), value)).collect();
     crate::platform::merge_env(&mut env, extra);
-    if let Some(bin) = bin.filter(|_| !sets_path) {
-        let key = env.keys().find(|key| is_path(key)).cloned().unwrap_or_else(|| "PATH".into());
-        let mut dirs: Vec<_> = env.get(&key).map(std::env::split_paths).into_iter().flatten().collect();
-        dirs.retain(|dir| !dir.as_os_str().is_empty());
+    let path = env.iter_mut().find(|(key, path)| is_path(key) && !path.is_empty()).map(|(_, path)| path);
+    if let (Some(bin), Some(path), false) = (bin, path, sets_path) {
+        let mut dirs: Vec<_> = std::env::split_paths(path.as_str()).collect();
         if !dirs.iter().any(|dir| dir == bin) {
             dirs.push(bin.into());
         }
-        if let Some(path) = std::env::join_paths(dirs).ok().and_then(|p| p.into_string().ok()) {
-            env.insert(key, path);
+        if let Some(joined) = std::env::join_paths(dirs).ok().and_then(|p| p.into_string().ok()) {
+            *path = joined;
         }
     }
     env.retain(|key, _| !crate::platform::resume_env(key.as_ref()));
@@ -340,6 +339,12 @@ mod tests {
         assert_eq!(env["PATH"], joined(&["/usr/bin", "/bin", "/Apps/Host.app/Contents/MacOS"]));
         let again = super::child_env(env.clone(), Default::default(), Some(bin));
         assert_eq!(again["PATH"], env["PATH"], "never twice");
+        let cwd_first = std::collections::BTreeMap::from([("PATH".into(), joined(&["", "/bin"]))]);
+        let env = super::child_env(cwd_first, Default::default(), Some(bin));
+        assert_eq!(env["PATH"], joined(&["", "/bin", "/Apps/Host.app/Contents/MacOS"]), "an empty entry stays");
+        let empty = std::collections::BTreeMap::from([("PATH".into(), String::new())]);
+        assert_eq!(super::child_env(empty, Default::default(), Some(bin))["PATH"], "", "never the only entry");
+        assert!(!super::child_env(Default::default(), Default::default(), Some(bin)).contains_key("PATH"));
         let set = std::collections::BTreeMap::from([("PATH".into(), "/mine".into())]);
         assert_eq!(super::child_env(base.clone(), set, Some(bin))["PATH"], "/mine");
         assert_eq!(super::child_env(base, Default::default(), None)["PATH"], joined(&["/usr/bin", "/bin"]));

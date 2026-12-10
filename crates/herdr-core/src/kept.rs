@@ -69,7 +69,7 @@ impl Core {
             }
         };
         let base_env = crate::platform::program_env().await;
-        let bin = crate::host_app::bin_here();
+        let bin = crate::host_app::exe().as_deref().and_then(crate::host_app::bin);
         let mut st = self.lock();
         if st.stopping
             || self.restart.load(Ordering::SeqCst)
