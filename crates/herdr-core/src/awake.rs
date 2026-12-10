@@ -27,11 +27,11 @@ pub struct Battery {
 /// the start of a line or after a space starts a comment, as the app reads it.
 pub fn stop_in(config: &str) -> Option<u8> {
     config
-        .lines()
+        .split(['\n', '\r'])
         .rev()
         .filter_map(|line| without_comment(line).split_once('='))
         .filter(|(key, _)| key.trim() == "keep-awake-battery-stop")
-        .filter_map(|(_, value)| match value.trim() {
+        .filter_map(|(_, value)| match value.trim().to_ascii_lowercase().as_str() {
             "never" => Some(None),
             n => n.parse().ok().filter(|n| STOPS.contains(n)).map(Some),
         })
@@ -175,6 +175,8 @@ mod tests {
         assert_eq!(stop_in("keep-awake-battery-stop = 20 # never | 5 | 10 | 20"), Some(20));
         assert_eq!(stop_in("keep-awake-battery-stop = 5\t# after a tab"), Some(5));
         assert_eq!(stop_in("keep-awake-battery-stop = 20#x"), Some(10), "a # inside a value");
+        assert_eq!(stop_in("keep-awake-battery-stop = Never"), None);
+        assert_eq!(stop_in("font-size = 13\rkeep-awake-battery-stop = 5\r"), Some(5));
     }
 
     #[test]
