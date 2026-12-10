@@ -224,9 +224,11 @@ impl Core {
                 if let Some(n) = &mut now {
                     n.shell = at_shell;
                 }
-                let change = (at_shell && (t.status.is_some() || !t.records.is_empty())).then(|| {
+                let returned = !t.foreground.as_ref().is_some_and(|f| f.shell);
+                let pending_task = returned && t.first_task_turn.is_some();
+                let change = (at_shell && (t.status.is_some() || !t.records.is_empty() || pending_task)).then(|| {
                     t.first_task_turn = None;
-                    crate::status::reset(t)
+                    crate::status::Change { status: true, ..crate::status::reset(t) }
                 });
                 let foreground_changed = t.foreground != now;
                 if let Some(f) = &now {

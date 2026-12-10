@@ -283,6 +283,69 @@ fn children_wait_for_a_sent_first_task_not_startup_idle() {
 }
 
 #[test]
+fn a_wait_on_one_terminal_waits_for_its_sent_first_task_not_startup_idle() {
+    for (caller, startup, task) in [(true, "idle", "working"), (false, "idle", "working"), (false, "done", "done")] {
+        let s = session();
+        let gate = s.root.join("start");
+        let command = format!(
+            r#"sh -c 'stty -echo; printf "\033]7501;state={startup}\033\\"; read -r task; while [ ! -f "{}" ]; do sleep 0.01; done; printf "\033]7501;state={task}\033\\"; printf "\033]7501;state=done\033\\"; sleep 100'"#,
+            gate.display()
+        );
+        let parent = s.json(&["run", "--bg", "sh", "-c", "sleep 100"])["address"].as_str().unwrap().to_string();
+        let r = s.json(&["run", "--bg", "--parent", &parent, "--task", "first task", "--", &command]);
+        assert_eq!(r["first_message"]["sent"], true, "{r}");
+        let child = r["address"].as_str().unwrap().to_string();
+        let wait_cmd = |timeout: &str| {
+            let mut cmd = s.cmd();
+            if caller {
+                cmd.env("HC_TERMINAL_ID", &parent);
+            } else {
+                cmd.env_remove("HC_TERMINAL_ID");
+            }
+            cmd.args(["--json", "wait", &child, "--timeout", timeout]);
+            cmd
+        };
+        let answer =
+            |mut cmd: std::process::Command| serde_json::from_slice::<Value>(&cmd.output().unwrap().stdout).unwrap();
+        let wait = |timeout: &str| answer(wait_cmd(timeout));
+        let r = wait("0.1");
+        assert_eq!(r["reason"], "timeout", "caller {caller}: startup {startup} is not the task's end: {r}");
+        let held = wait_cmd("5");
+        let waiting = std::thread::spawn(move || answer(held));
+        std::thread::sleep(Duration::from_millis(300));
+        std::fs::write(&gate, "").unwrap();
+        let r = waiting.join().unwrap();
+        assert_eq!(r["reason"], "status", "caller {caller}: {r}");
+        assert_eq!(r["status"], "done", "{r}");
+        assert_eq!(wait("0.1")["reason"], "status", "caller {caller}: a finished task leaves nothing to wait for");
+    }
+}
+
+#[test]
+fn a_wait_on_a_launch_task_that_exits_while_working_answers_exit() {
+    let s = session();
+    let gate = s.root.join("start");
+    let command = format!(
+        r#"sh -c 'stty -echo; printf "\033]7501;state=idle\033\\"; read -r task; printf "\033]7501;state=working\033\\"; while [ ! -f "{}" ]; do sleep 0.01; done; exit 3'"#,
+        gate.display()
+    );
+    let r = s.json(&["run", "--bg", "--task", "first task", "--", &command]);
+    assert_eq!(r["first_message"]["sent"], true, "{r}");
+    let child = r["address"].as_str().unwrap().to_string();
+    wait_until("the task working", || s.json(&["get", &child])["status"]["state"] == "working");
+    let waiting = {
+        let mut cmd = s.cmd();
+        cmd.env_remove("HC_TERMINAL_ID").args(["--json", "wait", &child, "--timeout", "5"]);
+        std::thread::spawn(move || serde_json::from_slice::<Value>(&cmd.output().unwrap().stdout).unwrap())
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::write(&gate, "").unwrap();
+    let r = waiting.join().unwrap();
+    assert_eq!(r["reason"], "exit", "{r}");
+    assert_eq!(r["exit_code"], 3, "{r}");
+}
+
+#[test]
 fn a_task_goes_to_any_program_on_its_first_idle_or_done_report() {
     let s = session();
     let r = s.json(&["run", "--bg", "--task", "review x", "--", ECHO_AGENT]);

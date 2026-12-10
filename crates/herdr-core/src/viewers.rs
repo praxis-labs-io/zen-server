@@ -287,17 +287,18 @@ impl Core {
             t.first_task_turn = None;
         }
         let (status, records, turn, reported) = (t.status.clone(), t.records.clone(), t.turn, t.reported);
+        let first_task = t.first_task_turn.is_some();
         if change.status {
             self.emit(
                 st,
                 "status",
                 id,
-                serde_json::json!({"status": status, "records": records, "reported": reported}),
+                serde_json::json!({"status": status, "records": records, "reported": reported, "first_task": first_task}),
             );
         }
         if change.turn_ended {
             let state = status.map(|s| s.state);
-            self.emit(st, "turn", id, serde_json::json!({"turn": turn, "state": state}));
+            self.emit(st, "turn", id, serde_json::json!({"turn": turn, "state": state, "first_task": first_task}));
         }
         if (change.turn_ended || change.stuck || first_task_finished) && st.reg.terminals[&id].is_live() {
             self.news(st, id);

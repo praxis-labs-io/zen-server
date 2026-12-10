@@ -139,8 +139,8 @@ Each event's `data`, and how to apply it to a snapshot:
 | `keep` | `{keep}` | set `keep` |
 | `finished` | `{reason, exit_code, signal, finished_ms}` | set `state: "finished"` and these, and drop `foreground`; status is cleared just before (a `status` event) |
 | `removed` | `{}` | drop it |
-| `status` | `{status, records, reported}`: the root status (null when cleared), every record by key, whether it ever reported | replace all three |
-| `turn` | `{turn, state}`: the turn counter after a turn ended, and the word it ended on | set `turn` |
+| `status` | `{status, records, reported, first_task}`: the root status (null when cleared), every record by key, whether it ever reported, whether its launch task is still pending | replace the first three |
+| `turn` | `{turn, state, first_task}`: the turn counter after a turn ended, the word it ended on, and whether its launch task is still pending | set `turn` |
 | `title` | `{title}` | set `title` |
 | `labels` | `{labels}`: all labels now; plus `record` (the whole `Terminal`) when it newly matches your filter | replace `labels`; with `record`, add it; with a label filter, a terminal that no longer matches leaves your view (you still get this event) |
 | `size` | `{cols, rows}` | set both |

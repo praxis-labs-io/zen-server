@@ -61,7 +61,7 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
         Some(timeout) => {
             // A first task: wait for the turn it started, not the idle before it. Output ends a wait on its own.
             let after_turn = first_message.as_ref().and_then(|f| f.turn).filter(|_| output_text.is_none());
-            let spec = WaitSpec { output: output_text, timeout, after_turn, from_start: true };
+            let spec = WaitSpec { output: output_text, timeout, after_turn, first_task: false, from_start: true };
             let r = watch(core, caller.clone(), id, spec).await;
             let full_screen = core.lock().screens.get(&id).is_some_and(|s| s.alt_screen());
             let read = ReadParams {

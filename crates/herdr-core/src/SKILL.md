@@ -107,7 +107,8 @@ children finish:
 - A child with a sent launch task counts as working until its turn advances
   past delivery, its root reports done, blocked, error after delivery, or it
   exits. Startup words and child records do not complete that task in either
-  children mode. Without a launch task, startup idle still counts as stopped.
+  children mode, and `hc wait <t>` on that child waits for it the same way.
+  Without a launch task, startup idle still counts as stopped.
   After a core crash, an unchanged final root word/turn cannot prove completion:
   a repeated done, or done followed by idle while core was absent, may leave
   the task pending until another root report or exit.
