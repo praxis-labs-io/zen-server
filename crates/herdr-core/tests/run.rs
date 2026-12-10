@@ -66,6 +66,19 @@ fn a_wait_from_start_sees_a_ready_line_a_carriage_return_wrote_over() {
 }
 
 #[test]
+fn a_run_with_a_task_waiting_on_output_sees_it_after_the_task_turn_ended() {
+    use serde_json::json;
+    let mut s = Session::new();
+    s.env.push(("HC_STARTED_MS".into(), "300".into()));
+    s.json(&["server", "start"]);
+    let r = |state: &str| format!("printf '\\033]7501;state={state}\\033\\\\'");
+    let program = format!("{}; read -r l; {}; echo ready on 4000; {}; sleep 100", r("idle"), r("working"), r("done"));
+    let params = json!({"argv": ["sh", "-c", program], "task": "go", "wait": true, "output": "ready on", "timeout": 5});
+    let reply = s.connect().call(1, "terminal.run", params);
+    assert_eq!(reply["result"]["wait"]["reason"], "output", "{reply}");
+}
+
+#[test]
 fn initial_display_answers_the_programs_first_color_query() {
     use serde_json::json;
     let s = Session::new();
