@@ -339,6 +339,11 @@ pub struct RunParams {
     /// Who is calling (`HC_TERMINAL_ID` inside a terminal).
     #[arg(skip)]
     pub caller: Option<String>,
+    /// The caller's name or template, when its server forwards the call from
+    /// another machine, where this core has no record of the caller.
+    #[arg(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_name: Option<String>,
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]

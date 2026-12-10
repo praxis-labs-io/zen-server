@@ -31,7 +31,7 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
         _ => return Err(RpcError::invalid_params("give argv or line, not both")),
     }
     let quiet_ready = template.as_ref().is_some_and(|t| t.ready_when_quiet);
-    let caller = p.caller.clone();
+    let (caller, caller_name) = (p.caller.clone(), p.caller_name.clone());
     if p.output.is_some() && !p.wait {
         return Err(RpcError::invalid_params("output needs wait"));
     }
@@ -46,7 +46,7 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
     let started = start(core, p, template).await?;
     let id = started.id();
     let first_message = match first.filter(|text| !text.is_empty()) {
-        Some(text) => Some(core.first_message(id, quiet_ready, &text, caller.as_deref()).await),
+        Some(text) => Some(core.first_message(id, quiet_ready, &text, caller.as_deref(), caller_name.as_deref()).await),
         None => None,
     };
     if let Some(failed) = first_message.as_ref().filter(|f| !f.sent) {

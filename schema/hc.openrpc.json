@@ -2128,6 +2128,18 @@
           }
         },
         {
+          "description": "The caller's name or template, when its server forwards the call from\nanother machine, where this core has no record of the caller.",
+          "name": "caller_name",
+          "required": false,
+          "schema": {
+            "description": "The caller's name or template, when its server forwards the call from\nanother machine, where this core has no record of the caller.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
           "description": "Working directory (default: where hc runs; through the API, the core's;\nwith --on, that machine's home).",
           "name": "cwd",
           "required": false,
@@ -3025,6 +3037,18 @@
           "required": false,
           "schema": {
             "description": "Who is sending (`HC_TERMINAL_ID`, else the calling process's parent), so a\nbare wait from the same caller waits for this send's turn.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The caller's name or template, when its server forwards the call from\nanother machine, where this core has no record of the caller.",
+          "name": "caller_name",
+          "required": false,
+          "schema": {
+            "description": "The caller's name or template, when its server forwards the call from\nanother machine, where this core has no record of the caller.",
             "type": [
               "string",
               "null"

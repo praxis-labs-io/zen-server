@@ -14,7 +14,7 @@ pub(super) async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendRe
         return Err(RpcError::invalid_params("set_aside needs enter: the agent puts the draft back after a submit"));
     }
     let id = resolve(core, &p.terminal)?;
-    let text = core.tagged(p.caller.as_deref(), id, &p.text, false);
+    let text = core.tagged(p.caller.as_deref(), p.caller_name.as_deref(), id, &p.text, false);
     let only_if = p.only_if.map(|w| word(&w));
     let how = crate::input::Typing {
         force: p.force,

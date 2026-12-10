@@ -695,6 +695,32 @@ pub fn peer_address(core: &Core, address: &str) -> Option<String> {
     st.peers.iter().find(|(id, p)| *id == prefix || p.name == prefix).map(|(_, p)| format!("{}/{rest}", p.name))
 }
 
+/// `address` as `machine ls` names its machine: a terminal on a machine this
+/// core added, or on a peer it also added as a machine, goes by that machine's
+/// name; anything else as is.
+pub fn as_listed(st: &State, address: &str) -> String {
+    let Some((prefix, rest)) = address.split_once('/') else { return address.into() };
+    if st.machines.iter().any(|m| m.name == prefix) {
+        return address.into();
+    }
+    let id = match st.peers.iter().find(|(id, p)| *id == prefix || p.name == prefix) {
+        Some((id, _)) => id.as_str(),
+        None => prefix,
+    };
+    match st.machines.iter().find(|m| m.id == id) {
+        Some(m) => format!("{}/{rest}", m.name),
+        None => address.into(),
+    }
+}
+
+/// Whether a terminal here may send to `address`, a terminal elsewhere: any on
+/// a machine this core added; on a peer, only a parent of a terminal here.
+pub fn answerable(st: &State, address: &str) -> bool {
+    let listed = as_listed(st, address);
+    let on_machine = listed.split_once('/').is_some_and(|(prefix, _)| st.machines.iter().any(|m| m.name == prefix));
+    on_machine || st.reg.terminals.values().any(|t| t.parent.as_deref() == Some(address))
+}
+
 /// How terminals here are called on the peer `parent` lives on (`rohan`).
 pub fn called_there(st: &State, parent: &str) -> Option<String> {
     let prefix = parent.split_once('/')?.0;
@@ -776,6 +802,14 @@ pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Va
         None
     };
     let Some(to) = to else { return Ok(None) };
+    // A caller's name goes with it: the other side has no record of it.
+    if matches!(method, "terminal.send" | "terminal.run")
+        && let Some(t) =
+            params["caller"].as_str().and_then(crate::terminals::parse_id).and_then(|id| st.reg.terminals.get(&id))
+        && let Some(name) = t.name.as_ref().or(t.template.as_ref())
+    {
+        params["caller_name"] = name.clone().into();
+    }
     // Our callers travel by our id (the machine names them; see `from_peer`);
     // a peer names callers from here itself.
     if let (To::Machine(_), Some(caller)) = (&to, params["caller"].as_str()) {
