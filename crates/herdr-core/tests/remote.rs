@@ -480,7 +480,8 @@ fn returning_viewers_keep_the_last_active_viewers_size() {
     let size = || (get(&rohan, "t1")["cols"].as_u64().unwrap(), get(&rohan, "t1")["rows"].as_u64().unwrap());
     let active = &mut viewers[0];
     active.conn.send(active.channel, herdr_core::wire::RESIZE, &[109, 0, 33, 0]);
-    wait_until("the visible viewer leads", || size() == (109, 33));
+    active.typed(b"x");
+    wait_until("the viewer typed into leads", || size() == (109, 33));
 
     std::fs::write(s.root.join("down"), "").unwrap();
     rohan.hc(&["server", "restart"]);
@@ -518,6 +519,58 @@ fn a_viewer_back_after_a_dropped_line_does_not_take_the_size() {
 
     drop(here);
     wait_until("the one left leads, at its latest size", || size("t1") == (120, 40));
+}
+
+#[test]
+fn a_viewer_there_stays_hidden_across_a_dropped_line() {
+    let (rohan, s) = with_rohan();
+    let mark = rohan.root.join("mark");
+    let shows_mark = format!("while :; do cat {} 2>/dev/null; sleep 0.05; done", mark.display());
+    let t = run(&s, &["--on", "rohan", "sh", "-c", &shows_mark]);
+    let size = || (get(&rohan, "t1")["cols"].as_u64().unwrap(), get(&rohan, "t1")["rows"].as_u64().unwrap());
+    let _here = Viewer::attach(&rohan, "t1", 80, 24, json!({}));
+    let mut away = Viewer::attach(&s, &t, 120, 40, json!({"shown": false}));
+    assert_eq!(size(), (80, 24), "attaching hidden there");
+    away.conn.send(away.channel, herdr_core::wire::SHOWN, &[1]);
+    wait_until("shown last, it leads", || size() == (120, 40));
+    away.conn.send(away.channel, herdr_core::wire::SHOWN, &[0]);
+    wait_until("hidden again, the one here leads", || size() == (80, 24));
+
+    std::fs::write(s.root.join("down"), "").unwrap();
+    rohan.hc(&["server", "restart"]);
+    wait_until("rohan unreachable", || s.json(&["machine", "ls"])["machines"][0]["state"] == "unreachable");
+    std::fs::remove_file(s.root.join("down")).unwrap();
+    wait_until("rohan back", || s.json(&["machine", "ls"])["machines"][0]["state"] == "connected");
+    std::fs::write(&mark, "MARK-back\n").unwrap();
+    away.shows("MARK-back");
+    let mut here = Viewer::attach(&rohan, "t1", 80, 24, json!({}));
+    assert_eq!(size(), (80, 24));
+    here.conn.send(here.channel, herdr_core::wire::CLOSE, &[]);
+    here.until("detached", |v| v.closed.is_some());
+    assert_eq!(size(), (80, 24), "a viewer back hidden does not take the size");
+}
+
+#[test]
+fn the_viewer_typed_into_last_still_leads_after_a_dropped_line() {
+    let (rohan, s) = with_rohan();
+    let mark = rohan.root.join("mark");
+    let shows_mark = format!("while :; do cat {} 2>/dev/null; sleep 0.05; done", mark.display());
+    let t = run(&s, &["--on", "rohan", "sh", "-c", &shows_mark]);
+    let size = || (get(&rohan, "t1")["cols"].as_u64().unwrap(), get(&rohan, "t1")["rows"].as_u64().unwrap());
+    let mut typed = Viewer::attach(&s, &t, 100, 30, json!({}));
+    typed.typed(b"x");
+    let mut shown = Viewer::attach(&s, &t, 120, 40, json!({}));
+    wait_until("typed into last, it leads", || size() == (100, 30));
+
+    std::fs::write(s.root.join("down"), "").unwrap();
+    rohan.hc(&["server", "restart"]);
+    wait_until("rohan unreachable", || s.json(&["machine", "ls"])["machines"][0]["state"] == "unreachable");
+    std::fs::remove_file(s.root.join("down")).unwrap();
+    wait_until("rohan back", || s.json(&["machine", "ls"])["machines"][0]["state"] == "connected");
+    std::fs::write(&mark, "MARK-back\n").unwrap();
+    typed.shows("MARK-back");
+    shown.shows("MARK-back");
+    assert_eq!(size(), (100, 30), "the viewer only shown last took the size back from the one typed into");
 }
 
 fn run_output(s: &Session) -> (String, String) {

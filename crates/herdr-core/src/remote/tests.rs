@@ -146,7 +146,8 @@ async fn automatic_input_survives_relays_but_not_a_capability_downgrade() {
         core.lock().relayed.insert(
             (conn_key(&conn), 7),
             Relayed {
-                active_at: std::time::Instant::now(),
+                typed_at: None,
+                shown_at: std::time::Instant::now(),
                 automatic_input: true,
                 line: Line::new(old_frames, &json!({"features": ["automatic_input"]})),
                 there: 9,
@@ -154,7 +155,6 @@ async fn automatic_input_survives_relays_but_not_a_capability_downgrade() {
                 machine: machine.id.clone(),
                 terminal: "t1".into(),
                 params: json!({"terminal": "t1"}),
-                size_pending: false,
             },
         );
         assert!(relay_in(&core, &conn, 7, wire::AUTOMATIC_INPUT, b"\x1b"));
@@ -184,7 +184,7 @@ async fn automatic_input_survives_relays_but_not_a_capability_downgrade() {
 }
 
 #[tokio::test]
-async fn reattach_applies_missed_sizes_without_replaying_delivered_activity() {
+async fn reattach_sends_sizes_missed_while_it_waited_and_never_replays_activity() {
     let root = crate::test_tmp().join(format!("hc-reattach-{}", crate::platform::random_hex()));
     let paths = Paths {
         socket: root.join("core.sock"),
@@ -204,7 +204,7 @@ async fn reattach_applies_missed_sizes_without_replaying_delivered_activity() {
     let (frames, mut rx) = mpsc::unbounded_channel();
     let line = Line::new(frames, &json!({}));
     let now = std::time::Instant::now();
-    for (ch, active_at, target, via) in
+    for (ch, shown_at, target, via) in
         [(7, now - Duration::from_secs(1), "t1", &old), (8, now, "t1", &old), (9, now, "t2", &line)]
     {
         conn.with(|out| {
@@ -214,7 +214,8 @@ async fn reattach_applies_missed_sizes_without_replaying_delivered_activity() {
         core.lock().relayed.insert(
             (conn_key(&conn), ch),
             Relayed {
-                active_at,
+                typed_at: None,
+                shown_at,
                 automatic_input: false,
                 line: via.clone(),
                 there: ch,
@@ -222,7 +223,6 @@ async fn reattach_applies_missed_sizes_without_replaying_delivered_activity() {
                 machine: machine.id.clone(),
                 terminal: target.into(),
                 params: json!({"terminal": target, "cols": 80, "rows": 24}),
-                size_pending: false,
             },
         );
     }
@@ -243,15 +243,23 @@ async fn reattach_applies_missed_sizes_without_replaying_delivered_activity() {
     assert_eq!(rx.try_recv().unwrap(), wire::encode(9, wire::RESIZE, &size));
     line.take_reply(json!({"id": second["id"], "result": {"channel": 18}}));
     task.await.unwrap();
-    assert!(rx.try_recv().is_err(), "a newer viewer is already in control and B was never disconnected");
+    assert_eq!(rx.try_recv().unwrap(), wire::encode(18, wire::RESIZE, &missed), "a resize never claims the size");
+    assert!(rx.try_recv().is_err(), "no activity is replayed");
     {
         let st = core.lock();
         assert_eq!(st.relayed[&(conn_key(&conn), 7)].params["cols"], 132);
         assert_eq!(st.relayed[&(conn_key(&conn), 8)].params["cols"], 90);
     }
     assert!(relay_in(&core, &conn, 8, wire::FOCUS, &[1]));
-    assert_eq!(rx.try_recv().unwrap(), wire::encode(18, wire::RESIZE, &missed));
     assert_eq!(rx.try_recv().unwrap(), wire::encode(18, wire::FOCUS, &[1]));
+    let shown_at = core.lock().relayed[&(conn_key(&conn), 8)].shown_at;
+    assert!(relay_in(&core, &conn, 8, wire::SHOWN, &[1]));
+    assert_eq!(rx.try_recv().unwrap(), wire::encode(18, wire::SHOWN, &[1]));
+    assert_eq!(
+        core.lock().relayed[&(conn_key(&conn), 8)].shown_at,
+        shown_at,
+        "already shown, as the core there sees it"
+    );
     drop(core);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -343,7 +351,8 @@ async fn failed_reattach_drains_pending_data_before_close() {
     core.lock().relayed.insert(
         (conn_key(&conn), 7),
         Relayed {
-            active_at: std::time::Instant::now(),
+            typed_at: None,
+            shown_at: std::time::Instant::now(),
             automatic_input: true,
             line: old_line,
             there: 9,
@@ -351,7 +360,6 @@ async fn failed_reattach_drains_pending_data_before_close() {
             machine: machine.id.clone(),
             terminal: "t1".into(),
             params: json!({"terminal": "t1"}),
-            size_pending: false,
         },
     );
     drop(old_rx); // The viewer survives its old line.

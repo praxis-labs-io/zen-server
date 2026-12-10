@@ -14,8 +14,10 @@ pub struct Relayed {
     pub machine: String,
     pub terminal: String,
     pub params: Value,
-    pub active_at: Instant,
-    pub size_pending: bool,
+    /// When a person last typed into it here.
+    pub typed_at: Option<Instant>,
+    /// When it last came on screen here.
+    pub shown_at: Instant,
 }
 
 /// Why an opted-in stream was refused: a hop on the way lost resize support.
@@ -28,16 +30,17 @@ pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
         .relayed
         .iter()
         .filter(|(_, r)| r.machine == m.id && !Arc::ptr_eq(&r.line, &line))
-        .map(|(k, r)| (*k, r.active_at))
+        .map(|(k, r)| (*k, (r.typed_at, r.shown_at)))
         .collect();
-    // Resumed viewers tie there; the last attached wins unless another viewer stayed active.
-    waiting.sort_by_key(|(_, active_at)| *active_at);
-    for (key @ (_, here), was_active_at) in waiting {
+    // Resumed viewers tie there and the last attached wins, so they attach in the core's leader order.
+    waiting.sort_by_key(|(_, order)| *order);
+    for (key @ (_, here), _) in waiting {
         let Some(r) = core.lock().relayed.get(&key).cloned() else { continue };
         // The screen is painted again; the viewer already has its history.
         let mut params = r.params.clone();
         params["history"] = 0.into();
         params["resumed"] = true.into();
+        params["typed_ms_ago"] = r.typed_at.map(|at| at.elapsed().as_millis() as u64).into();
         negotiate_resize(&line, &mut params);
         let deadline = deadline_for(&core, "terminal.attach", &params);
         let sink = ((r.conn.clone(), here), r.params["resize_notifications"] == true);
@@ -63,26 +66,17 @@ pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
                 let there = there as u32;
                 let terminal =
                     reply.as_ref().and_then(|r| r["terminal"]["address"].as_str()).unwrap_or(&current.terminal);
-                let missed = current.active_at != was_active_at;
-                let newer = missed
-                    && st.relayed.values().any(|v| {
-                        Arc::ptr_eq(&v.line, &line)
-                            && v.terminal == terminal
-                            && v.params["observe"] != true
-                            && v.active_at > current.active_at
-                    });
                 let terminal = terminal.to_owned();
                 let current = st.relayed.get_mut(&key).expect("still attached");
                 current.line = line.clone();
                 current.there = there;
                 current.terminal = terminal;
-                current.size_pending =
-                    current.params["cols"] != r.params["cols"] || current.params["rows"] != r.params["rows"];
-                // A resize also claims size control. Replay only missed activity,
-                // and leave a newer viewer on the same terminal in control.
-                if !newer && (missed || current.size_pending) {
+                if current.params["cols"] != r.params["cols"] || current.params["rows"] != r.params["rows"] {
                     resend_size(current);
-                    current.size_pending = false;
+                }
+                if current.params["shown"] != r.params["shown"] {
+                    let shown = current.params["shown"] != false;
+                    let _ = line.frames.send(wire::encode(there, wire::SHOWN, &[shown as u8]));
                 }
                 if current.params["display"] != r.params["display"] {
                     let _ = line.frames.send(wire::encode(
@@ -163,8 +157,8 @@ pub async fn attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Valu
                     .unwrap_or_default()
                     .into(),
                 params,
-                active_at: Instant::now(),
-                size_pending: false,
+                typed_at: None,
+                shown_at: Instant::now(),
             };
             conn.outbox().set_relayed(here, true);
             core.lock().relayed.insert((conn_key(conn), here), viewer);
@@ -187,20 +181,20 @@ pub fn relay_in(core: &Core, conn: &Arc<Conn>, here: u32, kind: u8, payload: &[u
     let mut st = core.lock();
     let Some(r) = st.relayed.get_mut(&(conn_key(conn), here)) else { return false };
     let resize = kind == wire::RESIZE && payload.len() == 4;
-    if r.params["observe"] != true
-        && (kind == wire::DATA || resize || (kind == wire::FOCUS && payload.first() == Some(&1)))
-    {
-        r.active_at = Instant::now();
-        if r.size_pending && !resize {
-            resend_size(r);
-            r.size_pending = false;
+    let forwarded = r.line.frames.send(wire::encode(r.there, kind, payload)).is_ok();
+    if r.params["observe"] != true {
+        if kind == wire::DATA && forwarded {
+            r.typed_at = Some(Instant::now());
+        } else if kind == wire::SHOWN && payload.first() == Some(&1) && r.params["shown"] == false {
+            r.shown_at = Instant::now();
         }
     }
     // What a reattach after a dropped line brings back.
     if resize {
         r.params["cols"] = u16::from_le_bytes([payload[0], payload[1]]).into();
         r.params["rows"] = u16::from_le_bytes([payload[2], payload[3]]).into();
-        r.size_pending = false;
+    } else if kind == wire::SHOWN {
+        r.params["shown"] = (payload.first() == Some(&1)).into();
     } else if kind == wire::FACTS
         && let Ok(display) = serde_json::from_slice::<Value>(payload)
     {
@@ -210,8 +204,6 @@ pub fn relay_in(core: &Core, conn: &Arc<Conn>, here: u32, kind: u8, payload: &[u
     if kind == wire::CREDIT && payload.len() == 4 {
         conn.with(|out| out.credit(here, u32::from_le_bytes(payload.try_into().unwrap()) as usize));
     }
-    // While the line is down this goes nowhere: typing into a gap is lost, not queued.
-    let _ = r.line.frames.send(wire::encode(r.there, kind, payload));
     true
 }
 

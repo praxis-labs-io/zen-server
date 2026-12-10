@@ -39,8 +39,12 @@ pub struct Viewer {
     resize_notifications: bool,
     repaint_pending: bool,
     size: (u16, u16),
-    /// None: not active since it came back after a dropped line.
-    active_at: Option<Instant>,
+    /// Whether its terminal is on its screen: a hidden viewer never sets the size.
+    shown: bool,
+    /// When a person last typed or pasted into it, kept across a dropped line.
+    typed_at: Option<Instant>,
+    /// When it last came on screen; None since it came back after a dropped line.
+    shown_at: Option<Instant>,
     display: Display,
     /// An unfinished sequence exceeded continuation tracking; skip its tail.
     pub(crate) recovering: bool,
@@ -62,6 +66,11 @@ impl Display {
     }
 }
 
+/// The shown typing viewer a person typed into last; with none typed, the one shown last.
+fn leader(viewers: &[Viewer]) -> Option<&Viewer> {
+    viewers.iter().filter(|v| !v.observe && v.shown).max_by_key(|v| (v.typed_at, v.shown_at))
+}
+
 fn rgb(hex: Option<&str>) -> Option<Rgb> {
     let hex = hex?.strip_prefix('#')?;
     let n = u32::from_str_radix(hex, 16).ok().filter(|_| hex.len() == 6)?;
@@ -75,6 +84,8 @@ pub struct AttachRequest {
     pub size: (u16, u16),
     pub display: Display,
     pub resumed: bool,
+    pub typed_ms_ago: Option<u64>,
+    pub shown: bool,
 }
 
 impl Core {
@@ -100,7 +111,12 @@ impl Core {
             resize_notifications: req.observe && req.resize_notifications,
             repaint_pending: false,
             size: req.size,
-            active_at: (!req.resumed).then(Instant::now),
+            shown: req.shown,
+            typed_at: req
+                .typed_ms_ago
+                .filter(|_| req.resumed)
+                .and_then(|ms| Instant::now().checked_sub(std::time::Duration::from_millis(ms))),
+            shown_at: (req.shown && !req.resumed).then(Instant::now),
             display: req.display,
             recovering,
             answers: Default::default(),
@@ -314,14 +330,10 @@ impl Core {
         })
     }
 
-    /// Typing, resizing or focusing makes a viewer the one whose size and colors count.
-    fn touch(&self, st: &mut State, conn: &Arc<Conn>, channel: u32, f: impl FnOnce(&mut Viewer)) -> Option<u32> {
-        let (id, v) = Self::viewer(st, conn, channel)?;
-        f(v);
-        if v.observe {
-            return None;
-        }
-        v.active_at = Some(Instant::now());
+    /// Typing makes a viewer the one whose size and colors count while it is shown.
+    fn typed(&self, st: &mut State, conn: &Arc<Conn>, channel: u32) -> Option<u32> {
+        let (id, v) = Self::viewer(st, conn, channel).filter(|(_, v)| !v.observe)?;
+        v.typed_at = Some(Instant::now());
         self.apply_size(st, id);
         Some(id)
     }
@@ -331,7 +343,7 @@ impl Core {
         let id = if automatic {
             Self::viewer(&mut st, conn, channel).filter(|(_, v)| !v.observe).map(|(id, _)| id)
         } else {
-            self.touch(&mut st, conn, channel, |_| {})
+            self.typed(&mut st, conn, channel)
         };
         if let Some(id) = id {
             let (bytes, answered) = Self::viewer(&mut st, conn, channel).unwrap().1.answers.input(bytes, automatic);
@@ -353,9 +365,28 @@ impl Core {
         }
     }
 
+    /// A viewer's new size: the terminal takes it only while that viewer leads.
     pub fn viewer_resize(&self, conn: &Arc<Conn>, channel: u32, cols: u16, rows: u16) {
         let mut st = self.lock();
-        self.touch(&mut st, conn, channel, |v| v.size = (cols, rows));
+        let Some((id, v)) = Self::viewer(&mut st, conn, channel) else { return };
+        v.size = (cols, rows);
+        if !v.observe {
+            self.apply_size(&mut st, id);
+        }
+    }
+
+    /// A viewer's terminal came on its screen or left it.
+    pub fn viewer_shown(&self, conn: &Arc<Conn>, channel: u32, shown: bool) {
+        let mut st = self.lock();
+        let Some((id, v)) = Self::viewer(&mut st, conn, channel).filter(|(_, v)| !v.observe) else { return };
+        if v.shown == shown {
+            return;
+        }
+        v.shown = shown;
+        if shown {
+            v.shown_at = Some(Instant::now());
+        }
+        self.apply_size(&mut st, id);
     }
 
     pub fn viewer_facts(&self, conn: &Arc<Conn>, channel: u32, display: Display) {
@@ -366,10 +397,7 @@ impl Core {
         v.display.cursor = display.cursor.or(v.display.cursor.take());
         v.display.cell = display.cell.or(v.display.cell);
         v.display.palette = display.palette.or(v.display.palette.take());
-        let display = st.viewers[&id]
-            .iter()
-            .filter(|v| !v.observe)
-            .max_by_key(|v| v.active_at)
+        let display = leader(&st.viewers[&id])
             .filter(|v| Arc::ptr_eq(&v.conn, conn) && v.channel == channel)
             .map(|v| v.display.clone());
         if let Some(display) = display {
@@ -377,14 +405,10 @@ impl Core {
         }
     }
 
-    /// Focus changes count as activity, and reach programs that asked for them.
+    /// Focus changes reach programs that asked for them.
     pub fn viewer_focus(&self, conn: &Arc<Conn>, channel: u32, focused: bool) {
         let mut st = self.lock();
-        let id = if focused {
-            self.touch(&mut st, conn, channel, |_| {})
-        } else {
-            Self::viewer(&mut st, conn, channel).filter(|(_, v)| !v.observe).map(|(id, _)| id)
-        };
+        let id = Self::viewer(&mut st, conn, channel).filter(|(_, v)| !v.observe).map(|(id, _)| id);
         if let Some(id) = id
             && st.screens.get(&id).is_some_and(|s| s.dec_mode(1004))
             && let Some(link) = st.link(id)
@@ -427,10 +451,14 @@ impl Core {
         }
     }
 
-    /// The most recently active typing viewer sets size and display facts;
-    /// with none, the terminal runs headless.
+    /// The leader sets size and display facts. With typing viewers but none
+    /// shown, the size stays; with no typing viewer, the terminal runs headless.
     fn apply_size(&self, st: &mut State, id: u32) {
-        let leader = st.viewers.get(&id).and_then(|vs| vs.iter().filter(|v| !v.observe).max_by_key(|v| v.active_at));
+        let typing = st.viewers.get(&id).is_some_and(|vs| vs.iter().any(|v| !v.observe));
+        let leader = st.viewers.get(&id).and_then(|vs| leader(vs));
+        if typing && leader.is_none() {
+            return;
+        }
         let (cols, rows) = leader.map_or_else(|| self.headless(), |v| v.size);
         let display = leader.map(|v| v.display.clone());
         if !st.screens.contains_key(&id) {

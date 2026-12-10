@@ -2938,12 +2938,37 @@
           }
         },
         {
+          "description": "Its terminal is on the viewer's screen (default true). A hidden viewer\nnever sets the size; SHOWN frames change it later.",
+          "name": "shown",
+          "required": false,
+          "schema": {
+            "default": true,
+            "description": "Its terminal is on the viewer's screen (default true). A hidden viewer\nnever sets the size; SHOWN frames change it later.",
+            "type": "boolean"
+          }
+        },
+        {
           "description": "The terminal: `t7`, a name, or `machine/t7`.",
           "name": "terminal",
           "required": true,
           "schema": {
             "description": "The terminal: `t7`, a name, or `machine/t7`.",
             "type": "string"
+          }
+        },
+        {
+          "description": "With `resumed`: milliseconds since a person last typed into it before\nthe line dropped, so it keeps its place among viewers typed into.",
+          "name": "typed_ms_ago",
+          "required": false,
+          "schema": {
+            "default": null,
+            "description": "With `resumed`: milliseconds since a person last typed into it before\nthe line dropped, so it keeps its place among viewers typed into.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         }
       ],

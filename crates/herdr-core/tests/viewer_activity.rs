@@ -53,9 +53,10 @@ fn automatic_replies_do_not_take_the_size() {
     idle.typed(b"x");
     wait_until("typing takes size", || get(&s, &t)["cols"] == 80);
     leader.conn.send(leader.channel, wire::FOCUS, &[1]);
-    wait_until("focus takes size", || get(&s, &t)["cols"] == 100);
     idle.conn.send(idle.channel, wire::RESIZE, &[90, 0, 25, 0]);
-    wait_until("real resize takes size", || get(&s, &t)["cols"] == 90);
+    idle.conn.call("terminal.get", json!({"terminal": t}));
+    leader.conn.call("terminal.get", json!({"terminal": t}));
+    assert_eq!(get(&s, &t)["cols"], 90, "the leader's own resize applies; focus is not typing");
     leader.typed(b"\x1b");
     wait_until("Escape key takes size", || get(&s, &t)["cols"] == 100);
     idle.typed(b"\x1b[A");

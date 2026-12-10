@@ -59,6 +59,7 @@ most 16 MiB.
 | 4 | FOCUS | viewer → core: 1 gained focus, 0 lost it |
 | 5 | FACTS | viewer → core: JSON display facts (`Display` in the schema) |
 | 6 | AUTOMATIC_INPUT | viewer → core: terminal-generated reply bytes, not human activity |
+| 7 | SHOWN | viewer → core: 1 its terminal came on screen, 0 it left the screen |
 
 Channel 0 carries JSON-RPC both ways. Calls on it run side by side.
 
@@ -74,8 +75,12 @@ keeps soft wraps, so it can reflow them when it widens. A wider observer gets
 each row ending in a hard line break. The core never encodes
 keys: a viewer that honors 9001 sends key events in that format itself.
 The viewer sends keys as DATA on the same channel, and RESIZE,
-FOCUS and FACTS as it changes. The last active viewer sets the size
-(active: it attached, typed, resized or gained focus); `observe` viewers never type or resize.
+FOCUS, FACTS and SHOWN as it changes. A viewer attached with `shown: false`
+has its terminal off screen, and never sets the size until it sends SHOWN 1.
+Among shown viewers, the one typed into last sets the size; with none typed
+into, the one shown last. Resizing and focus never take the size: a viewer's
+RESIZE applies only while it leads. With no viewer shown, the size stays;
+with no viewer at all, the terminal runs headless. `observe` viewers never type or resize.
 Automatic query answers (including mode 2048 reports, kitty graphics and XTGETTCAP
 replies) use AUTOMATIC_INPUT, not DATA. Their bytes reach the program unchanged,
 including duplicates from multiple viewers, but do not take size/display ownership
