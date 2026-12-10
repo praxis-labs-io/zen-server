@@ -209,6 +209,25 @@ fn a_person_pressing_keys_does_not_keep_a_held_send_past_its_blocked_hold() {
 }
 
 #[test]
+fn a_held_send_behind_a_childs_report_is_dropped_once_the_block_outlasts_its_hold() {
+    let s = session();
+    let parent = agent(&s, &[], "idle", Some(("block", "blocked:kind=permission")));
+    let child = s.json(&["run", "--bg", "--parent", &parent, "sleep", "100"])["address"].as_str().unwrap().to_string();
+    let mut person = Viewer::attach(&s, &parent, 80, 24, json!({}));
+    person.typed(b"hey");
+    wait_until("the draft", || read(&s, &parent).len() == 3);
+    let out = s.cmd().env("HC_TERMINAL_ID", &child).args(["send", "--queue", &parent, "x"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let mut conn = s.connect();
+    let behind = json!({"terminal": parent, "text": "z", "queue": true, "wait": true, "timeout": 6});
+    let waiting = std::thread::spawn(move || conn.call(1, "terminal.send", behind));
+    std::thread::sleep(Duration::from_millis(200));
+    touch(&s, "block");
+    let reply = waiting.join().unwrap();
+    assert_eq!(reply["error"]["data"]["kind"], "dropped", "{reply}");
+}
+
+#[test]
 fn a_childs_send_to_its_blocked_parent_waits_out_the_block() {
     let s = session();
     let parent = agent(&s, &[], "blocked:kind=permission", Some(("answered", "idle")));

@@ -102,6 +102,22 @@ impl Core {
         Place { core: Arc::clone(self), id, ahead, mine: Some(mine) }
     }
 
+    /// Whether `id`'s agent blocks a held send now. Fails with `dropped` once
+    /// its terminal finished or, unless the send waits out a block, it has been
+    /// blocked for `HC_BLOCKED_HOLD_MS`.
+    fn blocks(&self, id: u32, how: Typing<'_>, hold: Hold<'_>, since: &mut Option<Instant>) -> Result<bool, RpcError> {
+        let st = self.lock();
+        let t = st.reg.terminals.get(&id).filter(|t| t.is_live());
+        let t = t.ok_or_else(|| dropped(id, "its terminal finished"))?;
+        let blocked = may_type(t, how.force, how.caller).is_err();
+        if !blocked {
+            *since = None;
+        } else if !hold.waits_out_block && since.get_or_insert_with(Instant::now).elapsed() >= blocked_hold() {
+            return Err(dropped(id, "its agent stayed blocked"));
+        }
+        Ok(blocked)
+    }
+
     /// Types `text` once its person releases it, after the sends ahead of its
     /// place, and calls `typed` as soon as it is in. Fails with `dropped` when
     /// the terminal finishes or its agent stays blocked.
@@ -114,26 +130,27 @@ impl Core {
         typed: impl FnOnce(),
     ) -> Result<Sent, RpcError> {
         let id = place.id;
-        place.turn().await;
-        let draft_wait = draft_timeout(&self.paths.config);
         let mut blocked_since: Option<Instant> = None;
-        loop {
-            let (left, blocked) = {
-                let st = self.lock();
-                let t = st.reg.terminals.get(&id).filter(|t| t.is_live());
-                let t = t.ok_or_else(|| dropped(id, "its terminal finished"))?;
-                let gate = st.gates.get(&id);
-                let left =
-                    gate.map_or(Some(Duration::ZERO), |g| g.release(quiet(), draft_wait, hold.set_aside.is_some()));
-                (left, may_type(t, how.force, how.caller).is_err())
-            };
-            if !blocked {
-                blocked_since = None;
-            } else if !hold.waits_out_block
-                && blocked_since.get_or_insert_with(Instant::now).elapsed() >= blocked_hold()
-            {
-                return Err(dropped(id, "its agent stayed blocked"));
+        {
+            let turn = place.turn();
+            tokio::pin!(turn);
+            loop {
+                tokio::select! {
+                    _ = &mut turn => break,
+                    _ = tokio::time::sleep(RECHECK) => {
+                        self.blocks(id, how, hold, &mut blocked_since)?;
+                    }
+                }
             }
+        }
+        let draft_wait = draft_timeout(&self.paths.config);
+        loop {
+            let blocked = self.blocks(id, how, hold, &mut blocked_since)?;
+            let left = self
+                .lock()
+                .gates
+                .get(&id)
+                .map_or(Some(Duration::ZERO), |g| g.release(quiet(), draft_wait, hold.set_aside.is_some()));
             match left {
                 Some(left) if left.is_zero() && !blocked => {}
                 left => {
