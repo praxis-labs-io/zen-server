@@ -27,7 +27,7 @@ pub struct Battery {
 /// the start of a line or after a space starts a comment, as the app reads it.
 pub fn stop_in(config: &str) -> Option<u8> {
     config
-        .split(['\n', '\r'])
+        .split(is_line_end)
         .rev()
         .filter_map(|line| without_comment(line).split_once('='))
         .filter(|(key, _)| key.trim() == "keep-awake-battery-stop")
@@ -37,6 +37,11 @@ pub fn stop_in(config: &str) -> Option<u8> {
         })
         .next()
         .unwrap_or(Some(DEFAULT_STOP))
+}
+
+// Swift's `Character.isNewline`, which the app splits its config on.
+fn is_line_end(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{0B}' | '\u{0C}' | '\u{85}' | '\u{2028}' | '\u{2029}')
 }
 
 fn without_comment(line: &str) -> &str {
@@ -177,6 +182,7 @@ mod tests {
         assert_eq!(stop_in("keep-awake-battery-stop = 20#x"), Some(10), "a # inside a value");
         assert_eq!(stop_in("keep-awake-battery-stop = Never"), None);
         assert_eq!(stop_in("font-size = 13\rkeep-awake-battery-stop = 5\r"), Some(5));
+        assert_eq!(stop_in("keep-awake-battery-stop = never # off\u{2028}keep-awake-battery-stop = 20"), Some(20));
     }
 
     #[test]
