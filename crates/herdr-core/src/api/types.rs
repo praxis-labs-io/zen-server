@@ -834,3 +834,43 @@ pub struct RunResult {
 pub struct TemplatesResult {
     pub templates: Vec<crate::templates::TemplateInfo>,
 }
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct AwakeOnParams {
+    /// The terminal: `t7`, a name, or `machine/t7`.
+    pub terminal: String,
+    /// End the hold after this many seconds, 1 to 604800 (a week); omitted: at `awake.off` or the terminal's end.
+    pub duration: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct AwakeOffParams {
+    /// The terminal whose hold ends; omitted: every hold on the machine.
+    pub terminal: Option<String>,
+    /// Another machine, without `terminal`; omitted for this core.
+    pub on: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct AwakeStatusParams {
+    /// Another machine; omitted for this core.
+    pub on: Option<String>,
+}
+
+/// What holds the machine awake, in terminal order.
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct AwakeStatus {
+    pub holds: Vec<AwakeHold>,
+    /// Below this charge on battery, every hold ends and none starts; null: never.
+    pub battery_stop: Option<u8>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct AwakeHold {
+    pub terminal: String,
+    /// Its name, else its title.
+    pub name: Option<String>,
+    /// Whole seconds left; absent on a hold with no end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
+}

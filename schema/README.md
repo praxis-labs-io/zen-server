@@ -149,6 +149,7 @@ Each event's `data`, and how to apply it to a snapshot:
 | `title` | `{title}` | set `title` |
 | `labels` | `{labels}`: all labels now; plus `record` (the whole `Terminal`) when it newly matches your filter | replace `labels`; with `record`, add it; with a label filter, a terminal that no longer matches leaves your view (you still get this event) |
 | `size` | `{cols, rows}` | set both |
+| `awake` | `{awake}`: the terminal's hold (`{until_ms?}`), null once it ends | set `awake` |
 | `foreground` | `{pid, name, argv, cwd}`, or null: what runs in it now (the foreground process group's leader) and its folder; read about twice a second | set `foreground` |
 
 Terminals on machines this core added are in the same stream, addressed as
@@ -253,6 +254,32 @@ A remote stream's `missed`, and each successful establishment of its event
 subscription (including the first connection), are reported locally as `missed`
 to unfiltered and document subscribers, using the local sequence. Refetch documents on all
 watched machines after it.
+
+## Keeping a Mac awake
+
+`awake.on {terminal, duration?}` holds the terminal's machine from idle sleep,
+never the display, while the terminal is live. The core keeps one
+`PreventUserIdleSystemSleep` assertion, named after its bundle, while any
+terminal holds, and releases it when none does or the core exits. A hold ends
+on `awake.off`, when the terminal finishes, `duration` seconds later (1 to
+604800), or when the Mac runs on battery below the stop. A kept terminal
+keeps its hold while it waits for a new shell. A second `awake.on` replaces
+the terminal's hold. `awake.off` with both `terminal` and `on` is
+`invalid_params`; name a terminal there as `machine/t7`. The record carries the hold as `awake`, with
+`until_ms` when it has an end, and each change is an `awake` event.
+
+The stop is `keep-awake-battery-stop` (`never`, `5`, `10`, `20`; default 10)
+in the host app's config beside this core's, read on every check, so a change
+applies within a minute. A build with no host app config stops at 10. On
+battery below the stop, `awake.on` fails with kind `refused` and the stop in
+its message: `Battery is at 8%, below the 10% stop.` Any machine but a Mac
+refuses every hold the same way.
+
+`awake.off {terminal?, on?}` ends one terminal's hold, or every hold on the
+machine. `awake.status {on?}` answers the holds in terminal order, each with
+`terminal`, `name` and the whole seconds `remaining` when it has an end, and
+the machine's `battery_stop`. `awake.on` and `awake.off` answer the same.
+These methods are API-only, with no CLI verb.
 
 ## Status
 

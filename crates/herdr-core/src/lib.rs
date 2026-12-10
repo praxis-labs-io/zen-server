@@ -2,6 +2,7 @@
 pub mod addr;
 pub mod api;
 pub mod attach;
+pub mod awake;
 pub mod brand;
 pub mod cli;
 pub mod client;

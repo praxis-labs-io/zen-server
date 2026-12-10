@@ -148,6 +148,17 @@ pub struct Terminal {
     /// Machines (core ids) it started work on: they may call back to it.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub afar: std::collections::BTreeSet<String>,
+    /// It holds this machine awake (`awake.on`) while live.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awake: Option<Awake>,
+}
+
+/// A terminal's hold on idle sleep.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct Awake {
+    /// When it ends, ms since the epoch; absent: at `awake.off` or the terminal's end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_ms: Option<u64>,
 }
 
 impl Terminal {
@@ -324,6 +335,7 @@ impl Registry {
                 template: new.template.map(|t| t.name),
                 first_message: None,
                 holder: None,
+                awake: None,
             },
         );
         Ok(id)

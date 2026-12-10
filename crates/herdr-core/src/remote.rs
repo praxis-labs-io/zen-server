@@ -569,6 +569,8 @@ const ON_A_TERMINAL: &[&str] = &[
     "terminal.interrupt",
     "terminal.wait",
     "terminal.put",
+    "awake.on",
+    "awake.off",
 ];
 
 /// Where a call goes when it isn't here.
@@ -596,12 +598,23 @@ fn named(core: &Core, st: &State, prefix: &str) -> Result<Option<To>, RpcError> 
 /// Where a call goes: here (`None`), or elsewhere with the params to send,
 /// addresses as they are seen there.
 pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Value)>, RpcError> {
+    if method == "awake.off" && !params["terminal"].is_null() && !params["on"].is_null() {
+        return Err(RpcError::invalid_params("give terminal or on, not both: `machine/t7` names a terminal there"));
+    }
     let st = core.lock();
     let mut params = params.clone();
     let to = if matches!(
         method,
-        "terminal.run" | "machine.exec" | "file.read" | "file.write" | "file.edit" | "doc.get" | "doc.set"
-    ) {
+        "terminal.run"
+            | "machine.exec"
+            | "file.read"
+            | "file.write"
+            | "file.edit"
+            | "doc.get"
+            | "doc.set"
+            | "awake.status"
+    ) || (method == "awake.off" && params["terminal"].is_null())
+    {
         let Some(on) = params["on"].as_str().map(String::from) else { return Ok(None) };
         params.as_object_mut().map(|p| p.remove("on"));
         match named(core, &st, &on)? {

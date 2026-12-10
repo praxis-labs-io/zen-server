@@ -24,6 +24,9 @@ pub const HOST_APP: &str = setting!("HC_HOST_APP", "");
 /// Inside that app, the folder holding ghostty's `shell-integration/`.
 pub const HOST_INTEGRATION: &str = setting!("HC_HOST_INTEGRATION", "");
 
+/// The host app's config, under the config home beside ours, holding `keep-awake-battery-stop`; empty: none.
+pub const HOST_CONFIG: &str = setting!("HC_HOST_CONFIG", "");
+
 /// The commit this build was made from, as `scripts/zenterm-server` stamps it.
 pub fn build() -> Option<String> {
     Some(setting!("HC_BUILD", "")).filter(|b| !b.is_empty()).map(String::from)
