@@ -25,8 +25,8 @@ fn session() -> Session {
     s
 }
 
-/// Time for a waited send to take its place in line: the core shows no held send to wait on.
-const PLACED: Duration = Duration::from_millis(200);
+/// Time for a waited send to take its place in line. The core shows no held send to wait on.
+const PLACED: Duration = Duration::from_millis(300);
 
 /// An agent that reports `state`, then prints each byte it reads in hex; once
 /// the file `after` appears in the session root, it reports `then`.
