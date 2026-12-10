@@ -29,6 +29,73 @@
         ],
         "type": "object"
       },
+      "Awake": {
+        "description": "A terminal's hold on idle sleep.",
+        "properties": {
+          "until_ms": {
+            "description": "When it ends, ms since the epoch; absent: at `awake.off` or the terminal's end.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "AwakeHold": {
+        "properties": {
+          "name": {
+            "description": "Its name, else its title.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "remaining": {
+            "description": "Whole seconds left; absent on a hold with no end.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "terminal": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "terminal"
+        ],
+        "type": "object"
+      },
+      "AwakeStatus": {
+        "description": "What holds the machine awake, oldest hold first.",
+        "properties": {
+          "battery_stop": {
+            "description": "Below this charge on battery, every hold ends and none starts; null: never.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "holds": {
+            "items": {
+              "$ref": "#/components/schemas/AwakeHold"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "holds"
+        ],
+        "type": "object"
+      },
       "Children": {
         "enum": [
           "any",
@@ -1018,6 +1085,17 @@
             },
             "type": "array"
           },
+          "awake": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Awake"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "It holds this machine awake (`awake.on`) while live."
+          },
           "cols": {
             "format": "uint16",
             "maximum": 65535,
@@ -1585,6 +1663,17 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "awake": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Awake"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "It holds this machine awake (`awake.on`) while live."
           },
           "cols": {
             "format": "uint16",
@@ -4472,7 +4561,188 @@
       }
     },
     {
-      "description": "Snapshot of matching terminals and, unfiltered, added machines, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, turn, title, labels, size, doc, machine) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Document-only subscriptions receive empty terminal snapshots.",
+      "description": "Hold this machine awake from idle sleep, never the display, while the terminal is live: until `awake.off`, its end, `duration`, or the battery falling below the stop. Again replaces its hold. Refused below the stop on battery, and on any machine but a Mac.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "finished"
+          },
+          "message": "finished"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "refused"
+          },
+          "message": "refused"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "awake.on",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "End the hold after this many seconds, 1 to 604800 (a week); omitted: at `awake.off` or the terminal's end.",
+          "name": "duration",
+          "required": false,
+          "schema": {
+            "description": "End the hold after this many seconds, 1 to 604800 (a week); omitted: at `awake.off` or the terminal's end.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The terminal: `t7`, a name, or `machine/t7`.",
+          "name": "terminal",
+          "required": true,
+          "schema": {
+            "description": "The terminal: `t7`, a name, or `machine/t7`.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AwakeStatus"
+        }
+      }
+    },
+    {
+      "description": "End the terminal's hold, or with no terminal every hold on the machine (`on`). A terminal with no hold gets the same answer.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "awake.off",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Another machine, without `terminal`; omitted for this core.",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Another machine, without `terminal`; omitted for this core.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The terminal whose hold ends; omitted: every hold on the machine.",
+          "name": "terminal",
+          "required": false,
+          "schema": {
+            "description": "The terminal whose hold ends; omitted: every hold on the machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AwakeStatus"
+        }
+      }
+    },
+    {
+      "description": "What holds the machine (`on`) awake, oldest first, and its battery stop.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "awake.status",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Another machine; omitted for this core.",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Another machine; omitted for this core.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AwakeStatus"
+        }
+      }
+    },
+    {
+      "description": "Snapshot of matching terminals and, unfiltered, added machines, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, turn, title, labels, size, awake, doc, machine) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Document-only subscriptions receive empty terminal snapshots.",
       "errors": [
         {
           "code": -32000,

@@ -44,6 +44,8 @@ pub struct Core {
     dirty: std::sync::atomic::AtomicBool,
     save_due: Notify,
     pub(crate) image_due: Notify,
+    /// A hold changed: the awake check re-reads its deadlines.
+    pub(crate) awake_due: Notify,
     registry_writer: RegistryWriter,
 }
 
@@ -224,6 +226,7 @@ impl Core {
             dirty: Default::default(),
             save_due: Notify::new(),
             image_due: Notify::new(),
+            awake_due: Notify::new(),
         });
         core.attach_all()?;
         Ok(core)
@@ -849,6 +852,7 @@ impl Core {
             t.told_parent = false;
         } else {
             self.news(st, id);
+            self.end_holds(st, &[id]);
             let _ = self.jobs.send(crate::notes::Job::Orphaned(id));
             crate::remote::orphaned_afar(self, st, id); // before `--rm` forgets where it reached
         }

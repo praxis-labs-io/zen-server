@@ -82,6 +82,8 @@ mod macos_bundle;
 #[cfg(target_os = "macos")]
 mod macos_launchd;
 #[cfg(target_os = "macos")]
+mod macos_power;
+#[cfg(target_os = "macos")]
 mod macos_responsibility;
 #[cfg(target_os = "macos")]
 mod macos_session;
@@ -462,3 +464,26 @@ pub mod signal {
 #[cfg(test)]
 #[path = "environment_tests.rs"]
 mod environment_tests;
+
+/// Hold this machine from idle sleep (`on`) or let it sleep; only a Mac takes a hold.
+pub fn hold_awake(on: bool) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos_power::hold(on)
+    }
+    #[cfg(not(target_os = "macos"))]
+    match on {
+        true => Err(format!("{} awake holds only a Mac.", crate::brand::AGENT_CLI)),
+        false => Ok(()),
+    }
+}
+
+/// The internal battery, where there is one this core can read.
+pub fn battery() -> Option<crate::awake::Battery> {
+    #[cfg(target_os = "macos")]
+    {
+        macos_power::battery()
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}

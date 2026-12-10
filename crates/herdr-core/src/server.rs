@@ -105,6 +105,7 @@ fn serve_until_stopped() -> io::Result<()> {
         tokio::spawn(core.clone().watch_foreground());
         tokio::spawn(core.clone().save_when_due());
         tokio::spawn(core.clone().expire_image_answers());
+        tokio::spawn(core.clone().keep_awake());
         let term = platform::termination();
         tokio::pin!(term);
         loop {
