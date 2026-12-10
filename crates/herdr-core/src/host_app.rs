@@ -88,7 +88,7 @@ pub fn not_app(target: &str, exit: Option<i32>, served: &str, why: &str) -> Resu
                 .unwrap_or(app);
             Err(RpcError::new(
                 "app_managed",
-                format!("{target} runs the server inside {app}"),
+                format!("a dial to {target} runs the server inside {app}"),
                 format!("update {app} on {target}; it updates its own server"),
             ))
         }
