@@ -61,6 +61,9 @@ pub struct MachineFacts {
     /// The folder holding ghostty's `shell-integration/`, the shells' GHOSTTY_RESOURCES_DIR.
     /// Null until it is installed in the data folder there.
     pub integration: Option<String>,
+    /// The host app's executable folder, which the server appends to its
+    /// terminals' PATH. Null when the server is not inside a host app.
+    pub bin: Option<String>,
 }
 
 impl MachineFacts {
@@ -71,8 +74,8 @@ impl MachineFacts {
         let data = var("XDG_DATA_HOME")
             .map(PathBuf::from)
             .or_else(|| home.as_ref().map(|h| Path::new(h).join(".local/share")));
-        let in_app =
-            std::env::current_exe().and_then(|e| e.canonicalize()).ok().and_then(|e| crate::host_app::integration(&e));
+        let exe = std::env::current_exe().and_then(|e| e.canonicalize()).ok();
+        let in_app = exe.as_deref().and_then(crate::host_app::integration);
         let integration = in_app
             .or_else(|| data.map(|d| d.join(crate::brand::DATA_DIR)).filter(|d| d.join("shell-integration").is_dir()));
         MachineFacts {
@@ -81,6 +84,7 @@ impl MachineFacts {
             os: Some(std::env::consts::OS.into()),
             arch: Some(std::env::consts::ARCH.into()),
             integration: integration.map(|d| d.display().to_string()),
+            bin: exe.as_deref().and_then(crate::host_app::bin).map(|d| d.display().to_string()),
         }
     }
 }

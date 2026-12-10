@@ -15,12 +15,29 @@ pub fn integration(exe: &Path) -> Option<PathBuf> {
 }
 
 fn integration_in(exe: &Path, folder: &str) -> Option<PathBuf> {
-    let item = login_item();
-    if folder.is_empty() || !exe.ends_with(&item) {
+    if folder.is_empty() {
         return None;
     }
-    let app = exe.ancestors().nth(Path::new(&item).components().count())?;
-    Some(app.join(folder)).filter(|d| d.join("shell-integration").is_dir())
+    Some(app(exe)?.join(folder)).filter(|d| d.join("shell-integration").is_dir())
+}
+
+/// The host app's folder holding its executables (`Contents/MacOS`), when
+/// `exe` is the server inside it.
+pub fn bin(exe: &Path) -> Option<PathBuf> {
+    Some(app(exe)?.join("Contents/MacOS")).filter(|d| d.is_dir())
+}
+
+/// `bin` for this server's own executable.
+pub fn bin_here() -> Option<PathBuf> {
+    bin(&std::env::current_exe().and_then(|e| e.canonicalize()).ok()?)
+}
+
+fn app(exe: &Path) -> Option<&Path> {
+    let item = login_item();
+    if !exe.ends_with(&item) {
+        return None;
+    }
+    exe.ancestors().nth(Path::new(&item).components().count())
 }
 
 /// sh that sets `$p` to the server a pipe runs there: on PATH, else in
@@ -94,6 +111,17 @@ mod tests {
         assert_eq!(integration_in(&exe, ""), None, "a build that names no folder");
         assert_eq!(integration_in(&root.join("bin/herdr-core"), folder), None, "not inside an app");
         assert_eq!(integration_in(&exe, "Contents/Resources/missing"), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_server_inside_its_host_app_reports_the_apps_executable_folder() {
+        let root = crate::test_tmp().join(format!("hc-host-bin-{}", std::process::id()));
+        let exe = root.join("Host.app").join(login_item());
+        assert_eq!(bin(&exe), None, "no Contents/MacOS yet");
+        std::fs::create_dir_all(root.join("Host.app/Contents/MacOS")).unwrap();
+        assert_eq!(bin(&exe), Some(root.join("Host.app/Contents/MacOS")));
+        assert_eq!(bin(&root.join("bin/herdr-core")), None, "not inside an app");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

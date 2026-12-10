@@ -230,3 +230,25 @@ fn a_program_that_says_it_stopped_working_returns_and_a_slow_one_keeps_running()
         "{full}"
     );
 }
+
+#[test]
+fn a_server_inside_its_host_app_puts_the_apps_executable_folder_on_its_terminals_path() {
+    use serde_json::json;
+    let mut s = Session::new();
+    let app = s.root.join("Host.app");
+    let exe = app.join("Contents/Library/LoginItems").join(herdr_core::brand::bundled_executable());
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+    std::fs::copy(BIN, &exe).unwrap();
+    s.bin = exe;
+    let bin = app.join("Contents/MacOS").canonicalize().unwrap().display().to_string();
+    assert_eq!(s.json(&["server", "status"])["bin"], bin);
+    let mut conn = s.connect();
+    let mut path = |id, env| {
+        let params = json!({"argv": ["sh", "-c", "printf '%s\\n' \"$PATH\""], "env": env, "wait": true});
+        conn.call(id, "terminal.run", params)["result"]["output"].as_str().unwrap().trim().to_string()
+    };
+    let inherited = path(1, json!({}));
+    assert!(inherited.ends_with(&format!(":{bin}")), "{inherited}");
+    assert_eq!(path(2, json!({"PATH": "/usr/bin:/bin"})), "/usr/bin:/bin", "a run that sets PATH keeps it");
+}

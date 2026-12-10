@@ -521,7 +521,7 @@ fn adding_says_what_went_wrong_and_saves_nothing() {
 }
 
 #[test]
-fn each_machine_reports_its_home_shell_os_arch_and_integration() {
+fn each_machine_reports_its_home_shell_os_arch_integration_and_bin() {
     let rohan = Session::new();
     let resources = rohan.root.join(".local/share").join(option_env!("HC_DATA_DIR").unwrap_or("herdr-core"));
     std::fs::create_dir_all(resources.join("shell-integration")).unwrap();
@@ -534,10 +534,13 @@ fn each_machine_reports_its_home_shell_os_arch_and_integration() {
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "integration": null,
+        "bin": null,
     });
     let facts = |v: &serde_json::Value| {
+        assert!(v.get("bin").is_some(), "{v}");
         json!({
             "home": v["home"], "shell": v["shell"], "os": v["os"], "arch": v["arch"], "integration": v["integration"],
+            "bin": v["bin"],
         })
     };
     assert_eq!(facts(&s.json(&["server", "status"])), here);
@@ -550,6 +553,7 @@ fn each_machine_reports_its_home_shell_os_arch_and_integration() {
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "integration": resources,
+        "bin": null,
     });
     assert_eq!(facts(&s.json(&["machine", "ls"])["machines"][0]), rohan_here);
 
