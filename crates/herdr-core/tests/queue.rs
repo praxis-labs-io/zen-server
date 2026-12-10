@@ -119,6 +119,23 @@ fn a_held_send_typed_before_its_timeout_answers_as_sent() {
 }
 
 #[test]
+fn a_held_send_frees_its_place_once_typed() {
+    let mut s = session();
+    s.env.retain(|(var, _)| var != "HC_STARTED_MS");
+    s.env.push(("HC_STARTED_MS".into(), "3000".into()));
+    let t = agent(&s, &[], "idle", None);
+    let mut person = Viewer::attach(&s, &t, 80, 24, json!({}));
+    person.typed(b"hey");
+    wait_until("the draft", || read(&s, &t).len() == 3);
+    assert_eq!(queue(&s, &t, "x", &[])["queued"], true);
+    person.typed(b"\r");
+    wait_until("x goes in", || read(&s, &t).len() >= 6);
+    std::thread::sleep(Duration::from_millis(700));
+    let r = queue(&s, &t, "z", &[]);
+    assert!(r["queued"].is_null(), "held behind a send already typed: {r}");
+}
+
+#[test]
 fn a_plain_send_waits_its_whole_timeout_for_the_turn_after_a_draft_held_it() {
     let s = session();
     let r = |state: &str| format!("printf '\\033]7501;state={state}\\033\\\\'");

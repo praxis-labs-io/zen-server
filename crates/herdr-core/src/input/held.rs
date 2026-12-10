@@ -164,6 +164,7 @@ impl Core {
                 Err(e) => return Err(e),
                 Ok((status, turn, reported)) => {
                     typed();
+                    drop(place);
                     return Ok(Sent { status, turn, started: self.started(id, turn, reported && how.enter).await });
                 }
             }
