@@ -191,13 +191,12 @@ impl Core {
         if already {
             return result(true, "status", None);
         }
-        // Judged by what the event saw, since reports read together queue together; a program that is gone ends on
-        // its finished or lost event instead.
-        let task_done = |data: &serde_json::Value, word: Option<&str>| {
-            data["first_task"] == false
-                && word != Some("working")
-                && self.lock().reg.terminals.get(&id).is_some_and(|t| t.is_live() && !t.program_lost())
-        };
+        // Judged by what the event saw, since reports read together queue together.
+        let task_done =
+            |data: &serde_json::Value, word: Option<&str>| data["first_task"] == false && word != Some("working");
+        // A finish clears the status just before it says how the program
+        // ended: that is an exit, and its finished or lost event follows.
+        let gone = || !self.lock().reg.terminals.get(&id).is_some_and(|t| t.is_live() && !t.program_lost());
         let deadline = tokio::time::Instant::now() + spec.timeout;
         let mut prev = start.status.map(|s| s.state);
         let mut held = Vec::new();
@@ -222,16 +221,16 @@ impl Core {
                             } else {
                                 ends(prev.as_deref(), new.as_deref())
                             };
-                            // A finish clears the status just before it says how the program
-                            // ended: that is an exit, and its finished or lost event follows.
-                            let gone = || !self.lock().reg.terminals.get(&id).is_some_and(|t| t.is_live() && !t.program_lost());
                             if stop && !(new.is_none() && gone()) {
                                 return result(true, "status", Some(new));
                             }
                             prev = new;
                         }
-                        Some("turn") if spec.first_task && task_done(&event["data"], event["data"]["state"].as_str()) => {
-                            return result(true, "status", Some(event["data"]["state"].as_str().map(String::from)));
+                        Some("turn") if spec.first_task => {
+                            let word = event["data"]["state"].as_str().map(String::from);
+                            if task_done(&event["data"], word.as_deref()) && !(word.is_none() && gone()) {
+                                return result(true, "status", Some(word));
+                            }
                         }
                         Some("finished") | Some("lost") | Some("removed") => {
                             // With --rm the record may already be gone: the event says how it ended.
