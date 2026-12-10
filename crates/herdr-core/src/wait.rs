@@ -191,16 +191,12 @@ impl Core {
         if already {
             return result(true, "status", None);
         }
-        // Judged by the word the event carries, so a later report cannot hide it; a program that is gone ends on its
-        // finished or lost event instead.
-        let task_done = |word: Option<&str>| {
-            word != Some("working")
-                && self
-                    .lock()
-                    .reg
-                    .terminals
-                    .get(&id)
-                    .is_some_and(|t| t.is_live() && !t.program_lost() && t.first_task_turn.is_none())
+        // Judged by what the event saw, since reports read together queue together; a program that is gone ends on
+        // its finished or lost event instead.
+        let task_done = |data: &serde_json::Value, word: Option<&str>| {
+            data["first_task"] == false
+                && word != Some("working")
+                && self.lock().reg.terminals.get(&id).is_some_and(|t| t.is_live() && !t.program_lost())
         };
         let deadline = tokio::time::Instant::now() + spec.timeout;
         let mut prev = start.status.map(|s| s.state);
@@ -222,7 +218,7 @@ impl Core {
                             let stop = if spec.output.is_some() {
                                 stuck(new.as_deref())
                             } else if spec.first_task {
-                                task_done(new.as_deref())
+                                task_done(&event["data"], new.as_deref())
                             } else {
                                 ends(prev.as_deref(), new.as_deref())
                             };
@@ -234,7 +230,7 @@ impl Core {
                             }
                             prev = new;
                         }
-                        Some("turn") if spec.first_task && task_done(event["data"]["state"].as_str()) => {
+                        Some("turn") if spec.first_task && task_done(&event["data"], event["data"]["state"].as_str()) => {
                             return result(true, "status", Some(event["data"]["state"].as_str().map(String::from)));
                         }
                         Some("finished") | Some("lost") | Some("removed") => {
