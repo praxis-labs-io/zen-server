@@ -377,8 +377,11 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
     {
         let mut st = core.lock();
         set_line(core, &mut st, &m.id, LineState::Connected(line.clone()));
-        for message in st.machine_outbox.remove(&m.id).unwrap_or_default() {
-            line.message(&message);
+        if let Some(messages) = st.machine_outbox.remove(&m.id) {
+            for message in messages {
+                line.message(&message);
+            }
+            save_machine_outbox(core, &st);
         }
     }
     tokio::spawn(reattach(core.clone(), m.clone(), line.clone()));
@@ -653,32 +656,46 @@ pub fn orphaned_afar(core: &Core, st: &mut State, parent: u32) {
     for id in afar {
         match st.lines.get(&id) {
             Some(LineState::Connected(line)) => line.message(&message),
-            _ => st.machine_outbox.entry(id).or_default().push(message.clone()),
+            _ => {
+                st.machine_outbox.entry(id).or_default().push(message.clone());
+                save_machine_outbox(core, st);
+            }
         }
+    }
+}
+
+fn save_machine_outbox(core: &Core, st: &State) {
+    let bytes = serde_json::to_vec(&st.machine_outbox).expect("outbox serializes");
+    if let Err(e) = crate::paths::write_atomic(&core.paths.state.join("machine_outbox.json"), &bytes) {
+        crate::log::line(format_args!("core: cannot save the machines' outbox: {e}"));
     }
 }
 
 /// From a peer: its terminal `parent` finished. Children here that asked to
 /// die with it end.
 pub async fn orphaned(core: &Arc<Core>, conn: Option<&Arc<Conn>>, params: &Value) -> Result<Value, RpcError> {
-    let from_peer = conn.is_some_and(|c| core.lock().peer_lines.values().any(|(k, _)| *k == conn_key(c)));
-    let Some(address) = params["parent"].as_str().filter(|_| from_peer).and_then(|p| peer_address(core, p)) else {
-        return Err(RpcError::new("denied", "only a core that dialed in says its terminals finished", ""));
-    };
-    let kids: Vec<u32> = {
-        let mut st = core.lock();
-        let kids: Vec<u32> = st
-            .reg
-            .terminals
-            .values()
-            .filter(|t| t.is_live() && t.die_with_parent && t.parent.as_deref() == Some(address.as_str()))
-            .map(|t| t.id())
-            .collect();
-        st.killing.extend(&kids);
-        kids
-    };
+    let kids = orphans_of(&mut core.lock(), conn, &params["parent"])
+        .ok_or_else(|| RpcError::new("denied", "only a core that dialed in says its own terminals finished", ""))?;
     core.kill(&kids).await;
     Ok(json!({}))
+}
+
+/// The children here of `parent`, a terminal on the peer that sent it over
+/// `conn`, that asked to die with it, marked as being killed.
+fn orphans_of(st: &mut State, conn: Option<&Arc<Conn>>, parent: &Value) -> Option<Vec<u32>> {
+    let key = conn_key(conn?);
+    let (id, _) = st.peer_lines.iter().find(|(_, (k, _))| *k == key)?;
+    let rest = parent.as_str()?.strip_prefix(id.as_str())?.strip_prefix('/')?;
+    let address = format!("{}/{rest}", st.peers.get(id)?.name);
+    let kids: Vec<u32> = st
+        .reg
+        .terminals
+        .values()
+        .filter(|t| t.is_live() && t.die_with_parent && t.parent.as_deref() == Some(address.as_str()))
+        .map(|t| t.id())
+        .collect();
+    st.killing.extend(&kids);
+    Some(kids)
 }
 
 /// An address on a core that dialed in, as parents from there are kept here
