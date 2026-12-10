@@ -191,9 +191,16 @@ impl Core {
         if already {
             return result(true, "status", None);
         }
-        let task_done = || {
-            let working = |t: &crate::terminals::Terminal| t.status.as_ref().is_some_and(|s| s.state == "working");
-            self.lock().reg.terminals.get(&id).is_none_or(|t| t.first_task_turn.is_none() && !working(t))
+        // Judged by the word the event carries, so a later report cannot hide it; a program that is gone ends on its
+        // finished or lost event instead.
+        let task_done = |word: Option<&str>| {
+            word != Some("working")
+                && self
+                    .lock()
+                    .reg
+                    .terminals
+                    .get(&id)
+                    .is_some_and(|t| t.is_live() && !t.program_lost() && t.first_task_turn.is_none())
         };
         let deadline = tokio::time::Instant::now() + spec.timeout;
         let mut prev = start.status.map(|s| s.state);
@@ -215,7 +222,7 @@ impl Core {
                             let stop = if spec.output.is_some() {
                                 stuck(new.as_deref())
                             } else if spec.first_task {
-                                task_done()
+                                task_done(new.as_deref())
                             } else {
                                 ends(prev.as_deref(), new.as_deref())
                             };
@@ -223,11 +230,13 @@ impl Core {
                             // ended: that is an exit, and its finished or lost event follows.
                             let gone = || !self.lock().reg.terminals.get(&id).is_some_and(|t| t.is_live() && !t.program_lost());
                             if stop && !(new.is_none() && gone()) {
-                                return result(true, "status", (!spec.first_task).then_some(new));
+                                return result(true, "status", Some(new));
                             }
                             prev = new;
                         }
-                        Some("turn") if spec.first_task && task_done() => return result(true, "status", None),
+                        Some("turn") if spec.first_task && task_done(event["data"]["state"].as_str()) => {
+                            return result(true, "status", Some(event["data"]["state"].as_str().map(String::from)));
+                        }
                         Some("finished") | Some("lost") | Some("removed") => {
                             // With --rm the record may already be gone: the event says how it ended.
                             let mut r = result(true, "exit", Some(None));
