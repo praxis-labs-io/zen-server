@@ -477,10 +477,19 @@ pub struct AttachParams {
     #[arg(skip)]
     #[serde(default)]
     pub resumed: bool,
+    /// Its terminal is on the viewer's screen (default true). A hidden viewer
+    /// never sets the size; SHOWN frames change it later.
+    #[arg(skip = true)]
+    #[serde(default = "shown_default")]
+    pub shown: bool,
     /// Who is calling (`HC_TERMINAL_ID` inside a terminal): never itself.
     #[arg(skip)]
     #[serde(default)]
     pub caller: Option<String>,
+}
+
+fn shown_default() -> bool {
+    true
 }
 
 #[derive(Serialize, JsonSchema)]

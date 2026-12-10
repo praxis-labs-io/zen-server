@@ -2938,6 +2938,16 @@
           }
         },
         {
+          "description": "Its terminal is on the viewer's screen (default true). A hidden viewer\nnever sets the size; SHOWN frames change it later.",
+          "name": "shown",
+          "required": false,
+          "schema": {
+            "default": true,
+            "description": "Its terminal is on the viewer's screen (default true). A hidden viewer\nnever sets the size; SHOWN frames change it later.",
+            "type": "boolean"
+          }
+        },
+        {
           "description": "The terminal: `t7`, a name, or `machine/t7`.",
           "name": "terminal",
           "required": true,

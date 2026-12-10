@@ -127,7 +127,8 @@ fn display_changes_notify_an_idle_subscribed_program() {
 
     // Omitted foreground facts survive both the update and a leadership change.
     let other = Viewer::attach(&s, &t, 80, 24, json!({"display": {"fg": "#abcdef"}}));
-    v.conn.send(v.channel, wire::FOCUS, &[1]);
+    v.conn.send(v.channel, wire::SHOWN, &[0]);
+    v.conn.send(v.channel, wire::SHOWN, &[1]);
     v.conn.call("terminal.get", json!({"terminal": t}));
     touch(&s, "query");
     let expected = b"\x1b[?997;2n\x1b[?997;1n\x1b[?997;1n\x1b[?997;1n\x1b]10;rgb:0101/0202/0303\x07\x1b]11;rgb:0000/0000/0000\x07\x1b[?997;1n";
@@ -192,13 +193,14 @@ fn size_follows_the_last_active_typing_viewer() {
     a.shows("30 100");
     let mut b = Viewer::attach(&s, &t, 80, 24, json!({}));
     assert_eq!(size(&s, &t), (80, 24));
-    a.conn.send(a.channel, wire::FOCUS, &[1]);
+    a.typed(b"x");
     wait_until("a leads again", || size(&s, &t) == (100, 30));
 
     let observer = Viewer::attach(&s, &t, 50, 10, json!({"observe": true}));
     assert_eq!(size(&s, &t), (100, 30));
     b.conn.send(b.channel, wire::RESIZE, &[90, 0, 20, 0]);
-    wait_until("b resized", || size(&s, &t) == (90, 20));
+    b.typed(b"x");
+    wait_until("b resized and typed", || size(&s, &t) == (90, 20));
 
     drop(a);
     drop(b);

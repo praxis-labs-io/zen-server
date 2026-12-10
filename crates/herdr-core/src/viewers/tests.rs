@@ -33,7 +33,15 @@ fn core_with_terminal() -> (Arc<Core>, u32, std::path::PathBuf) {
 }
 
 fn request(observe: bool, resize_notifications: bool, size: (u16, u16)) -> AttachRequest {
-    AttachRequest { observe, resize_notifications, history: 0, size, display: Display::default(), resumed: false }
+    AttachRequest {
+        observe,
+        resize_notifications,
+        history: 0,
+        size,
+        display: Display::default(),
+        resumed: false,
+        shown: true,
+    }
 }
 
 fn widened_after_attach(core: &Core, id: u32, observe: bool, size: (u16, u16)) -> String {
@@ -157,4 +165,76 @@ fn a_writer_with_no_repaint_waiting_does_not_wait_for_the_state_lock() {
     assert_eq!(waited, Ok(()));
     drop(core);
     let _ = std::fs::remove_dir_all(root);
+}
+
+fn attach_at(core: &Core, id: u32, size: (u16, u16), shown: bool) -> (Arc<Conn>, u32) {
+    let conn = Arc::new(Conn::default());
+    let channel = core.attach(&conn, id, AttachRequest { shown, ..request(false, false, size) }).unwrap();
+    (conn, channel)
+}
+
+fn size_of(core: &Core, id: u32) -> (u16, u16) {
+    let st = core.lock();
+    let t = &st.reg.terminals[&id];
+    assert_eq!(st.screens[&id].size(), (t.cols, t.rows), "the screen and the record agree");
+    (t.cols, t.rows)
+}
+
+#[test]
+fn a_hidden_viewer_never_sets_the_size() {
+    let (core, id, root) = core_with_terminal();
+    let (shows, shown) = attach_at(&core, id, (142, 44), true);
+    let (hides, hidden) = attach_at(&core, id, (168, 45), false);
+    assert_eq!(size_of(&core, id), (142, 44), "attaching hidden");
+    core.viewer_resize(&hides, hidden, 170, 46);
+    core.viewer_focus(&hides, hidden, true);
+    core.viewer_input(&hides, hidden, b"x", false);
+    assert_eq!(size_of(&core, id), (142, 44), "resized, focused and typed into while hidden");
+    core.viewer_input(&shows, shown, b"x", false);
+    core.viewer_shown(&hides, hidden, true);
+    assert_eq!(size_of(&core, id), (142, 44), "shown, but the other typed last");
+    drop(core);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_shown_viewer_typed_into_last_sets_the_size() {
+    let (core, id, root) = core_with_terminal();
+    let (a, ach) = attach_at(&core, id, (100, 30), true);
+    let (b, bch) = attach_at(&core, id, (80, 24), true);
+    assert_eq!(size_of(&core, id), (80, 24), "with no typing, the one shown last");
+    core.viewer_input(&a, ach, b"a", false);
+    assert_eq!(size_of(&core, id), (100, 30), "a typed");
+    core.viewer_resize(&b, bch, 90, 20);
+    core.viewer_focus(&b, bch, true);
+    core.viewer_input(&b, bch, b"\x1b[0n", true);
+    assert_eq!(size_of(&core, id), (100, 30), "b resized, focused and answered a query, but a typed last");
+    core.viewer_input(&b, bch, b"b", false);
+    assert_eq!(size_of(&core, id), (90, 20), "b typed");
+    core.viewer_input(&a, ach, b"a", false);
+    assert_eq!(size_of(&core, id), (100, 30), "a typed again");
+    core.viewer_resize(&a, ach, 110, 35);
+    assert_eq!(size_of(&core, id), (110, 35), "the leader resized");
+    drop(core);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_terminal_no_viewer_shows_keeps_its_size() {
+    let (core, id, root) = core_with_terminal();
+    let (a, ach) = attach_at(&core, id, (100, 30), true);
+    let (b, bch) = attach_at(&core, id, (80, 24), false);
+    core.viewer_input(&a, ach, b"a", false);
+    core.viewer_shown(&a, ach, false);
+    assert_eq!(size_of(&core, id), (100, 30), "hidden where it was sized, with another hidden viewer");
+    core.viewer_resize(&b, bch, 90, 20);
+    assert_eq!(size_of(&core, id), (100, 30), "the other hidden viewer resized");
+    core.viewer_shown(&b, bch, true);
+    assert_eq!(size_of(&core, id), (90, 20), "the only shown viewer leads");
+    core.detach(&b, Some(bch));
+    assert_eq!(size_of(&core, id), (90, 20), "the shown one left, a hidden one stays");
+    core.detach(&a, Some(ach));
+    assert_eq!(size_of(&core, id), core.headless(), "no viewer: headless");
+    drop(core);
+    std::fs::remove_dir_all(root).unwrap();
 }

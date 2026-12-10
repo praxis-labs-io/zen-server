@@ -32,7 +32,7 @@ pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
         .collect();
     // Resumed viewers tie there; the last attached wins unless another viewer stayed active.
     waiting.sort_by_key(|(_, active_at)| *active_at);
-    for (key @ (_, here), was_active_at) in waiting {
+    for (key @ (_, here), _) in waiting {
         let Some(r) = core.lock().relayed.get(&key).cloned() else { continue };
         // The screen is painted again; the viewer already has its history.
         let mut params = r.params.clone();
@@ -63,14 +63,6 @@ pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
                 let there = there as u32;
                 let terminal =
                     reply.as_ref().and_then(|r| r["terminal"]["address"].as_str()).unwrap_or(&current.terminal);
-                let missed = current.active_at != was_active_at;
-                let newer = missed
-                    && st.relayed.values().any(|v| {
-                        Arc::ptr_eq(&v.line, &line)
-                            && v.terminal == terminal
-                            && v.params["observe"] != true
-                            && v.active_at > current.active_at
-                    });
                 let terminal = terminal.to_owned();
                 let current = st.relayed.get_mut(&key).expect("still attached");
                 current.line = line.clone();
@@ -78,11 +70,13 @@ pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
                 current.terminal = terminal;
                 current.size_pending =
                     current.params["cols"] != r.params["cols"] || current.params["rows"] != r.params["rows"];
-                // A resize also claims size control. Replay only missed activity,
-                // and leave a newer viewer on the same terminal in control.
-                if !newer && (missed || current.size_pending) {
+                if current.size_pending {
                     resend_size(current);
                     current.size_pending = false;
+                }
+                if current.params["shown"] != r.params["shown"] {
+                    let shown = current.params["shown"] != false;
+                    let _ = line.frames.send(wire::encode(there, wire::SHOWN, &[shown as u8]));
                 }
                 if current.params["display"] != r.params["display"] {
                     let _ = line.frames.send(wire::encode(
@@ -187,9 +181,7 @@ pub fn relay_in(core: &Core, conn: &Arc<Conn>, here: u32, kind: u8, payload: &[u
     let mut st = core.lock();
     let Some(r) = st.relayed.get_mut(&(conn_key(conn), here)) else { return false };
     let resize = kind == wire::RESIZE && payload.len() == 4;
-    if r.params["observe"] != true
-        && (kind == wire::DATA || resize || (kind == wire::FOCUS && payload.first() == Some(&1)))
-    {
+    if r.params["observe"] != true && (kind == wire::DATA || (kind == wire::SHOWN && payload.first() == Some(&1))) {
         r.active_at = Instant::now();
         if r.size_pending && !resize {
             resend_size(r);
@@ -201,6 +193,8 @@ pub fn relay_in(core: &Core, conn: &Arc<Conn>, here: u32, kind: u8, payload: &[u
         r.params["cols"] = u16::from_le_bytes([payload[0], payload[1]]).into();
         r.params["rows"] = u16::from_le_bytes([payload[2], payload[3]]).into();
         r.size_pending = false;
+    } else if kind == wire::SHOWN {
+        r.params["shown"] = (payload.first() == Some(&1)).into();
     } else if kind == wire::FACTS
         && let Ok(display) = serde_json::from_slice::<Value>(payload)
     {
