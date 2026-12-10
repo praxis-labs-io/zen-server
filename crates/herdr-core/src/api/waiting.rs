@@ -26,8 +26,7 @@ pub(super) async fn terminal_wait(core: Ctx<'_>, p: WaitParams) -> Result<WaitRe
     // Else its launch task, until that task is done: idle before it is startup idle.
     let key = p.caller.clone().filter(|_| bare).map(|c| (c, id));
     let after_turn = key.as_ref().and_then(|k| core.lock().last_send.get(k).copied());
-    let first_task =
-        after_turn.is_none() && bare && core.lock().reg.terminals.get(&id).is_some_and(|t| t.first_task_turn.is_some());
+    let first_task = after_turn.is_none() && bare;
     let spec = WaitSpec { output: p.output, timeout, after_turn, first_task, from_start: p.from_start };
     let r = watched(core, p.caller.clone(), id, spec).await;
     if r.ended

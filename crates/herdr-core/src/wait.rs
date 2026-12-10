@@ -17,7 +17,8 @@ pub struct WaitSpec {
     pub timeout: Duration,
     /// End at once if this turn already ended (a wait right after a send).
     pub after_turn: Option<u64>,
-    /// Ends when the terminal's launch task is done, as the children modes judge it, not on its startup words.
+    /// While the terminal's launch task is pending as the wait registers, ends when that task is done, as the
+    /// children modes judge it, not on its startup words.
     pub first_task: bool,
     /// With `output`: also match what the program printed before the wait
     /// began: its screen and kept history, and the last 64 KiB it printed.
@@ -175,7 +176,8 @@ impl Core {
         let Some(start) = start.filter(|t| t.is_live() && !t.program_lost()) else {
             return result(true, "exit", None);
         };
-        if spec.after_turn.is_some_and(|k| start.turn > k) || (spec.first_task && start.first_task_turn.is_none()) {
+        let first_task = spec.first_task && start.first_task_turn.is_some();
+        if spec.after_turn.is_some_and(|k| start.turn > k) {
             return result(true, "status", None);
         }
         if spec.output.as_deref().is_some_and(|needle| seen.contains(needle)) {
@@ -185,7 +187,7 @@ impl Core {
         // is working until it exits. Not after a send whose turn hasn't started:
         // idle then is the old turn's word.
         let now = start.status.as_ref().map(|s| s.state.as_str());
-        let pending = (spec.after_turn.is_some() || spec.first_task) && !stuck(now);
+        let pending = (spec.after_turn.is_some() || first_task) && !stuck(now);
         let already =
             if spec.output.is_some() { stuck(now) } else { start.reported && !pending && ends(Some("working"), now) };
         if already {
@@ -216,7 +218,7 @@ impl Core {
                             let new = event["data"]["status"]["state"].as_str().map(String::from);
                             let stop = if spec.output.is_some() {
                                 stuck(new.as_deref())
-                            } else if spec.first_task {
+                            } else if first_task {
                                 task_done(&event["data"], new.as_deref())
                             } else {
                                 ends(prev.as_deref(), new.as_deref())
@@ -226,7 +228,7 @@ impl Core {
                             }
                             prev = new;
                         }
-                        Some("turn") if spec.first_task => {
+                        Some("turn") if first_task => {
                             let word = event["data"]["state"].as_str().map(String::from);
                             if task_done(&event["data"], word.as_deref()) && !(word.is_none() && gone()) {
                                 return result(true, "status", Some(word));

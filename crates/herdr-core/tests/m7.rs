@@ -295,20 +295,26 @@ fn a_wait_on_one_terminal_waits_for_its_sent_first_task_not_startup_idle() {
         let r = s.json(&["run", "--bg", "--parent", &parent, "--task", "first task", "--", &command]);
         assert_eq!(r["first_message"]["sent"], true, "{r}");
         let child = r["address"].as_str().unwrap().to_string();
-        let wait = |timeout: &str| {
+        let wait_cmd = |timeout: &str| {
             let mut cmd = s.cmd();
             if caller {
                 cmd.env("HC_TERMINAL_ID", &parent);
             } else {
                 cmd.env_remove("HC_TERMINAL_ID");
             }
-            let out = cmd.args(["--json", "wait", &child, "--timeout", timeout]).output().unwrap();
-            serde_json::from_slice::<Value>(&out.stdout).unwrap()
+            cmd.args(["--json", "wait", &child, "--timeout", timeout]);
+            cmd
         };
+        let answer =
+            |mut cmd: std::process::Command| serde_json::from_slice::<Value>(&cmd.output().unwrap().stdout).unwrap();
+        let wait = |timeout: &str| answer(wait_cmd(timeout));
         let r = wait("0.1");
         assert_eq!(r["reason"], "timeout", "caller {caller}: startup {startup} is not the task's end: {r}");
+        let held = wait_cmd("5");
+        let waiting = std::thread::spawn(move || answer(held));
+        std::thread::sleep(Duration::from_millis(300));
         std::fs::write(&gate, "").unwrap();
-        let r = wait("5");
+        let r = waiting.join().unwrap();
         assert_eq!(r["reason"], "status", "caller {caller}: {r}");
         assert_eq!(r["status"], "done", "{r}");
         assert_eq!(wait("0.1")["reason"], "status", "caller {caller}: a finished task leaves nothing to wait for");
