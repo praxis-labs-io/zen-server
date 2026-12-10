@@ -101,8 +101,8 @@ pub struct State {
     pub afar_notes: HashMap<u32, Vec<String>>,
     /// Provisional callback grants: (parent, machine) -> (runs pending, keep after failure).
     pub afar_runs: HashMap<(u32, String), (usize, bool)>,
-    /// What a machine must hear once its line is back (a parent here finished), kept across restarts.
-    pub machine_outbox: HashMap<String, Vec<serde_json::Value>>,
+    /// By machine id: `$/orphaned` params it has not answered yet (a parent here finished).
+    pub orphan_notices: HashMap<String, Vec<serde_json::Value>>,
     /// When each holder was last reconnected to after our reading of it failed.
     pub relinked: HashMap<String, Instant>,
     /// The next relink's deadline, and where its watchdog reports whether it cut the link.
@@ -192,7 +192,7 @@ impl Core {
         std::fs::create_dir_all(paths.state.join("screens"))?;
         let machines = read_state(&paths.state.join("machines.json"))?;
         let peers = read_state(&paths.state.join("peers.json"))?;
-        let machine_outbox = read_state(&paths.state.join("machine_outbox.json"))?;
+        let orphan_notices = read_state(&paths.state.join("orphan_notices.json"))?;
         let (jobs, jobs_rx) = tokio::sync::mpsc::unbounded_channel();
         let core = Arc::new(Core {
             info,
@@ -202,7 +202,7 @@ impl Core {
             restart: Default::default(),
             registry_writer: RegistryWriter::new(paths.state.join("terminals.json"))?,
             paths,
-            state: Mutex::new(State { reg, docs, machines, peers, machine_outbox, ..Default::default() }),
+            state: Mutex::new(State { reg, docs, machines, peers, orphan_notices, ..Default::default() }),
             changed: Notify::new(),
             jobs,
             jobs_rx: Mutex::new(Some(jobs_rx)),

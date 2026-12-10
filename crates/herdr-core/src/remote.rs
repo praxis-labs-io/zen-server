@@ -377,11 +377,8 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
     {
         let mut st = core.lock();
         set_line(core, &mut st, &m.id, LineState::Connected(line.clone()));
-        if let Some(messages) = st.machine_outbox.remove(&m.id) {
-            for message in messages {
-                line.message(&message);
-            }
-            save_machine_outbox(core, &st);
+        if st.orphan_notices.contains_key(&m.id) {
+            tokio::spawn(deliver_orphan_notices(core.clone(), m.id.clone(), line.clone()));
         }
     }
     tokio::spawn(reattach(core.clone(), m.clone(), line.clone()));
@@ -649,25 +646,58 @@ pub fn tell_peer(core: &Core, st: &mut State, parent: &str, notes: &[String]) {
 }
 
 /// A parent here finished: machines it started work on end its children that
-/// asked to die with it (once the line is back, if it is down).
+/// asked to die with it. The notice is kept on disk until each machine answers
+/// it; [`send_orphan_notices`] sends it.
 pub fn orphaned_afar(core: &Core, st: &mut State, parent: u32) {
     let afar = st.reg.terminals.get(&parent).map(|t| t.afar.clone()).unwrap_or_default();
-    let message = json!({"jsonrpc": "2.0", "method": "$/orphaned", "params": {"parent": format!("{}/{}", core.info.id, crate::terminals::address(parent))}});
+    if afar.is_empty() {
+        return;
+    }
+    let notice = json!({"parent": format!("{}/{}", core.info.id, crate::terminals::address(parent))});
     for id in afar {
-        match st.lines.get(&id) {
-            Some(LineState::Connected(line)) => line.message(&message),
-            _ => {
-                st.machine_outbox.entry(id).or_default().push(message.clone());
-                save_machine_outbox(core, st);
-            }
+        st.orphan_notices.entry(id).or_default().push(notice.clone());
+    }
+    save_orphan_notices(core, st);
+}
+
+/// Sends the kept parent-finished notices to every connected machine.
+pub fn send_orphan_notices(core: &Arc<Core>) {
+    let st = core.lock();
+    for id in st.orphan_notices.keys() {
+        if let Some(LineState::Connected(line)) = st.lines.get(id) {
+            tokio::spawn(deliver_orphan_notices(core.clone(), id.clone(), line.clone()));
         }
     }
 }
 
-fn save_machine_outbox(core: &Core, st: &State) {
-    let bytes = serde_json::to_vec(&st.machine_outbox).expect("outbox serializes");
-    if let Err(e) = crate::paths::write_atomic(&core.paths.state.join("machine_outbox.json"), &bytes) {
-        crate::log::line(format_args!("core: cannot save the machines' outbox: {e}"));
+/// Each notice is forgotten once the machine answers it; one the line lost
+/// waits for the next connection.
+async fn deliver_orphan_notices(core: Arc<Core>, id: String, line: Arc<Line>) {
+    let (name, notices) = {
+        let st = core.lock();
+        let name = st.machines.iter().find(|m| m.id == id).map_or_else(|| id.clone(), |m| m.name.clone());
+        (name, st.orphan_notices.get(&id).cloned().unwrap_or_default())
+    };
+    for notice in notices {
+        let answer = line.call(&name, "$/orphaned", notice.clone(), Duration::from_secs(30)).await;
+        if answer.as_ref().is_err_and(|e| e.kind == "unavailable") {
+            return;
+        }
+        let mut st = core.lock();
+        if let Some(kept) = st.orphan_notices.get_mut(&id) {
+            kept.retain(|n| *n != notice);
+            if kept.is_empty() {
+                st.orphan_notices.remove(&id);
+            }
+        }
+        save_orphan_notices(&core, &st);
+    }
+}
+
+fn save_orphan_notices(core: &Core, st: &State) {
+    let bytes = serde_json::to_vec(&st.orphan_notices).expect("notices serialize");
+    if let Err(e) = crate::paths::write_atomic(&core.paths.state.join("orphan_notices.json"), &bytes) {
+        crate::log::line(format_args!("core: cannot save the parent-finished notices: {e}"));
     }
 }
 
