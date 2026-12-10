@@ -25,6 +25,9 @@ fn session() -> Session {
     s
 }
 
+/// Time for a waited send to take its place in line. The core shows no held send to wait on.
+const PLACED: Duration = Duration::from_millis(300);
+
 /// An agent that reports `state`, then prints each byte it reads in hex; once
 /// the file `after` appears in the session root, it reports `then`.
 fn agent(s: &Session, extra: &[&str], state: &str, after: Option<(&str, &str)>) -> String {
@@ -110,7 +113,7 @@ fn a_held_send_typed_before_its_timeout_answers_as_sent() {
     let mut conn = s.connect();
     let held = json!({"terminal": t, "text": "x", "queue": true, "wait": true, "timeout": 1.5});
     let waiting = std::thread::spawn(move || conn.call(1, "terminal.send", held));
-    std::thread::sleep(Duration::from_millis(300));
+    std::thread::sleep(PLACED);
     person.typed(b"\r");
     wait_until("x goes in", || read(&s, &t)[3..] == ["0d", "78", "0d"]);
     let reply = waiting.join().unwrap();
@@ -183,7 +186,8 @@ fn a_held_send_is_dropped_when_its_agent_stays_blocked() {
     let s = session();
     let t = agent(&s, &[], "idle", Some(("block", "blocked:kind=permission")));
     let mut person = Viewer::attach(&s, &t, 80, 24, json!({}));
-    person.typed(b"\x1b[A");
+    person.typed(b"hey");
+    wait_until("the draft", || read(&s, &t).len() == 3);
     assert_eq!(queue(&s, &t, "x", &[])["queued"], true);
     let waiting = {
         let mut conn = s.connect();
@@ -192,13 +196,12 @@ fn a_held_send_is_dropped_when_its_agent_stays_blocked() {
             conn.call(1, "terminal.send", json!({"terminal": t, "text": "z", "queue": true, "wait": true}))
         })
     };
-    std::thread::sleep(Duration::from_millis(200));
+    std::thread::sleep(PLACED);
     touch(&s, "block");
     let reply = waiting.join().unwrap();
     assert_eq!(reply["error"]["data"]["kind"], "dropped", "{reply}");
-    let log = std::fs::read_to_string(s.root.join("state/herdr-core/test/core.log")).unwrap();
-    assert!(log.contains("dropped: its agent stayed blocked"), "{log}");
-    assert_eq!(read(&s, &t), ["1b", "5b", "41"], "nothing went in");
+    wait_until("x's drop is logged", || s.log("core.log").contains("dropped: its agent stayed blocked"));
+    assert_eq!(read(&s, &t), ["68", "65", "79"], "nothing went in");
 }
 
 #[test]
@@ -211,7 +214,7 @@ fn a_person_pressing_keys_does_not_keep_a_held_send_past_its_blocked_hold() {
     let mut conn = s.connect();
     let held = json!({"terminal": t, "text": "z", "queue": true, "wait": true});
     std::thread::spawn(move || tx.send(conn.call(1, "terminal.send", held)));
-    std::thread::sleep(Duration::from_millis(200));
+    std::thread::sleep(PLACED);
     touch(&s, "block");
     let pressing = Instant::now();
     let reply = loop {
@@ -238,7 +241,7 @@ fn a_held_send_behind_a_childs_report_is_dropped_once_the_block_outlasts_its_hol
     let mut conn = s.connect();
     let behind = json!({"terminal": parent, "text": "z", "queue": true, "wait": true, "timeout": 6});
     let waiting = std::thread::spawn(move || conn.call(1, "terminal.send", behind));
-    std::thread::sleep(Duration::from_millis(200));
+    std::thread::sleep(PLACED);
     touch(&s, "block");
     let reply = waiting.join().unwrap();
     assert_eq!(reply["error"]["data"]["kind"], "dropped", "{reply}");
