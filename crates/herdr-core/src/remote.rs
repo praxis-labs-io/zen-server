@@ -654,10 +654,7 @@ pub fn tell_peer(core: &Core, st: &mut State, parent: &str, notes: &[String]) {
 pub fn peer_address(core: &Core, address: &str) -> Option<String> {
     let (prefix, rest) = address.split_once('/')?;
     let st = core.lock();
-    if prefix == core.info.id
-        || prefix == core.info.name
-        || st.machines.iter().any(|m| m.name == prefix || m.id == prefix)
-    {
+    if prefix == core.info.id || prefix == core.info.name {
         return None;
     }
     st.peers.iter().find(|(id, p)| *id == prefix || p.name == prefix).map(|(_, p)| format!("{}/{rest}", p.name))

@@ -272,6 +272,36 @@ fn waiting_on_children_counts_the_ones_on_other_machines() {
 }
 
 #[test]
+fn waiting_on_children_counts_the_ones_on_a_machine_that_added_this_one_too() {
+    let (rohan, s) = added_each_other();
+    let parent = run(&s, &["sh", "-c", &script(&s, "r state=idle; cat")]);
+    wait_until("the parent reports", || get(&s, &parent)["reported"] == true);
+    let out = s
+        .cmd()
+        .env("HC_TERMINAL_ID", &parent)
+        .args(["--json", "run", "--bg", "--on", "rohan", "--no-notify"])
+        .args(["sh", "-c", &script(&s, "r state=working; w go; r state=idle; sleep 100")])
+        .output()
+        .unwrap();
+    let started: Value =
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
+    let child = started["address"].as_str().unwrap().to_string();
+    touch(&s, "go");
+    wait_until("it stopped there", || get(&rohan, "t1")["status"]["state"] == "idle");
+    let out = s
+        .cmd()
+        .env("HC_TERMINAL_ID", &parent)
+        .args(["--json", "wait", "--children", "any", "--timeout", "5"])
+        .output()
+        .unwrap();
+    let any: Value =
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
+    assert_eq!((&any["ended"], &any["children"][0]["terminal"]), (&json!(true), &json!(child)), "{any}");
+    rohan.json(&["kill", "t1"]);
+    rohan.json(&["machine", "rm", "desk"]);
+}
+
+#[test]
 fn a_child_there_that_reported_to_its_parent_stops_without_a_note() {
     let (rohan, s) = with_rohan_env(&[("HC_QUIET_MS", "0")]);
     let body = "r state=working; w go; r state=done; w again; r state=working; w end; r state=idle; sleep 100";
