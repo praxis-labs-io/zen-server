@@ -892,6 +892,25 @@ fn a_childs_queued_send_from_another_machine_waits_out_its_parents_block() {
 }
 
 #[test]
+fn a_wait_there_from_start_keeps_from_start_after_the_line_was_down() {
+    let (rohan, s) = with_rohan();
+    let body = script(&s, "w go; echo ready-now; sleep 100");
+    s.json(&["run", "--bg", "--on", "rohan", "sh", "-c", &body]);
+    let mut conn = s.connect();
+    let params = json!({"terminal": "rohan/t1", "output": "ready-now", "from_start": true, "timeout": 15});
+    let waited = std::thread::spawn(move || conn.call(1, "terminal.wait", params));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    std::fs::write(s.root.join("down"), "").unwrap();
+    rohan.hc(&["server", "restart"]);
+    wait_until("rohan unreachable", || s.json(&["machine", "ls"])["machines"][0]["state"] == "unreachable");
+    touch(&s, "go");
+    wait_until("printed there", || text(&rohan, "t1").contains("ready-now"));
+    std::fs::remove_file(s.root.join("down")).unwrap();
+    let reply = waited.join().unwrap();
+    assert_eq!(reply["result"]["reason"], "output", "{reply}");
+}
+
+#[test]
 fn a_run_there_waiting_on_output_sees_a_line_printed_while_the_line_was_down() {
     let (rohan, s) = with_rohan();
     let body = script(&s, "w go; echo ready-now; sleep 100");
