@@ -36,18 +36,18 @@ pub struct Held {
 
 impl Held {
     /// `typed`: when the oldest of `bytes` was typed; None when no longer known.
-    fn push(&mut self, typed: Option<Instant>, bytes: &[u8]) {
+    fn push(&mut self, typed: Option<Instant>, frames: &[&[u8]]) {
         match (self.since, typed) {
             (_, None) => self.thrown = true,
             (Some(since), Some(typed)) => self.since = Some(since.min(typed)),
             (None, typed) => self.since = typed,
         }
-        self.thrown |= self.since.is_some_and(|since| since.elapsed() > input_hold())
-            || self.bytes.len() + bytes.len() > wire::MAX_PENDING;
+        let len = self.bytes.len() + frames.iter().map(|f| f.len()).sum::<usize>();
+        self.thrown |= self.since.is_some_and(|since| since.elapsed() > input_hold()) || len > wire::MAX_PENDING;
         if self.thrown {
             self.bytes = Vec::new();
         } else {
-            self.bytes.extend_from_slice(bytes);
+            frames.iter().for_each(|f| self.bytes.extend_from_slice(f));
         }
     }
 
@@ -62,7 +62,7 @@ impl Held {
     fn handed_back(&mut self, frames: Vec<&[u8]>) {
         let typed = self.queued.len().checked_sub(frames.len()).map(|oldest| self.queued[oldest]);
         self.queued.clear();
-        self.push(typed, &frames.concat());
+        self.push(typed, &frames);
     }
 
     /// What to send on reattach, and when its oldest key was typed: nothing once past the cap.
@@ -100,7 +100,8 @@ pub(super) fn hold_unwritten(st: &mut State, line: &Arc<Line>, frames: &[Vec<u8>
 pub(super) const RESIZE_LOST: &str = "resize notifications lost";
 
 /// Viewers left waiting by a dropped line to `m` get their terminal back. Keys
-/// held meanwhile go out under the core lock relay_in takes, ahead of later keys.
+/// held meanwhile go out under the core lock relay_in takes, ahead of later keys,
+/// and only to the terminal they were typed for: a name can find another one.
 pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
     let mut waiting: Vec<_> = core
         .lock()
@@ -141,13 +142,16 @@ pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
         match reply.as_ref().and_then(|reply| reply["channel"].as_u64()) {
             Some(there) => {
                 let there = there as u32;
-                let terminal =
-                    reply.as_ref().and_then(|r| r["terminal"]["address"].as_str()).unwrap_or(&current.terminal);
-                let terminal = terminal.to_owned();
+                let address = reply.as_ref().and_then(|r| r["terminal"]["address"].as_str());
+                let same_terminal = address == Some(current.terminal.as_str());
+                let terminal = address.unwrap_or(&current.terminal).to_owned();
                 let current = st.relayed.get_mut(&key).expect("still attached");
                 current.line = line.clone();
                 current.there = there;
                 current.terminal = terminal;
+                if !same_terminal {
+                    current.held = Held::default();
+                }
                 if current.params["cols"] != r.params["cols"] || current.params["rows"] != r.params["rows"] {
                     resend_size(current);
                 }
@@ -270,7 +274,7 @@ pub fn relay_in(core: &Core, conn: &Arc<Conn>, here: u32, kind: u8, payload: &[u
     let forwarded = r.line.frames.send(wire::encode(r.there, kind, payload)).is_ok();
     match (kind, forwarded) {
         (wire::DATA, true) => r.held.queued(Instant::now()),
-        (wire::DATA, false) => r.held.push(Some(Instant::now()), payload),
+        (wire::DATA, false) => r.held.push(Some(Instant::now()), &[payload]),
         _ => {}
     }
     if r.params["observe"] != true {

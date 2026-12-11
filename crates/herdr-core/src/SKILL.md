@@ -243,6 +243,12 @@ every 10 minutes); `hc machine login <name>` in a terminal reconnects now.
 An app with no terminal passes `--askpass` to `machine add` or `machine login`:
 ssh then asks through its `SSH_ASKPASS` program.
 
+An attached terminal on a machine whose line drops stays open and comes back by
+itself. Keys typed into it meanwhile are sent in order if it is attached again
+within 5 seconds of the first one, else dropped with everything typed until
+then. `hc send` is never held: it fails while the line is down, and one cut off
+mid-send may have landed, so read the terminal before sending again.
+
 On Windows, `hc server status` never starts a core. If elevated SSH startup
 would block the same user's desktop session, open Herdr on that Windows
 machine or run `hc server start` in a normal desktop terminal, then reconnect.
