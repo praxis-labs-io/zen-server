@@ -56,7 +56,7 @@ impl Config {
     pub fn shell(&self) -> Result<Vec<String>, RpcError> {
         match &self.shell {
             None => Ok(match self.host_shell.as_deref() {
-                Some([program]) => crate::platform::login_shell(program.clone()),
+                Some([program]) => own_flags(program),
                 Some(argv) => argv.to_vec(),
                 None => crate::platform::own_shell(),
             }),
@@ -97,6 +97,11 @@ pub fn load(path: &Path) -> Result<Config, RpcError> {
     Ok(config)
 }
 
+/// `program` started with the flags this machine starts its own shell with.
+fn own_flags(program: &str) -> Vec<String> {
+    std::iter::once(program.to_string()).chain(crate::platform::own_shell().into_iter().skip(1)).collect()
+}
+
 /// The host app's config, under the config home beside ours (`path` is our config file).
 /// None when the build names no host app config or it can't be read.
 pub fn host_config(path: &Path) -> Option<String> {
@@ -108,9 +113,11 @@ pub fn host_config(path: &Path) -> Option<String> {
 }
 
 /// A host app config's `key = value` lines in order, trimmed, as the app reads them: a `#` at the
-/// start of a line or after a space, outside quotes, starts a comment.
+/// start of a line or after a space, outside quotes, starts a comment, and a leading BOM is dropped.
 pub fn host_entries(text: &str) -> impl Iterator<Item = (&str, &str)> {
-    text.split(is_line_end)
+    text.strip_prefix('\u{FEFF}')
+        .unwrap_or(text)
+        .split(is_line_end)
         .filter_map(|line| without_comment(line).split_once('='))
         .map(|(key, value)| (key.trim(), value.trim()))
 }
@@ -203,6 +210,7 @@ mod tests {
     #[test]
     fn the_host_shell_key_is_read_as_the_app_reads_it_and_a_missing_shell_falls_back_to_it() {
         assert_eq!(host_shell_in(""), None);
+        assert_eq!(host_shell_in("\u{FEFF}shell = nu"), Some(vec!["nu".into()]), "a BOM is not part of the key");
         assert_eq!(host_shell_in("shell-args = -i"), None, "arguments alone name no shell");
         assert_eq!(
             host_shell_in("shell = /opt/bin/fish\nshell = \nfont-size = 13"),
@@ -225,7 +233,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(with(&["nu", "-l"]).shell().unwrap(), ["nu", "-l"]);
-        assert_eq!(with(&["fish"]).shell().unwrap(), crate::platform::login_shell("fish".into()));
+        assert_eq!(with(&["fish"]).shell().unwrap(), own_flags("fish"));
         let own = Config { shell: Some(vec!["sh".into()]), ..with(&["fish"]) };
         assert_eq!(own.shell().unwrap(), ["sh"], "our own shell setting wins");
         assert_eq!(Config::default().shell().unwrap(), crate::platform::own_shell());
