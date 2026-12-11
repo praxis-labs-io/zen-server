@@ -166,5 +166,8 @@ which holds up everything else on its connection and gives up after `machine_tim
 Once a machine is added, core retries a lost connection. If SSH authentication fails,
 it shows `needs_login` and retries after 2 minutes, then 5 minutes, then every 10 minutes.
 Run `hc machine login box` in a terminal to log in and reconnect immediately.
-A successful connection resets these delays. Reattach after it returns.
+A successful connection resets these delays. A terminal attached from here stays open while the connection is down
+and comes back by itself. Keys typed into it meanwhile are sent, in order, if it is attached again within 5 seconds of the first one.
+Past that they are dropped, with everything typed until it is attached again, so a half-typed command never runs.
+Keys typed after a connection goes silent, before core gives it up after `machine_timeout`, are still lost.
 To forget the connection here, use `hc machine rm box`. That does not stop its remote terminals.

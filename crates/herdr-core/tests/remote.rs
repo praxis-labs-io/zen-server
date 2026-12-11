@@ -449,7 +449,7 @@ fn a_viewer_there_keeps_up_past_one_window_of_output() {
 }
 
 #[test]
-fn a_viewer_rides_out_a_dropped_line_without_reattaching() {
+fn a_viewer_rides_out_a_dropped_line_and_keys_typed_meanwhile_arrive_once_in_order() {
     let (rohan, s) = with_rohan();
     let t = run(&s, &["--on", "rohan", "sh", "-c", "echo ready; while read l; do echo got-$l; done"]);
     let mut v = Viewer::attach(&s, &t, 100, 30, json!({}));
@@ -459,15 +459,37 @@ fn a_viewer_rides_out_a_dropped_line_without_reattaching() {
     wait_until("rohan unreachable", || s.json(&["machine", "ls"])["machines"][0]["state"] == "unreachable");
     v.shows("lost"); // the viewer hears it, and stays open
     assert!(v.closed.is_none(), "the stream stays open while the line is down");
+    v.typed(b"held\r");
     std::fs::remove_file(s.root.join("down")).unwrap();
-    // A live machine line does not mean this viewer has been reattached yet.
-    // Probe until input reaches the program through this viewer's stream.
+    wait_until("rohan back", || s.json(&["machine", "ls"])["machines"][0]["state"] == "connected");
+    v.typed(b"after\r");
+    v.shows("got-after");
+    v.typed(b"later\r");
+    v.shows("got-later"); // same viewer, typing and output both ways again
+    let screen = text(&rohan, "t1");
+    let got: Vec<&str> = screen.lines().filter(|l| l.starts_with("got-")).collect();
+    assert_eq!(got, ["got-held", "got-after", "got-later"], "{screen}");
+}
+
+#[test]
+fn keys_held_past_the_cap_never_arrive() {
+    let (rohan, s) = with_rohan_env(&[("HC_INPUT_HOLD_MS", "300")]);
+    let t = run(&s, &["--on", "rohan", "sh", "-c", "echo ready; while read l; do echo got-$l; done"]);
+    let mut v = Viewer::attach(&s, &t, 100, 30, json!({}));
+    v.shows("ready");
+    std::fs::write(s.root.join("down"), "").unwrap();
+    rohan.hc(&["server", "restart"]);
+    wait_until("rohan unreachable", || s.json(&["machine", "ls"])["machines"][0]["state"] == "unreachable");
+    v.typed(b"early\r");
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    v.typed(b"late\r");
+    std::fs::remove_file(s.root.join("down")).unwrap();
     wait_until("the viewer's input back", || {
         v.typed(b"probe\r");
         text(&rohan, "t1").contains("got-probe")
     });
-    v.typed(b"after\r");
-    v.shows("got-after"); // same viewer, typing and output both ways again
+    let screen = text(&rohan, "t1");
+    assert!(!screen.contains("got-early") && !screen.contains("got-late"), "{screen}");
 }
 
 #[test]

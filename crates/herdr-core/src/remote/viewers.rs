@@ -1,6 +1,7 @@
 //! Viewer streams relayed to other cores, including reattachment.
 
 use super::*;
+use std::collections::VecDeque;
 use std::time::Instant;
 
 /// A viewer here on a terminal there. It outlives a dropped line: when the
@@ -18,12 +19,89 @@ pub struct Relayed {
     pub typed_at: Option<Instant>,
     /// When it last came on screen here.
     pub shown_at: Instant,
+    pub held: Held,
+}
+
+/// Keys typed into a relayed viewer while its line is down. Sent when it is
+/// attached again within the cap of the first; past it, thrown away with
+/// everything typed until then, so a half-typed command never runs.
+#[derive(Clone, Default)]
+pub struct Held {
+    since: Option<Instant>,
+    bytes: Vec<u8>,
+    thrown: bool,
+    /// When each key frame still possibly unwritten on the line was typed, oldest first.
+    queued: VecDeque<Instant>,
+}
+
+impl Held {
+    /// `typed`: when the oldest of `bytes` was typed; None when no longer known.
+    fn push(&mut self, typed: Option<Instant>, frames: &[&[u8]]) {
+        match (self.since, typed) {
+            (_, None) => self.thrown = true,
+            (Some(since), Some(typed)) => self.since = Some(since.min(typed)),
+            (None, typed) => self.since = typed,
+        }
+        let len = self.bytes.len() + frames.iter().map(|f| f.len()).sum::<usize>();
+        self.thrown |= self.since.is_some_and(|since| since.elapsed() > input_hold()) || len > wire::MAX_PENDING;
+        if self.thrown {
+            self.bytes = Vec::new();
+        } else {
+            frames.iter().for_each(|f| self.bytes.extend_from_slice(f));
+        }
+    }
+
+    fn queued(&mut self, typed: Instant) {
+        self.queued.push_back(typed);
+        while self.queued.front().is_some_and(|at| at.elapsed() > input_hold()) {
+            self.queued.pop_front();
+        }
+    }
+
+    /// The line never wrote the last `frames` this viewer queued on it.
+    fn handed_back(&mut self, frames: Vec<&[u8]>) {
+        let typed = self.queued.len().checked_sub(frames.len()).map(|oldest| self.queued[oldest]);
+        self.queued.clear();
+        self.push(typed, &frames);
+    }
+
+    /// What to send on reattach, and when its oldest key was typed: nothing once past the cap.
+    pub(super) fn take(&mut self) -> Option<(Instant, Vec<u8>)> {
+        let held = std::mem::take(self);
+        let since = held.since.filter(|since| !held.thrown && since.elapsed() <= input_hold())?;
+        Some((since, held.bytes))
+    }
+}
+
+/// Long enough for a line that drops and comes straight back; past it the
+/// person has seen Not Connected, and what they typed is no longer one intent.
+fn input_hold() -> Duration {
+    crate::input::env_ms("HC_INPUT_HOLD_MS", 5000)
+}
+
+/// Frames a dead line never wrote: the keys among them wait for their viewer's reattach.
+pub(super) fn hold_unwritten(st: &mut State, line: &Arc<Line>, frames: &[Vec<u8>]) {
+    let mut keys: HashMap<(usize, u32), Vec<&[u8]>> = HashMap::new();
+    for frame in frames {
+        let Some(header) = frame.first_chunk::<{ wire::HEADER }>() else { continue };
+        let Ok((there, wire::DATA, _)) = wire::decode_header(header) else { continue };
+        if let Some((key, _)) = st.relayed.iter().find(|(_, r)| r.there == there && Arc::ptr_eq(&r.line, line)) {
+            keys.entry(*key).or_default().push(&frame[wire::HEADER..]);
+        }
+    }
+    for (key, frames) in keys {
+        if let Some(r) = st.relayed.get_mut(&key) {
+            r.held.handed_back(frames);
+        }
+    }
 }
 
 /// Why an opted-in stream was refused: a hop on the way lost resize support.
 pub(super) const RESIZE_LOST: &str = "resize notifications lost";
 
-/// Viewers left waiting by a dropped line to `m` get their terminal back.
+/// Viewers left waiting by a dropped line to `m` get their terminal back. Keys
+/// held meanwhile go out under the core lock relay_in takes, ahead of later keys,
+/// and only to the terminal they were typed for: a name can find another one.
 pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
     let mut waiting: Vec<_> = core
         .lock()
@@ -64,13 +142,16 @@ pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
         match reply.as_ref().and_then(|reply| reply["channel"].as_u64()) {
             Some(there) => {
                 let there = there as u32;
-                let terminal =
-                    reply.as_ref().and_then(|r| r["terminal"]["address"].as_str()).unwrap_or(&current.terminal);
-                let terminal = terminal.to_owned();
+                let address = reply.as_ref().and_then(|r| r["terminal"]["address"].as_str());
+                let same_terminal = address == Some(current.terminal.as_str());
+                let terminal = address.unwrap_or(&current.terminal).to_owned();
                 let current = st.relayed.get_mut(&key).expect("still attached");
                 current.line = line.clone();
                 current.there = there;
                 current.terminal = terminal;
+                if !same_terminal {
+                    current.held = Held::default();
+                }
                 if current.params["cols"] != r.params["cols"] || current.params["rows"] != r.params["rows"] {
                     resend_size(current);
                 }
@@ -84,6 +165,17 @@ pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
                         wire::FACTS,
                         current.params["display"].to_string().as_bytes(),
                     ));
+                }
+                let kept = current.held.clone();
+                if let Some((since, held)) = current.held.take().filter(|(_, held)| !held.is_empty()) {
+                    if line.frames.send(wire::encode(there, wire::DATA, &held)).is_ok() {
+                        current.held.queued(since);
+                        if current.params["observe"] != true {
+                            current.typed_at = Some(Instant::now());
+                        }
+                    } else {
+                        current.held = kept;
+                    }
                 }
             }
             None => {
@@ -159,6 +251,7 @@ pub async fn attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Valu
                 params,
                 typed_at: None,
                 shown_at: Instant::now(),
+                held: Held::default(),
             };
             conn.outbox().set_relayed(here, true);
             core.lock().relayed.insert((conn_key(conn), here), viewer);
@@ -182,6 +275,11 @@ pub fn relay_in(core: &Core, conn: &Arc<Conn>, here: u32, kind: u8, payload: &[u
     let Some(r) = st.relayed.get_mut(&(conn_key(conn), here)) else { return false };
     let resize = kind == wire::RESIZE && payload.len() == 4;
     let forwarded = r.line.frames.send(wire::encode(r.there, kind, payload)).is_ok();
+    match (kind, forwarded) {
+        (wire::DATA, true) => r.held.queued(Instant::now()),
+        (wire::DATA, false) => r.held.push(Some(Instant::now()), &[payload]),
+        _ => {}
+    }
     if r.params["observe"] != true {
         if kind == wire::DATA && forwarded {
             r.typed_at = Some(Instant::now());
@@ -221,5 +319,25 @@ pub fn conn_gone(core: &Core, conn: &Arc<Conn>) {
         st.relayed.remove(&(key, here));
         lock(&line.streams).remove(&there);
         let _ = line.frames.send(wire::encode(there, wire::CLOSE, b""));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_handed_back_keep_the_time_they_were_typed() {
+        let stale = Instant::now() - input_hold() - Duration::from_millis(1);
+        let mut held = Held::default();
+        held.queued(stale);
+        held.queued(Instant::now());
+        held.handed_back(vec![b"old", b"new"]);
+        assert!(held.take().is_none(), "a key typed past the cap is not sent, nor anything after it");
+        let mut held = Held::default();
+        held.queued(stale);
+        held.queued(Instant::now());
+        held.handed_back(vec![b"new"]);
+        assert_eq!(held.take().unwrap().1, b"new", "the stale key was written; the fresh one is still sent");
     }
 }

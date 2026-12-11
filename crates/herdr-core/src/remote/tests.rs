@@ -148,6 +148,7 @@ async fn automatic_input_survives_relays_but_not_a_capability_downgrade() {
             Relayed {
                 typed_at: None,
                 shown_at: std::time::Instant::now(),
+                held: Default::default(),
                 automatic_input: true,
                 line: Line::new(old_frames, &json!({"features": ["automatic_input"]})),
                 there: 9,
@@ -216,6 +217,7 @@ async fn reattach_sends_sizes_missed_while_it_waited_and_never_replays_activity(
             Relayed {
                 typed_at: None,
                 shown_at,
+                held: Default::default(),
                 automatic_input: false,
                 line: via.clone(),
                 there: ch,
@@ -262,6 +264,105 @@ async fn reattach_sends_sizes_missed_while_it_waited_and_never_replays_activity(
     );
     drop(core);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn keys_a_dead_line_never_wrote_are_held_ahead_of_keys_typed_after() {
+    let root = crate::test_tmp().join(format!("hc-held-{}", crate::platform::random_hex()));
+    let paths = Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.clone(),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    let conn = Arc::new(Conn::default());
+    let (frames, out) = mpsc::unbounded_channel();
+    let line = Line::new(frames, &json!({}));
+    conn.with(|out| {
+        out.open(8);
+        out.set_relayed(8, true);
+    });
+    core.lock().relayed.insert(
+        (conn_key(&conn), 8),
+        Relayed {
+            typed_at: None,
+            shown_at: std::time::Instant::now(),
+            held: Default::default(),
+            automatic_input: false,
+            line: line.clone(),
+            there: 18,
+            conn: conn.clone(),
+            machine: "away".into(),
+            terminal: "t1".into(),
+            params: json!({"terminal": "t1", "cols": 80, "rows": 24}),
+        },
+    );
+    assert!(relay_in(&core, &conn, 8, wire::DATA, b"a"));
+    assert!(relay_in(&core, &conn, 8, wire::FOCUS, &[1]));
+    assert!(relay_in(&core, &conn, 8, wire::DATA, b"b"));
+    let (stdin, gone) = tokio::io::duplex(64);
+    drop(gone);
+    write_line(core.clone(), Arc::downgrade(&line), stdin, out, Arc::default()).await;
+    assert!(relay_in(&core, &conn, 8, wire::DATA, b"c"));
+    let held = core.lock().relayed.get_mut(&(conn_key(&conn), 8)).unwrap().held.take().unwrap().1;
+    assert_eq!(held, b"abc", "the failed write, the frames queued behind it, then a key typed after");
+    drop(core);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn held_keys_go_only_to_the_terminal_they_were_typed_for() {
+    for (address, sent) in [("t1", true), ("t9", false)] {
+        let root = crate::test_tmp().join(format!("hc-held-to-{}", crate::platform::random_hex()));
+        let paths = Paths {
+            socket: root.join("core.sock"),
+            holder_socket: root.join("holder.sock"),
+            state: root.clone(),
+            config: root.join("config.toml"),
+        };
+        paths.create_dirs().unwrap();
+        let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+        let machine: Machine = serde_json::from_value(json!({
+            "name": "away", "target": "away", "id": "away", "host": "away", "version": "test"
+        }))
+        .unwrap();
+        let conn = Arc::new(Conn::default());
+        let (old_frames, old_rx) = mpsc::unbounded_channel();
+        drop(old_rx);
+        let (frames, mut rx) = mpsc::unbounded_channel();
+        let line = Line::new(frames, &json!({}));
+        conn.with(|out| {
+            out.open(8);
+            out.set_relayed(8, true);
+        });
+        core.lock().relayed.insert(
+            (conn_key(&conn), 8),
+            Relayed {
+                typed_at: None,
+                shown_at: std::time::Instant::now(),
+                held: Default::default(),
+                automatic_input: false,
+                line: Line::new(old_frames, &json!({})),
+                there: 8,
+                conn: conn.clone(),
+                machine: machine.id.clone(),
+                terminal: "t1".into(),
+                params: json!({"terminal": "review", "cols": 80, "rows": 24}),
+            },
+        );
+        assert!(relay_in(&core, &conn, 8, wire::DATA, b"ls\r"));
+        let task = tokio::spawn(reattach(core.clone(), machine, line.clone()));
+        let frame = rx.recv().await.unwrap();
+        let call: Value = serde_json::from_slice(&frame[wire::HEADER..]).unwrap();
+        line.take_reply(json!({"id": call["id"], "result": {"channel": 18, "terminal": {"address": address}}}));
+        task.await.unwrap();
+        let got = rx.try_recv().ok();
+        assert_eq!(got, sent.then(|| wire::encode(18, wire::DATA, b"ls\r")), "reattached to {address}");
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
 
 #[tokio::test]
@@ -353,6 +454,7 @@ async fn failed_reattach_drains_pending_data_before_close() {
         Relayed {
             typed_at: None,
             shown_at: std::time::Instant::now(),
+            held: Default::default(),
             automatic_input: true,
             line: old_line,
             there: 9,
