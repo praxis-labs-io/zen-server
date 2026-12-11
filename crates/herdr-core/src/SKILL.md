@@ -299,7 +299,8 @@ paths start at your current folder. Prefer explicit paths for remote work.
   `%APPDATA%\herdr-core\config.toml`) overrides the shell for new terminals
   and recovery. Each list item is one argument. Without it, a build inside a
   host app takes the `shell` and `shell-args` keys of that app's config, a
-  `shell` with no arguments started with this machine's own shell's flags. Changes apply on the next
+  `shell` with no arguments started as this machine starts its own shell
+  (macOS adds `-l`, Windows adds the folder hook to PowerShell only). Changes apply on the next
   launch; running programs stay running. A missing executable reports
   `spawn_failed`; recovery retries and logs launch errors in `holder.log`.
 - Programs get the login session's environment with the core's terminal identity:

@@ -424,7 +424,11 @@ pub fn exit_signal(status: &std::process::ExitStatus) -> Option<i32> {
 
 /// This machine's own shell, as a person here gets it.
 pub fn own_shell() -> Vec<String> {
-    let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
+    login_shell(std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into()))
+}
+
+/// `shell` started as this machine starts its own shell.
+pub fn login_shell(shell: String) -> Vec<String> {
     if cfg!(target_os = "macos") { vec![shell, "-l".into()] } else { vec![shell] }
 }
 

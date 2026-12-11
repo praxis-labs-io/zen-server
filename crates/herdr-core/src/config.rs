@@ -56,7 +56,7 @@ impl Config {
     pub fn shell(&self) -> Result<Vec<String>, RpcError> {
         match &self.shell {
             None => Ok(match self.host_shell.as_deref() {
-                Some([program]) => own_flags(program),
+                Some([program]) => crate::platform::login_shell(program.clone()),
                 Some(argv) => argv.to_vec(),
                 None => crate::platform::own_shell(),
             }),
@@ -95,11 +95,6 @@ pub fn load(path: &Path) -> Result<Config, RpcError> {
     };
     config.host_shell = host_config(path).and_then(|text| host_shell_in(&text));
     Ok(config)
-}
-
-/// `program` started with the flags this machine starts its own shell with.
-fn own_flags(program: &str) -> Vec<String> {
-    std::iter::once(program.to_string()).chain(crate::platform::own_shell().into_iter().skip(1)).collect()
 }
 
 /// The host app's config, under the config home beside ours (`path` is our config file).
@@ -233,7 +228,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(with(&["nu", "-l"]).shell().unwrap(), ["nu", "-l"]);
-        assert_eq!(with(&["fish"]).shell().unwrap(), own_flags("fish"));
+        assert_eq!(with(&["fish"]).shell().unwrap(), crate::platform::login_shell("fish".into()));
         let own = Config { shell: Some(vec!["sh".into()]), ..with(&["fish"]) };
         assert_eq!(own.shell().unwrap(), ["sh"], "our own shell setting wins");
         assert_eq!(Config::default().shell().unwrap(), crate::platform::own_shell());
