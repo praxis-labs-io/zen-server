@@ -567,3 +567,23 @@ fn a_template_can_override_how_messages_are_submitted() {
     assert_eq!((code, err["error"]["kind"].as_str()), (1, Some("spawn_failed")));
     let _: Value = s.json(&["templates"]);
 }
+
+#[test]
+fn a_child_its_parent_kills_does_not_answer_a_children_wait_already_pending() {
+    let s = session();
+    let parent = s.json(&["run", "--bg", "sleep", "100"])["address"].as_str().unwrap().to_string();
+    let child =
+        s.json(&["run", "--bg", "--rm", "--parent", &parent, "sleep", "100"])["address"].as_str().unwrap().to_string();
+    s.json(&["run", "--bg", "--parent", &parent, "sleep", "100"]);
+    std::thread::scope(|scope| {
+        let pending = scope.spawn(|| wait_children(&s, &parent, "any", "1"));
+        std::thread::sleep(Duration::from_millis(300));
+        let out = s.cmd().env("HC_TERMINAL_ID", &parent).args(["--json", "kill", &child]).output().unwrap();
+        let killed: Value =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
+        assert_eq!(killed["reason"], "killed", "the kill reports what it ended: {killed}");
+        let r = pending.join().unwrap();
+        assert_eq!(r["reason"], "timeout", "the parent's own kill is no news to it: {r}");
+    });
+    assert_eq!(s.err(&["get", &child]).1["error"]["kind"], "not_found", "--rm: gone once it ended");
+}

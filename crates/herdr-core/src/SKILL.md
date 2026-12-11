@@ -186,7 +186,8 @@ hc wait --children any             # several at once: the next one to finish
 `--rm` removes a terminal once it exits and you have its exit code (keep it
 when you still want to `read` its output). `--no-notify` keeps its exit note
 out of your input when you wait for it anyway. Kill and remove helpers you
-started once you have their results: `hc kill <t>; hc rm <t>`.
+started once you have their results: `hc kill <t>; hc rm <t>`. An exit you
+cause with `hc kill` is no news to `hc wait --children any`, even one already running.
 
 `run` times out after 180 seconds by default (`--timeout S`): it prints
 `[hc] still running as t3` and exits 124, but the program keeps running.

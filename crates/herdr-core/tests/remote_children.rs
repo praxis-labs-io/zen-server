@@ -414,3 +414,23 @@ fn a_childs_queued_send_from_another_machine_waits_out_its_parents_block() {
     touch(&s, "answered");
     wait_until("the report goes in", || text(&s, &parent).contains("report"));
 }
+
+#[test]
+fn a_child_on_another_machine_its_parent_kills_does_not_answer_a_children_wait_already_pending() {
+    let (_rohan, s) = with_rohan();
+    let (parent, child) = parent_with_child_on_rohan(&s, &["--no-notify"], "sleep 100");
+    let as_parent = |args: &[&str]| -> Value {
+        let out = s.cmd().env("HC_TERMINAL_ID", &parent).args(args).output().unwrap();
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)))
+    };
+    as_parent(&["--json", "run", "--bg", "--on", "rohan", "--no-notify", "sleep", "100"]);
+    std::thread::scope(|scope| {
+        let pending = scope.spawn(|| as_parent(&["--json", "wait", "--children", "any", "--timeout", "2"]));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        as_parent(&["--json", "kill", &child]);
+        let r = pending.join().unwrap();
+        assert_eq!(r["reason"], "timeout", "the parent's own kill is no news to it: {r}");
+    });
+    let r = as_parent(&["--json", "wait", "--children", "any", "--timeout", "0.2"]);
+    assert_eq!(r["reason"], "timeout", "nor to a later wait: {r}");
+}
