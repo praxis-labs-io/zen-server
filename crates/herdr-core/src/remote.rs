@@ -512,17 +512,19 @@ async fn write_line(
 ) {
     let unwritten = loop {
         let frame = tokio::select! {
+            biased;
+            () = stop.notified() => break None,
             frame = out.recv() => match frame {
                 Some(frame) => frame,
                 None => return,
             },
-            () = stop.notified() => break None,
         };
         tokio::select! {
+            biased;
+            () = stop.notified() => break Some(frame),
             written = stdin.write_all(&frame) => if written.is_err() {
                 break Some(frame);
             },
-            () = stop.notified() => break Some(frame),
         }
     };
     let Some(line) = line.upgrade() else { return };

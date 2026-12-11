@@ -170,6 +170,9 @@ pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
                 if let Some((since, held)) = current.held.take().filter(|(_, held)| !held.is_empty()) {
                     if line.frames.send(wire::encode(there, wire::DATA, &held)).is_ok() {
                         current.held.queued(since);
+                        if current.params["observe"] != true {
+                            current.typed_at = Some(Instant::now());
+                        }
                     } else {
                         current.held = kept;
                     }
