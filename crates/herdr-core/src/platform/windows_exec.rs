@@ -100,6 +100,11 @@ pub fn own_shell() -> Vec<String> {
     vec![exe, "-NoExit".into(), "-Command".into(), PROMPT_HOOK.into()]
 }
 
+/// `shell` started as this machine starts its own shell.
+pub fn login_shell(shell: String) -> Vec<String> {
+    vec![shell]
+}
+
 /// Windows has no display to reach: nothing to drop.
 pub fn drop_unreachable_displays(_env: &mut std::collections::BTreeMap<String, String>) {}
 

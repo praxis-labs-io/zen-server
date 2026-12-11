@@ -212,7 +212,8 @@ JSON carries `keeps_running_after_logout` (true, false, or null when unknown /
 not applicable) and `logout_linger_user`, also in hello and server.status.
 hello, server.status and each machine carry `build`: the commit the build
 was made from, or null when the build names none.
-Each machine also reports `home`, `shell` (its own shell's argv), `os`,
+Each machine also reports `home`, `shell` (its own shell's argv), `configured_shell`
+(its host app config's `shell` key followed by `shell-args`, or null), `os`,
 `arch`, `integration` and `bin`. `integration` is the core's data folder,
 `$XDG_DATA_HOME/herdr-core` or else `~/.local/share/herdr-core`, once
 ghostty's `shell-integration/` is installed in it, else null. hello and
@@ -296,7 +297,9 @@ paths start at your current folder. Prefer explicit paths for remote work.
   are unchanged. Recovery shells use the same rule.
 - `shell = ["nu"]` in `~/.config/herdr-core/config.toml` (Windows:
   `%APPDATA%\herdr-core\config.toml`) overrides the shell for new terminals
-  and recovery. Each list item is one argument. Changes apply on the next
+  and recovery. Each list item is one argument. Without it, a build inside a
+  host app takes the `shell` and `shell-args` keys of that app's config, a
+  `shell` with no arguments started as this machine's own shell is. Changes apply on the next
   launch; running programs stay running. A missing executable reports
   `spawn_failed`; recovery retries and logs launch errors in `holder.log`.
 - Programs get the login session's environment with the core's terminal identity:

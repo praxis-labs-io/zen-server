@@ -450,6 +450,17 @@
               "null"
             ]
           },
+          "configured_shell": {
+            "default": null,
+            "description": "The host app config's `shell` key followed by its `shell-args`, as written there.\nNull when that config names no shell.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "core": {
             "$ref": "#/components/schemas/CoreInfo"
           },
@@ -524,7 +535,7 @@
           },
           "shell": {
             "default": null,
-            "description": "Its own shell's argv, as a terminal run with no argv starts it.",
+            "description": "Its account's own shell's argv, as a terminal run with no argv starts it when no shell is configured.",
             "items": {
               "type": "string"
             },
@@ -726,6 +737,17 @@
               "null"
             ]
           },
+          "configured_shell": {
+            "default": null,
+            "description": "The host app config's `shell` key followed by its `shell-args`, as written there.\nNull when that config names no shell.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "home": {
             "default": null,
             "description": "Its home folder.",
@@ -787,7 +809,7 @@
           },
           "shell": {
             "default": null,
-            "description": "Its own shell's argv, as a terminal run with no argv starts it.",
+            "description": "Its account's own shell's argv, as a terminal run with no argv starts it when no shell is configured.",
             "items": {
               "type": "string"
             },
@@ -865,6 +887,17 @@
               "null"
             ]
           },
+          "configured_shell": {
+            "default": null,
+            "description": "The host app config's `shell` key followed by its `shell-args`, as written there.\nNull when that config names no shell.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "home": {
             "default": null,
             "description": "Its home folder.",
@@ -926,7 +959,7 @@
           },
           "shell": {
             "default": null,
-            "description": "Its own shell's argv, as a terminal run with no argv starts it.",
+            "description": "Its account's own shell's argv, as a terminal run with no argv starts it when no shell is configured.",
             "items": {
               "type": "string"
             },
@@ -1450,6 +1483,17 @@
               "null"
             ]
           },
+          "configured_shell": {
+            "default": null,
+            "description": "The host app config's `shell` key followed by its `shell-args`, as written there.\nNull when that config names no shell.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "core": {
             "$ref": "#/components/schemas/CoreInfo"
           },
@@ -1533,7 +1577,7 @@
           },
           "shell": {
             "default": null,
-            "description": "Its own shell's argv, as a terminal run with no argv starts it.",
+            "description": "Its account's own shell's argv, as a terminal run with no argv starts it when no shell is configured.",
             "items": {
               "type": "string"
             },
