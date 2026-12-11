@@ -35,6 +35,9 @@ pub struct Config {
     /// timeout on top), and to send anything at all before its line is
     /// given up and dialed again (default 30).
     pub machine_timeout: Option<f64>,
+    /// The file this was loaded from, beside which a missing `shell` falls back to the host app config's.
+    #[serde(skip)]
+    pub path: Option<std::path::PathBuf>,
 }
 
 fn seconds<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Duration>, D::Error> {
@@ -51,11 +54,7 @@ fn seconds<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Duration>, D
 
 impl Config {
     pub fn shell(&self) -> Result<Vec<String>, RpcError> {
-        match &self.shell {
-            None => Ok(crate::platform::own_shell()),
-            Some(argv) if argv.first().is_some_and(|exe| !exe.is_empty()) => Ok(argv.clone()),
-            Some(_) => Err(invalid("shell: give an executable and optional arguments, like [\"nu\"]".into())),
-        }
+        shell_from(self.shell.as_deref(), || host_config(self.path.as_deref()?).and_then(|text| host_shell_in(&text)))
     }
 
     pub fn headless(&self) -> Result<(u16, u16), RpcError> {
@@ -80,12 +79,77 @@ fn invalid(message: String) -> RpcError {
     RpcError::new("config", message, format!("fix ~/.config/{}/config.toml", crate::brand::DATA_DIR))
 }
 
-pub fn load(path: &Path) -> Result<Config, RpcError> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => toml::from_str(&text).map_err(|e| invalid(format!("{}: {e}", path.display()))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
-        Err(e) => Err(invalid(format!("{}: {e}", path.display()))),
+fn shell_from(own: Option<&[String]>, host: impl FnOnce() -> Option<Vec<String>>) -> Result<Vec<String>, RpcError> {
+    match own {
+        None => Ok(match host() {
+            Some(argv) if argv.len() == 1 => crate::platform::login_shell(argv[0].clone()),
+            Some(argv) => argv,
+            None => crate::platform::own_shell(),
+        }),
+        Some(argv) if argv.first().is_some_and(|exe| !exe.is_empty()) => Ok(argv.to_vec()),
+        Some(_) => Err(invalid("shell: give an executable and optional arguments, like [\"nu\"]".into())),
     }
+}
+
+pub fn load(path: &Path) -> Result<Config, RpcError> {
+    let mut config: Config = match std::fs::read_to_string(path) {
+        Ok(text) => toml::from_str(&text).map_err(|e| invalid(format!("{}: {e}", path.display())))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
+        Err(e) => return Err(invalid(format!("{}: {e}", path.display()))),
+    };
+    config.path = Some(path.to_path_buf());
+    Ok(config)
+}
+
+/// The host app's config, under the config home beside ours (`path` is our config file).
+/// None when the build names no host app config or it can't be read.
+pub fn host_config(path: &Path) -> Option<String> {
+    let host = crate::brand::HOST_CONFIG;
+    if host.is_empty() {
+        return None;
+    }
+    std::fs::read_to_string(path.parent()?.parent()?.join(host)).ok()
+}
+
+/// A host app config's `key = value` lines in order, trimmed, as the app reads them: a `#` at the
+/// start of a line or after a space, outside quotes, starts a comment, and a leading BOM is dropped.
+pub fn host_entries(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    text.strip_prefix('\u{FEFF}')
+        .unwrap_or(text)
+        .split(is_line_end)
+        .filter_map(|line| without_comment(line).split_once('='))
+        .map(|(key, value)| (key.trim(), value.trim()))
+}
+
+/// The host app config's `shell` key and its `shell-args`, as the app reads them: the last
+/// non-empty `shell` and the last `shell-args`, split on whitespace. None when it names no shell.
+pub fn host_shell_in(text: &str) -> Option<Vec<String>> {
+    let (mut program, mut args) = (None, Vec::new());
+    for (key, value) in host_entries(text) {
+        match key {
+            "shell" if !value.is_empty() => program = Some(value),
+            "shell-args" => args = value.split_whitespace().collect(),
+            _ => {}
+        }
+    }
+    Some(std::iter::once(program?).chain(args).map(String::from).collect())
+}
+
+// Swift's `Character.isNewline`, which the app splits its config on.
+fn is_line_end(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{0B}' | '\u{0C}' | '\u{85}' | '\u{2028}' | '\u{2029}')
+}
+
+fn without_comment(line: &str) -> &str {
+    let (mut after_space, mut in_quotes) = (true, false);
+    for (at, c) in line.char_indices() {
+        in_quotes ^= c == '"';
+        if c == '#' && after_space && !in_quotes {
+            return &line[..at];
+        }
+        after_space = c.is_whitespace();
+    }
+    line
 }
 
 /// Delivery must keep running even while the config is being fixed.
@@ -140,6 +204,35 @@ mod tests {
                 assert!(toml::from_str::<Config>(&format!("{setting} = {value}")).is_err());
             }
         }
+    }
+
+    #[test]
+    fn the_host_shell_key_is_read_as_the_app_reads_it_and_a_missing_shell_falls_back_to_it() {
+        assert_eq!(host_shell_in(""), None);
+        assert_eq!(host_shell_in("\u{FEFF}shell = nu"), Some(vec!["nu".into()]), "a BOM is not part of the key");
+        assert_eq!(host_shell_in("shell-args = -i"), None, "arguments alone name no shell");
+        assert_eq!(
+            host_shell_in("shell = /opt/bin/fish\nshell = \nfont-size = 13"),
+            Some(vec!["/opt/bin/fish".into()])
+        );
+        assert_eq!(
+            host_shell_in("shell = nu # mine\rshell-args = -l   --no-std-lib\u{2028}"),
+            Some(vec!["nu".into(), "-l".into(), "--no-std-lib".into()])
+        );
+        assert_eq!(host_shell_in("shell = nu\nshell-args = -l\nshell-args ="), Some(vec!["nu".into()]));
+        assert_eq!(host_shell_in("# shell = nu\nshell = fish#x"), Some(vec!["fish#x".into()]));
+        assert_eq!(
+            host_shell_in("shell = \"/my #1/sh\" # x"),
+            Some(vec!["\"/my #1/sh\"".into()]),
+            "quotes stay, as the app keeps them"
+        );
+
+        let host = |argv: &[&str]| Some(argv.iter().map(|s| s.to_string()).collect());
+        assert_eq!(shell_from(None, || host(&["nu", "-l"])).unwrap(), ["nu", "-l"]);
+        assert_eq!(shell_from(None, || host(&["fish"])).unwrap(), crate::platform::login_shell("fish".into()));
+        let own = shell_from(Some(&["sh".into()]), || panic!("the host config is read only without our own shell"));
+        assert_eq!(own.unwrap(), ["sh"], "our own shell setting wins");
+        assert_eq!(Config::default().shell().unwrap(), crate::platform::own_shell());
     }
 
     #[test]

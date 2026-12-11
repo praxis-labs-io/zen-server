@@ -237,7 +237,7 @@ async fn hello(core: Ctx<'_>, p: HelloParams) -> Result<HelloResult, RpcError> {
         login_session: core.login_session,
         keeps_running_after_logout,
         logout_linger_user,
-        facts: crate::machines::MachineFacts::here(),
+        facts: crate::machines::MachineFacts::here(&core.paths.config),
     })
 }
 
@@ -273,7 +273,7 @@ async fn server_status(core: Ctx<'_>, _: Empty) -> Result<StatusResult, RpcError
         installed_by: crate::client::installed_by().map(String::from),
         keeps_running_after_logout,
         logout_linger_user,
-        facts: crate::machines::MachineFacts::here(),
+        facts: crate::machines::MachineFacts::here(&core.paths.config),
     })
 }
 

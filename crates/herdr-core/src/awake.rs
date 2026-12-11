@@ -23,36 +23,16 @@ pub struct Battery {
 }
 
 /// `keep-awake-battery-stop` in a host app config: a valid line replaces the
-/// one before it, an invalid one is ignored, `never` means no stop. A `#` at
-/// the start of a line or after a space starts a comment, as the app reads it.
+/// one before it, an invalid one is ignored, `never` means no stop.
 pub fn stop_in(config: &str) -> Option<u8> {
-    config
-        .split(is_line_end)
-        .rev()
-        .filter_map(|line| without_comment(line).split_once('='))
-        .filter(|(key, _)| key.trim() == "keep-awake-battery-stop")
-        .filter_map(|(_, value)| match value.trim().to_ascii_lowercase().as_str() {
+    crate::config::host_entries(config)
+        .filter(|(key, _)| *key == "keep-awake-battery-stop")
+        .filter_map(|(_, value)| match value.to_ascii_lowercase().as_str() {
             "never" => Some(None),
             n => n.parse().ok().filter(|n| STOPS.contains(n)).map(Some),
         })
-        .next()
+        .last()
         .unwrap_or(Some(DEFAULT_STOP))
-}
-
-// Swift's `Character.isNewline`, which the app splits its config on.
-fn is_line_end(c: char) -> bool {
-    matches!(c, '\n' | '\r' | '\u{0B}' | '\u{0C}' | '\u{85}' | '\u{2028}' | '\u{2029}')
-}
-
-fn without_comment(line: &str) -> &str {
-    let mut after_space = true;
-    for (at, c) in line.char_indices() {
-        if c == '#' && after_space {
-            return &line[..at];
-        }
-        after_space = c.is_whitespace();
-    }
-    line
 }
 
 /// The charge when the machine runs on battery below `stop`.
@@ -84,12 +64,7 @@ fn holding(st: &State) -> bool {
 
 /// This machine's stop, from the host app's config beside ours.
 pub fn stop(core: &Core) -> Option<u8> {
-    let host = crate::brand::HOST_CONFIG;
-    if host.is_empty() {
-        return Some(DEFAULT_STOP);
-    }
-    let Some(home) = core.paths.config.parent().and_then(|p| p.parent()) else { return Some(DEFAULT_STOP) };
-    std::fs::read_to_string(home.join(host)).map_or(Some(DEFAULT_STOP), |text| stop_in(&text))
+    crate::config::host_config(&core.paths.config).map_or(Some(DEFAULT_STOP), |text| stop_in(&text))
 }
 
 /// `HC_BATTERY` names a file holding the charge on battery (tests); a missing file is on power.

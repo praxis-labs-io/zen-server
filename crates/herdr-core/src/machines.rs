@@ -52,8 +52,11 @@ pub struct Machine {
 pub struct MachineFacts {
     /// Its home folder.
     pub home: Option<String>,
-    /// Its own shell's argv, as a terminal run with no argv starts it.
+    /// Its account's own shell's argv, as a terminal run with no argv starts it when no shell is configured.
     pub shell: Option<Vec<String>>,
+    /// The host app config's `shell` key followed by its `shell-args`, as written there.
+    /// Null when that config names no shell.
+    pub configured_shell: Option<Vec<String>>,
     /// Rust's `std::env::consts::OS` there: `macos`, `linux`, `windows`, ...
     pub os: Option<String>,
     /// Its CPU, Rust's `std::env::consts::ARCH` there: `aarch64`, `x86_64`, ...
@@ -67,8 +70,8 @@ pub struct MachineFacts {
 }
 
 impl MachineFacts {
-    /// This machine's facts now.
-    pub fn here() -> MachineFacts {
+    /// This machine's facts now; `config` is our config file.
+    pub fn here(config: &Path) -> MachineFacts {
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
         let home = var("HOME").or_else(|| var("USERPROFILE"));
         let data = var("XDG_DATA_HOME")
@@ -81,6 +84,7 @@ impl MachineFacts {
         MachineFacts {
             home,
             shell: Some(crate::platform::own_shell()),
+            configured_shell: crate::config::host_config(config).and_then(|text| crate::config::host_shell_in(&text)),
             os: Some(std::env::consts::OS.into()),
             arch: Some(std::env::consts::ARCH.into()),
             integration: integration.map(|d| d.display().to_string()),

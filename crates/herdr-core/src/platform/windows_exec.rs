@@ -84,6 +84,17 @@ mod via_tests {
         assert!(check_via("bridge.exe\narg").is_err());
         assert_eq!(via_add_hint("bridge.exe it's"), "hc machine add --via 'bridge.exe it''s' --name <name>");
     }
+
+    #[test]
+    fn only_powershell_gets_the_folder_hook_as_this_machines_shell() {
+        assert_eq!(
+            login_shell(r"C:\Program Files\PowerShell\pwsh.exe".into())[1..],
+            ["-NoExit", "-Command", PROMPT_HOOK]
+        );
+        assert_eq!(login_shell("PowerShell.EXE".into()).len(), 4);
+        assert_eq!(login_shell("cmd.exe".into()), ["cmd.exe"]);
+        assert_eq!(login_shell("pwsh.cmd".into()), ["pwsh.cmd"], "a wrapper is not PowerShell");
+    }
 }
 
 /// This machine's own shell: PowerShell 7 if installed, else Windows PowerShell.
@@ -97,7 +108,17 @@ pub fn own_shell() -> Vec<String> {
     let exe = std::env::var_os("PATH")
         .and_then(|path| std::env::split_paths(&path).map(|dir| dir.join("pwsh.exe")).find(|exe| exe.is_file()))
         .map_or_else(|| "powershell.exe".into(), |exe| exe.to_string_lossy().into_owned());
-    vec![exe, "-NoExit".into(), "-Command".into(), PROMPT_HOOK.into()]
+    login_shell(exe)
+}
+
+/// `shell` started as this machine starts its own shell: PowerShell with the hook, any other as it is.
+pub fn login_shell(shell: String) -> Vec<String> {
+    let name = std::path::Path::new(&shell).file_name().map(|s| s.to_string_lossy().to_ascii_lowercase());
+    if matches!(name.as_deref(), Some("pwsh" | "pwsh.exe" | "powershell" | "powershell.exe")) {
+        vec![shell, "-NoExit".into(), "-Command".into(), PROMPT_HOOK.into()]
+    } else {
+        vec![shell]
+    }
 }
 
 /// Windows has no display to reach: nothing to drop.
