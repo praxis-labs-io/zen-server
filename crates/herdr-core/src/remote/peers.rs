@@ -123,16 +123,20 @@ pub fn peer_address(core: &Core, st: &State, address: &str) -> Option<String> {
     Some(format!("{id}/{rest}"))
 }
 
-/// Parents kept by a peer's name before they were kept by its id: by its id now.
-pub fn parents_by_peer_id(core: &Core, st: &mut State) -> bool {
+/// Parents kept by a peer's name before they were kept by its id: by its id
+/// now. The name meant that peer when it was kept, whatever else took it since.
+pub fn parents_by_peer_id(st: &mut State) -> bool {
     let moved: Vec<(u32, String)> = st
         .reg
         .terminals
         .values()
         .filter_map(|t| {
-            let parent = t.parent.as_deref()?;
-            let by_id = peer_address(core, st, parent).filter(|a| a != parent)?;
-            Some((t.id(), by_id))
+            let (prefix, rest) = t.parent.as_deref()?.split_once('/')?;
+            if st.peers.contains_key(prefix) {
+                return None;
+            }
+            let (id, _) = st.peers.iter().find(|(_, p)| p.name == prefix)?;
+            Some((t.id(), format!("{id}/{rest}")))
         })
         .collect();
     for (id, parent) in &moved {
@@ -165,7 +169,9 @@ pub fn as_listed(st: &State, address: &str) -> String {
 /// Whether a terminal here may send to `address`, a terminal elsewhere: any on
 /// a machine this core added; on a peer, only a parent of a terminal here.
 pub fn answerable(st: &State, address: &str) -> bool {
-    let on_machine = address.split_once('/').is_some_and(|(prefix, _)| st.machines.iter().any(|m| m.id == prefix));
+    let on_machine = address
+        .split_once('/')
+        .is_some_and(|(prefix, _)| st.machines.iter().any(|m| m.id == prefix || m.name == prefix));
     on_machine || st.reg.terminals.values().any(|t| t.parent.as_deref() == Some(address))
 }
 

@@ -714,6 +714,9 @@ async fn a_parent_kept_by_a_peers_name_is_kept_by_its_id_after_a_restart_and_sho
     std::fs::write(root.join("terminals.json"), serde_json::to_vec(&reg).unwrap()).unwrap();
     let peers = json!({"p1": {"name": "desk", "calls_me": "here"}});
     std::fs::write(root.join("peers.json"), peers.to_string()).unwrap();
+    let desk =
+        json!([{"name": "desk", "target": "desk", "id": "m1", "host": "desk", "version": "test", "session": null}]);
+    std::fs::write(root.join("machines.json"), desk.to_string()).unwrap();
     let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
     let st = core.lock();
     let parent = |id: u32| st.reg.terminals[&id].parent.clone();
@@ -724,4 +727,14 @@ async fn a_parent_kept_by_a_peers_name_is_kept_by_its_id_after_a_restart_and_sho
     drop(st);
     drop(core);
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_child_on_a_machine_this_core_added_may_be_answered_by_the_name_it_calls_back_with() {
+    let rohan =
+        json!({"name": "rohan", "target": "rohan", "id": "m1", "host": "rohan", "version": "test", "session": null});
+    let st = State { machines: vec![serde_json::from_value(rohan).unwrap()], ..Default::default() };
+    assert!(answerable(&st, "rohan/t5"));
+    assert!(answerable(&st, "m1/t5"));
+    assert!(!answerable(&st, "elsewhere/t5"));
 }

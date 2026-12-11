@@ -233,7 +233,7 @@ impl Core {
         });
         {
             let mut st = core.lock();
-            if crate::remote::parents_by_peer_id(&core, &mut st) {
+            if crate::remote::parents_by_peer_id(&mut st) {
                 core.save(&st);
             }
         }
