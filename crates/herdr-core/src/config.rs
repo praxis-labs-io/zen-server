@@ -3,7 +3,8 @@
 
 use crate::rpc::RpcError;
 use serde::Deserialize;
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 #[derive(Deserialize, Default)]
@@ -102,13 +103,39 @@ pub fn load(path: &Path) -> Result<Config, RpcError> {
 }
 
 /// The host app's config, under the config home beside ours (`path` is our config file).
-/// None when the build names no host app config or it can't be read.
+/// None when the build names no host app config or it can't be read. Read again only when the
+/// file is replaced or its modified time or length changes, or the last read failed.
 pub fn host_config(path: &Path) -> Option<String> {
     let host = crate::brand::HOST_CONFIG;
     if host.is_empty() {
         return None;
     }
-    std::fs::read_to_string(path.parent()?.parent()?.join(host)).ok()
+    read_changed(&path.parent()?.parent()?.join(host))
+}
+
+fn read_changed(file: &Path) -> Option<String> {
+    static READ: std::sync::Mutex<Option<HashMap<PathBuf, HostRead>>> = std::sync::Mutex::new(None);
+    let mut read = READ.lock().unwrap_or_else(|p| p.into_inner());
+    let stamp = std::fs::metadata(file).ok().map(|m| (crate::platform::file_identity(&m), m.modified().ok()));
+    reread(read.get_or_insert_default().entry(file.to_path_buf()).or_default(), stamp, || {
+        std::fs::read_to_string(file).ok()
+    })
+}
+
+type Stamp = Option<(String, Option<std::time::SystemTime>)>;
+
+#[derive(Default)]
+struct HostRead {
+    stamp: Option<Stamp>,
+    text: Option<String>,
+}
+
+fn reread(last: &mut HostRead, stamp: Stamp, read: impl FnOnce() -> Option<String>) -> Option<String> {
+    if last.stamp.as_ref() != Some(&stamp) {
+        let text = read();
+        *last = HostRead { stamp: (text.is_some() || stamp.is_none()).then_some(stamp), text };
+    }
+    last.text.clone()
 }
 
 /// A host app config's `key = value` lines in order, trimmed, as the app reads them: a `#` at the
@@ -233,6 +260,39 @@ mod tests {
         let own = shell_from(Some(&["sh".into()]), || panic!("the host config is read only without our own shell"));
         assert_eq!(own.unwrap(), ["sh"], "our own shell setting wins");
         assert_eq!(Config::default().shell().unwrap(), crate::platform::own_shell());
+    }
+
+    #[test]
+    fn the_host_config_is_read_again_only_when_its_file_changes() {
+        let (mut last, reads) = (HostRead::default(), std::cell::Cell::new(0));
+        let mut at = |stamp: Stamp| {
+            reread(&mut last, stamp, || {
+                reads.set(reads.get() + 1);
+                Some(format!("read {}", reads.get()))
+            })
+        };
+        let file = |id: &str| Some((id.to_string(), None));
+        assert_eq!(at(file("a")).as_deref(), Some("read 1"));
+        assert_eq!(at(file("a")).as_deref(), Some("read 1"), "unchanged: not read again");
+        assert_eq!(at(file("b")).as_deref(), Some("read 2"), "a replaced or edited file is read");
+        assert_eq!(at(None).as_deref(), Some("read 3"), "a missing file is read once");
+        assert_eq!(at(None).as_deref(), Some("read 3"));
+        assert_eq!(reads.get(), 3);
+        let failed = reread(&mut last, file("c"), || None);
+        assert_eq!(
+            (failed, reread(&mut last, file("c"), || Some("again".into())).as_deref()),
+            (None, Some("again")),
+            "a failed read is tried again"
+        );
+
+        let file = crate::test_tmp().join(format!("hc-host-config-{}", crate::platform::random_hex()));
+        assert_eq!(read_changed(&file), None);
+        std::fs::write(&file, "shell = nu").unwrap();
+        assert_eq!(read_changed(&file).as_deref(), Some("shell = nu"), "a file that appears is read");
+        std::fs::write(&file, "shell = fish").unwrap();
+        assert_eq!(read_changed(&file).as_deref(), Some("shell = fish"), "an edit is read");
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(read_changed(&file), None);
     }
 
     #[test]
