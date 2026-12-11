@@ -37,6 +37,11 @@ pub struct Viewer {
     pub channel: u32,
     pub observe: bool,
     resize_notifications: bool,
+    size_owner: bool,
+    // The last SIZED_BY sent, so each change is told once.
+    sized_by: Option<SizedBy>,
+    // The machine whose person sits at this viewer; None through a relay too old to say.
+    origin: Option<String>,
     repaint_pending: bool,
     size: (u16, u16),
     /// Whether its terminal is on its screen: a hidden viewer never sets the size.
@@ -119,9 +124,28 @@ fn rgb(hex: Option<&str>) -> Option<Rgb> {
     Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
 }
 
+#[derive(Clone, PartialEq)]
+enum SizedBy {
+    This,
+    Machine(String),
+    // A viewer relayed by a core too old to name its machine.
+    UnknownMachine,
+    Nobody,
+}
+
+/// A new viewer's channel and the stream features it was granted.
+pub struct Attached {
+    pub channel: u32,
+    pub resize_notifications: bool,
+    pub size_owner: bool,
+}
+
 pub struct AttachRequest {
     pub observe: bool,
     pub resize_notifications: bool,
+    pub size_owner: bool,
+    /// The machine the viewer's person sits at: SIZED_BY names it to the others.
+    pub origin: Option<String>,
     pub history: usize,
     pub size: (u16, u16),
     pub display: Display,
@@ -132,7 +156,7 @@ pub struct AttachRequest {
 
 impl Core {
     /// Adds a viewer: queues the first paint, then every live byte follows in order.
-    pub fn attach(&self, conn: &Arc<Conn>, id: u32, req: AttachRequest) -> Result<u32, RpcError> {
+    pub fn attach(&self, conn: &Arc<Conn>, id: u32, req: AttachRequest) -> Result<Attached, RpcError> {
         let mut st = self.lock();
         if let Some(t) = st.reg.terminals.get(&id) {
             t.check_program()?;
@@ -146,11 +170,17 @@ impl Core {
         }
         let channel = conn.new_channel();
         let recovering = st.screens[&id].continuation().is_none();
+        // A typing viewer that hears RESIZE must also hear whose size it is, or it cannot place the paint.
+        let size_owner = req.size_owner && req.origin.is_some();
+        let resize_notifications = req.resize_notifications && (req.observe || size_owner);
         st.viewers.entry(id).or_default().push(Viewer {
             conn: conn.clone(),
             channel,
             observe: req.observe,
-            resize_notifications: req.observe && req.resize_notifications,
+            resize_notifications,
+            size_owner,
+            sized_by: None,
+            origin: req.origin,
             repaint_pending: false,
             size: req.size,
             shown: req.shown,
@@ -166,12 +196,18 @@ impl Core {
         if !req.observe {
             self.apply_size(&mut st, id);
         }
+        let sized_by = (size_owner && !leader_is_unsized(&st, id))
+            .then(|| self.sized_by_for(&st, id, st.viewers[&id].last().expect("viewer just added")));
+        st.viewers.get_mut(&id).unwrap().last_mut().unwrap().sized_by = sized_by.clone();
         let viewer = st.viewers[&id].last().expect("viewer just added");
         let paint = first_paint(&st, id, req.history, reflows(viewer, st.screens[&id].size().0));
         st.viewers.get_mut(&id).unwrap().last_mut().unwrap().repaint_pending = false;
         conn.with(|out| {
             out.open_paused(channel);
-            if req.observe && req.resize_notifications {
+            if let Some(by) = &sized_by {
+                out.ordered(channel, crate::wire::SIZED_BY, &sized_by_payload(by));
+            }
+            if resize_notifications {
                 let t = &st.reg.terminals[&id];
                 let size = [t.cols.to_le_bytes(), t.rows.to_le_bytes()].concat();
                 out.resize(channel, &size);
@@ -186,7 +222,7 @@ impl Core {
             req.size.0,
             req.size.1
         ));
-        Ok(channel)
+        Ok(Attached { channel, resize_notifications, size_owner })
     }
 
     /// A single runtime task owns image deadlines, including output from holder threads.
@@ -496,6 +532,9 @@ impl Core {
     /// The leader sets size and display facts. With typing viewers but none
     /// shown, the size stays; with no typing viewer, the terminal runs headless.
     fn apply_size(&self, st: &mut State, id: u32) {
+        if !leader_is_unsized(st, id) {
+            self.tell_size_owner(st, id);
+        }
         let typing = st.viewers.get(&id).is_some_and(|vs| vs.iter().any(|v| !v.observe));
         let leader = st.viewers.get(&id).and_then(|vs| leader(vs));
         if typing && leader.is_none() {
@@ -525,6 +564,28 @@ impl Core {
         }
         self.save_soon();
         self.emit(st, "size", id, serde_json::json!({"cols": cols, "rows": rows}));
+    }
+
+    fn sized_by_for(&self, st: &State, id: u32, viewer: &Viewer) -> SizedBy {
+        let Some(leader) = st.viewers.get(&id).and_then(|vs| leader(vs)) else { return SizedBy::Nobody };
+        if Arc::ptr_eq(&leader.conn, &viewer.conn) && leader.channel == viewer.channel {
+            return SizedBy::This;
+        }
+        leader.origin.clone().map_or(SizedBy::UnknownMachine, SizedBy::Machine)
+    }
+
+    // Ahead of any RESIZE, so a viewer knows whose grid the next paint is drawn for.
+    fn tell_size_owner(&self, st: &mut State, id: u32) {
+        let Some(viewers) = st.viewers.get(&id) else { return };
+        let told: Vec<_> = viewers
+            .iter()
+            .map(|v| Some(self.sized_by_for(st, id, v)).filter(|by| v.size_owner && v.sized_by.as_ref() != Some(by)))
+            .collect();
+        for (v, by) in st.viewers.get_mut(&id).unwrap().iter_mut().zip(told) {
+            let Some(by) = by else { continue };
+            v.conn.with(|out| out.ordered(v.channel, crate::wire::SIZED_BY, &sized_by_payload(&by)));
+            v.sized_by = Some(by);
+        }
     }
 
     /// Serialize only the latest grid, when a viewer has credit to receive it.
@@ -579,6 +640,22 @@ impl Core {
             link.input(id, &replies);
         }
     }
+}
+
+// A leader with no grid yet sets no size, so nobody is told it does until it has one.
+fn leader_is_unsized(st: &State, id: u32) -> bool {
+    st.viewers.get(&id).and_then(|vs| leader(vs)).is_some_and(|v| v.size.0 == 0 || v.size.1 == 0)
+}
+
+fn sized_by_payload(by: &SizedBy) -> Vec<u8> {
+    match by {
+        SizedBy::This => serde_json::json!({}),
+        SizedBy::Machine(machine) => serde_json::json!({ "machine": machine }),
+        SizedBy::UnknownMachine => serde_json::json!({ "machine": null }),
+        SizedBy::Nobody => serde_json::json!({ "nobody": true }),
+    }
+    .to_string()
+    .into_bytes()
 }
 
 /// DA1 must follow already queued viewer answers, even after their relay wait ended.

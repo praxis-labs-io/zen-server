@@ -119,9 +119,10 @@ pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
         params["history"] = 0.into();
         params["resumed"] = true.into();
         params["typed_ms_ago"] = r.typed_at.map(|at| at.elapsed().as_millis() as u64).into();
-        negotiate_resize(&line, &mut params);
+        negotiate_features(&line, &mut params);
         let deadline = deadline_for(&core, "terminal.attach", &params);
-        let sink = ((r.conn.clone(), here), r.params["resize_notifications"] == true);
+        let required = STREAM_FEATURES.into_iter().filter(|f| r.params[*f] == true).collect();
+        let sink = ((r.conn.clone(), here), required);
         let reply = line.call_into(&m.name, "terminal.attach", params, Some(sink), deadline).await;
         let lost_resize = matches!(&reply, Err(e) if e.message == RESIZE_LOST);
         let mut st = core.lock();
@@ -210,9 +211,14 @@ pub(super) fn automatic_input(line: &Line, reply: &Value) -> bool {
     line.features.iter().any(|f| f == "automatic_input") && reply["automatic_input"] == true
 }
 
-pub(super) fn negotiate_resize(line: &Line, params: &mut Value) {
-    if params["resize_notifications"] == true && !line.features.iter().any(|f| f == "resize_notifications") {
-        params["resize_notifications"] = false.into();
+const STREAM_FEATURES: [&str; 2] = ["resize_notifications", "size_owner"];
+
+/// A hop that lacks a stream feature turns the viewer's request for it off.
+pub(super) fn negotiate_features(line: &Line, params: &mut Value) {
+    for feature in STREAM_FEATURES {
+        if params[feature] == true && !line.features.iter().any(|f| f == feature) {
+            params[feature] = false.into();
+        }
     }
 }
 
@@ -220,21 +226,25 @@ pub(super) fn negotiate_resize(line: &Line, params: &mut Value) {
 /// relayed to a new channel on this connection, both ways.
 pub async fn attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Value) -> Result<Value, RpcError> {
     let line = line(core, m).await?;
-    negotiate_resize(&line, &mut params);
+    if !is_peer(core, conn) {
+        params["origin"] = core.info.id.clone().into();
+    }
+    negotiate_features(&line, &mut params);
     let here = conn.new_channel();
     conn.with(|out| out.open_paused(here));
     let deadline = deadline_for(core, "terminal.attach", &params);
     match line
-        .call_into(&m.name, "terminal.attach", params.clone(), Some(((conn.clone(), here), false)), deadline)
+        .call_into(&m.name, "terminal.attach", params.clone(), Some(((conn.clone(), here), Vec::new())), deadline)
         .await
     {
         Ok(mut r) => {
             let there = r["channel"].as_u64().unwrap_or_default() as u32;
-            let enabled = params["observe"] == true
-                && params["resize_notifications"] == true
-                && r["resize_notifications"] == true;
+            let enabled = params["resize_notifications"] == true && r["resize_notifications"] == true;
             r["resize_notifications"] = enabled.into();
             params["resize_notifications"] = enabled.into();
+            let size_owner = params["size_owner"] == true && r["size_owner"] == true;
+            r["size_owner"] = size_owner.into();
+            params["size_owner"] = size_owner.into();
             let automatic_input = automatic_input(&line, &r);
             r["automatic_input"] = automatic_input.into();
             let viewer = Relayed {

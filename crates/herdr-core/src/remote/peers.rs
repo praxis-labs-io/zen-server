@@ -1,7 +1,7 @@
 //! Cores that dialed in: how this core names them, their calls, and their
 //! terminals' parents here.
 
-use super::{Line, conn_key, negotiate_resize};
+use super::{Line, conn_key, negotiate_features};
 use crate::runtime::{Core, State};
 use crate::wire::Conn;
 use serde_json::{Value, json};
@@ -63,7 +63,7 @@ pub fn from_peer(core: &Core, conn: Option<&Arc<Conn>>, mut params: Value) -> Va
     let st = core.lock();
     let key = conn_key(conn);
     let Some((id, (_, line))) = st.peer_lines.iter().find(|(_, (k, _))| *k == key) else { return params };
-    negotiate_resize(line, &mut params);
+    negotiate_features(line, &mut params);
     if let (Some(rest), Some(peer)) =
         (params["caller"].as_str().and_then(|c| c.strip_prefix(&format!("{id}/"))), st.peers.get(id))
     {

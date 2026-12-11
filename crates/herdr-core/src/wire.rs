@@ -13,7 +13,7 @@ pub const DATA: u8 = 0;
 pub const CREDIT: u8 = 1;
 /// The channel is over (JSON reason from the core, empty from a client).
 pub const CLOSE: u8 = 2;
-/// u16 LE cols, u16 LE rows: viewer → core, core → observer.
+/// u16 LE cols, u16 LE rows: viewer → core, core → a viewer that asked for `resize_notifications`.
 pub const RESIZE: u8 = 3;
 /// Viewer → core: 1 = gained focus, 0 = lost it.
 pub const FOCUS: u8 = 4;
@@ -23,6 +23,9 @@ pub const FACTS: u8 = 5;
 pub const AUTOMATIC_INPUT: u8 = 6;
 /// Viewer → core: 1 = its terminal came on screen, 0 = it left the screen.
 pub const SHOWN: u8 = 7;
+/// Core → a viewer that asked for `size_owner`: JSON `{"machine": <core id>}` naming the
+/// machine whose viewer sets the size, or `{}` when this viewer sets it.
+pub const SIZED_BY: u8 = 8;
 
 /// Credit a stream starts with before the viewer acknowledges anything.
 pub const WINDOW: usize = 256 * 1024;
@@ -160,15 +163,35 @@ impl Conn {
     }
 }
 
+struct Mark {
+    at: usize,
+    kind: u8,
+    payload: Vec<u8>,
+}
+
 struct Stream {
     pending: VecDeque<u8>,
-    resizes: VecDeque<(usize, Vec<u8>)>,
+    // RESIZE and SIZED_BY frames, each sent once the bytes queued before it are out.
+    marks: VecDeque<Mark>,
     paused: bool,
     credit: usize,
     /// The program ended: CLOSE (with this reason) once `pending` is out.
     ending: Option<Vec<u8>>,
     /// This channel is relayed to another core.
     relayed: bool,
+}
+
+impl Stream {
+    // Pending output was dropped: only the latest of each kind still says something, from the start.
+    fn keep_latest_marks(&mut self) {
+        let mut kept: Vec<Mark> = Vec::new();
+        for mark in self.marks.drain(..).rev() {
+            if !kept.iter().any(|k| k.kind == mark.kind) {
+                kept.push(Mark { at: 0, ..mark });
+            }
+        }
+        self.marks = kept.into_iter().rev().collect();
+    }
 }
 
 /// What one connection still has to send. Control frames always go first;
@@ -202,7 +225,7 @@ impl Outbox {
             channel,
             Stream {
                 pending: VecDeque::new(),
-                resizes: VecDeque::new(),
+                marks: VecDeque::new(),
                 paused: false,
                 credit: WINDOW,
                 ending: None,
@@ -242,15 +265,22 @@ impl Outbox {
     pub fn resize(&mut self, channel: u32, size: &[u8]) {
         if let Some(s) = self.streams.get_mut(&channel) {
             s.pending.clear();
-            s.resizes.clear();
-            s.resizes.push_back((0, size.to_vec()));
+            s.marks.retain(|m| m.kind != RESIZE);
+            s.keep_latest_marks();
+            s.marks.push_back(Mark { at: 0, kind: RESIZE, payload: size.to_vec() });
         }
     }
 
-    /// Relay boundaries keep bytes already charged to the upstream credit window.
-    pub fn ordered_resize(&mut self, channel: u32, size: &[u8]) {
+    /// A RESIZE or SIZED_BY after what is queued: a relay boundary keeps bytes
+    /// already charged to the upstream credit window.
+    pub fn ordered(&mut self, channel: u32, kind: u8, payload: &[u8]) {
         if let Some(s) = self.streams.get_mut(&channel) {
-            s.resizes.push_back((s.pending.len(), size.to_vec()));
+            let at = s.pending.len();
+            let superseded = s.marks.iter_mut().find(|m| kind == SIZED_BY && m.kind == SIZED_BY && m.at == at);
+            match superseded {
+                Some(mark) => mark.payload = payload.to_vec(),
+                None => s.marks.push_back(Mark { at, kind, payload: payload.to_vec() }),
+            }
         }
     }
 
@@ -278,11 +308,7 @@ impl Outbox {
         let Some(s) = self.streams.get_mut(&channel) else { return true };
         if s.pending.len() + bytes.len() > MAX_PENDING {
             s.pending.clear();
-            let latest = s.resizes.pop_back();
-            s.resizes.clear();
-            if let Some((_, size)) = latest {
-                s.resizes.push_back((0, size));
-            }
+            s.keep_latest_marks();
             return false;
         }
         s.pending.extend(bytes);
@@ -327,21 +353,23 @@ impl Outbox {
         let ready: Vec<u32> = self
             .streams
             .iter()
-            .filter(|(_, s)| !s.paused && s.credit > 0 && !s.pending.is_empty())
+            .filter(|(_, s)| {
+                !s.paused && s.credit > 0 && (!s.pending.is_empty() || s.marks.front().is_some_and(|m| m.at == 0))
+            })
             .map(|(ch, _)| *ch)
             .collect();
         let channel = *ready.iter().find(|ch| **ch > self.turn).or(ready.first())?;
         self.turn = channel;
         let s = self.streams.get_mut(&channel).expect("ready stream");
-        if s.resizes.front().is_some_and(|(at, _)| *at == 0) {
-            let (_, size) = s.resizes.pop_front().unwrap();
-            return Some(encode(channel, RESIZE, &size));
+        if s.marks.front().is_some_and(|m| m.at == 0) {
+            let mark = s.marks.pop_front().unwrap();
+            return Some(encode(channel, mark.kind, &mark.payload));
         }
-        let boundary = s.resizes.front().map_or(usize::MAX, |(at, _)| *at);
+        let boundary = s.marks.front().map_or(usize::MAX, |m| m.at);
         let most = if ready.len() > 1 { SHARED_CHUNK } else { CHUNK };
         let n = s.pending.len().min(s.credit).min(most).min(boundary);
-        for (at, _) in &mut s.resizes {
-            *at -= n;
+        for mark in &mut s.marks {
+            mark.at -= n;
         }
         s.credit -= n;
         let chunk: Vec<u8> = s.pending.drain(..n).collect();
@@ -374,6 +402,38 @@ mod tests {
         out.data(1, &vec![b'a'; WINDOW]);
         let sizes: Vec<usize> = std::iter::from_fn(|| out.next_frame()).map(|f| f.len() - HEADER).collect();
         assert_eq!(sizes, vec![64 * 1024; WINDOW / (64 * 1024)]);
+    }
+
+    #[test]
+    fn owner_changes_with_no_output_between_them_queue_only_the_last() {
+        let mut out = Outbox::default();
+        out.open(1);
+        out.data(1, &vec![b'a'; WINDOW + 10]);
+        while out.next_frame().is_some() {}
+        for owner in 0..1000u32 {
+            out.ordered(1, SIZED_BY, &owner.to_le_bytes());
+        }
+        out.credit(1, WINDOW + 10);
+        let owners: Vec<_> = std::iter::from_fn(|| out.next_frame()).filter(|f| f[4] == SIZED_BY).collect();
+        assert_eq!(owners.len(), 1, "one owner change is queued per point in the output");
+        assert_eq!(&owners[0][HEADER..], &999u32.to_le_bytes()[..]);
+    }
+
+    #[test]
+    fn a_superseded_owner_keeps_its_place_ahead_of_the_resize_it_caused() {
+        let mut out = Outbox::default();
+        out.open(1);
+        out.data(1, &vec![b'a'; WINDOW + 10]);
+        while out.next_frame().is_some() {}
+        out.ordered(1, SIZED_BY, b"A");
+        out.ordered(1, RESIZE, &[80, 0, 24, 0]);
+        out.ordered(1, SIZED_BY, b"B");
+        out.credit(1, WINDOW + 10);
+        let marks: Vec<_> = std::iter::from_fn(|| out.next_frame())
+            .filter(|f| f[4] != DATA)
+            .map(|f| (f[4], f[HEADER..].to_vec()))
+            .collect();
+        assert_eq!(marks, [(SIZED_BY, b"B".to_vec()), (RESIZE, vec![80, 0, 24, 0])]);
     }
 
     #[test]
@@ -410,7 +470,7 @@ mod tests {
         out.open(1);
         out.data(1, &vec![b'a'; WINDOW + 10]);
         while out.next_frame().is_some() {}
-        out.ordered_resize(1, &[90, 0, 30, 0]);
+        out.ordered(1, RESIZE, &[90, 0, 30, 0]);
         out.data(1, b"paint");
         assert_eq!(out.queued(1), 15, "upstream bytes must not lose their eventual CREDIT");
         assert!(out.next_frame().is_none());

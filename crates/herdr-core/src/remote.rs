@@ -20,13 +20,14 @@ use tokio::sync::{mpsc, oneshot};
 
 /// A viewer here that a stream there goes to: its connection and channel.
 type Sink = (Arc<Conn>, u32);
-/// A pending reply, its stream sink and whether resize support is required.
-type Waiting = (oneshot::Sender<Value>, Option<(Sink, bool)>);
+/// A pending reply, its stream sink and the stream features its reply must confirm.
+type Waiting = (oneshot::Sender<Value>, Option<(Sink, Vec<&'static str>)>);
 
 mod mirror;
 mod orphans;
 mod peers;
 mod put;
+mod route;
 mod run;
 mod viewers;
 #[cfg(test)]
@@ -39,10 +40,11 @@ pub use peers::{
     Peer, answerable, as_listed, called_there, from_peer, is_peer, peer_address, peer_joined, peer_left, reply_in,
     tell_peer,
 };
+pub use route::{To, localize, route};
 use run::forward_once;
 #[cfg(test)]
 use viewers::automatic_input;
-use viewers::{RESIZE_LOST, negotiate_resize, reattach};
+use viewers::{RESIZE_LOST, negotiate_features, reattach};
 pub use viewers::{Relayed, attach, conn_gone, relay_in};
 
 #[cfg(test)]
@@ -97,8 +99,8 @@ impl Line {
     /// A reply to one of our calls: to whoever waits for it.
     fn take_reply(&self, mut reply: Value) {
         let Some((waiter, sink)) = reply["id"].as_u64().and_then(|id| lock(&self.pending).remove(&id)) else { return };
-        if let (Some((sink, require_resize)), Some(there)) = (sink, reply["result"]["channel"].as_u64()) {
-            if require_resize && reply["result"]["resize_notifications"] != true {
+        if let (Some((sink, required)), Some(there)) = (sink, reply["result"]["channel"].as_u64()) {
+            if required.iter().any(|f| reply["result"][*f] != true) {
                 let _ = self.frames.send(wire::encode(there as u32, wire::CLOSE, b""));
                 reply = crate::rpc::response(
                     reply["id"].clone(),
@@ -133,7 +135,7 @@ impl Line {
         machine: &str,
         method: &str,
         params: Value,
-        sink: Option<(Sink, bool)>,
+        sink: Option<(Sink, Vec<&'static str>)>,
         deadline: Duration,
     ) -> Result<Value, RpcError> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
@@ -458,9 +460,9 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
                     });
                 }
             }
-            (there, wire::RESIZE) if payload.len() == 4 => {
+            (there, kind @ (wire::RESIZE | wire::SIZED_BY)) if kind != wire::RESIZE || payload.len() == 4 => {
                 if let Some((conn, here)) = lock(&line.streams).get(&there) {
-                    conn.with(|out| out.ordered_resize(*here, &payload));
+                    conn.with(|out| out.ordered(*here, kind, &payload));
                 }
             }
             (there, wire::CLOSE) => {
@@ -582,106 +584,6 @@ async fn from_machine(core: Arc<Core>, m: Machine, line: Arc<Line>, message: Val
 
 pub fn conn_key(conn: &Arc<Conn>) -> usize {
     Arc::as_ptr(conn) as usize
-}
-
-/// Methods whose `terminal` names the terminal they act on.
-const ON_A_TERMINAL: &[&str] = &[
-    "terminal.attach",
-    "terminal.get",
-    "terminal.kill",
-    "terminal.rm",
-    "terminal.label",
-    "terminal.keep",
-    "terminal.read",
-    "terminal.send",
-    "terminal.keys",
-    "terminal.interrupt",
-    "terminal.wait",
-    "terminal.put",
-    "awake.on",
-    "awake.off",
-];
-
-/// Where a call goes when it isn't here.
-pub enum To {
-    /// A machine this core added.
-    Machine(Box<Machine>),
-    /// A core that dialed in: only to the parents of its terminals here.
-    Peer { id: String, name: String },
-}
-
-/// What an address prefix names: this core (`None`), a machine, or a peer.
-fn named(core: &Core, st: &State, prefix: &str) -> Result<Option<To>, RpcError> {
-    if prefix == core.info.id || prefix == core.info.name {
-        return Ok(None);
-    }
-    if let Some(m) = st.machines.iter().find(|m| m.name == prefix || m.id == prefix) {
-        return Ok(Some(To::Machine(Box::new(m.clone()))));
-    }
-    match st.peers.iter().find(|(id, p)| *id == prefix || p.name == prefix) {
-        Some((id, p)) => Ok(Some(To::Peer { id: id.clone(), name: p.name.clone() })),
-        None => Err(crate::machines::unknown(&st.machines, prefix)),
-    }
-}
-
-/// Where a call goes: here (`None`), or elsewhere with the params to send,
-/// addresses as they are seen there.
-pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Value)>, RpcError> {
-    if method == "awake.off" && !params["terminal"].is_null() && !params["on"].is_null() {
-        return Err(RpcError::invalid_params("give terminal or on, not both: `machine/t7` names a terminal there"));
-    }
-    let st = core.lock();
-    let mut params = params.clone();
-    let to = if matches!(
-        method,
-        "terminal.run"
-            | "machine.exec"
-            | "file.read"
-            | "file.write"
-            | "file.edit"
-            | "doc.get"
-            | "doc.set"
-            | "awake.status"
-    ) || (method == "awake.off" && params["terminal"].is_null())
-    {
-        let Some(on) = params["on"].as_str().map(String::from) else { return Ok(None) };
-        params.as_object_mut().map(|p| p.remove("on"));
-        match named(core, &st, &on)? {
-            Some(To::Peer { name, .. }) => return Err(crate::machines::unknown(&st.machines, &name)),
-            to => to,
-        }
-    } else if ON_A_TERMINAL.contains(&method) && params["children"].is_null() {
-        let Some((prefix, local)) =
-            params["terminal"].as_str().and_then(|t| t.split_once('/')).map(|(a, b)| (a.to_string(), b.to_string()))
-        else {
-            return Ok(None);
-        };
-        let to = named(core, &st, &prefix)?;
-        if let Some(To::Peer { name, .. }) = &to
-            && !CALLS_BACK.contains(&method)
-        {
-            return Err(RpcError::new("denied", format!("{name} only takes send, read, get and wait from here"), ""));
-        }
-        params["terminal"] = local.into();
-        to
-    } else {
-        None
-    };
-    let Some(to) = to else { return Ok(None) };
-    // A caller's name goes with it: the other side has no record of it.
-    if matches!(method, "terminal.send" | "terminal.run")
-        && let Some(t) =
-            params["caller"].as_str().and_then(crate::terminals::parse_id).and_then(|id| st.reg.terminals.get(&id))
-        && let Some(name) = t.name.as_ref().or(t.template.as_ref())
-    {
-        params["caller_name"] = name.clone().into();
-    }
-    // Our callers travel by our id (the machine names them; see `from_peer`);
-    // a peer names callers from here itself.
-    if let (To::Machine(_), Some(caller)) = (&to, params["caller"].as_str()) {
-        params["caller"] = format!("{}/{caller}", core.info.id).into();
-    }
-    Ok(Some((to, params)))
 }
 
 /// Returns once the machine's line is past dialing (or `machine_timeout` passed).
@@ -849,42 +751,4 @@ pub async fn forward_to(core: &Core, to: &To, method: &str, params: Value) -> Re
             Ok(if method.starts_with("doc.") { reply } else { localize(core, name, &[calls_me.as_str()], reply) })
         }
     }
-}
-
-/// Addresses from the core called `name`: its `t7` is `name/t7` here; ours
-/// (by our id, our name, or an `alias` it calls us) are bare again.
-pub fn localize(core: &Core, name: &str, aliases: &[&str], v: Value) -> Value {
-    localize_in(core, &core.lock(), name, aliases, v)
-}
-
-fn map_addresses(v: &mut Value, map: &dyn Fn(&str) -> String) {
-    match v {
-        Value::Object(o) => {
-            for (k, v) in o.iter_mut() {
-                match v {
-                    Value::String(s) if ["address", "parent", "terminal", "from", "removed"].contains(&k.as_str()) => {
-                        *s = map(s)
-                    }
-                    _ => map_addresses(v, map),
-                }
-            }
-        }
-        Value::Array(a) => a.iter_mut().for_each(|v| map_addresses(v, map)),
-        _ => {}
-    }
-}
-
-fn localize_in(core: &Core, st: &State, name: &str, aliases: &[&str], mut v: Value) -> Value {
-    let map = |s: &str| match s.split_once('/') {
-        None => format!("{name}/{s}"),
-        Some((prefix, rest)) if prefix == core.info.id || prefix == core.info.name || aliases.contains(&prefix) => {
-            rest.to_string()
-        }
-        Some((prefix, rest)) => match st.machines.iter().find(|m| m.id == prefix) {
-            Some(m) => format!("{}/{rest}", m.name),
-            None => s.to_string(),
-        },
-    };
-    map_addresses(&mut v, &map);
-    v
 }

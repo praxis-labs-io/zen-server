@@ -14,7 +14,11 @@
             "type": "integer"
           },
           "resize_notifications": {
-            "description": "True only when the entire path sends RESIZE before replacement paints.\nFalse or absent means the observer must track size changes separately.",
+            "description": "True only when the entire path sends RESIZE before replacement paints.\nFalse or absent means the viewer must track size changes separately.",
+            "type": "boolean"
+          },
+          "size_owner": {
+            "description": "True only when the entire path sends SIZED_BY. False or absent means none arrives.",
             "type": "boolean"
           },
           "terminal": {
@@ -25,6 +29,7 @@
           "channel",
           "terminal",
           "resize_notifications",
+          "size_owner",
           "automatic_input"
         ],
         "type": "object"
@@ -3041,12 +3046,25 @@
           }
         },
         {
-          "description": "Observer understands core-to-viewer RESIZE before replacement paints.",
+          "description": "Set by a relay: the machine whose person sits at the viewer. Without it a relayed\nviewer gets no SIZED_BY, and a typing one no RESIZE.",
+          "name": "origin",
+          "required": false,
+          "schema": {
+            "default": null,
+            "description": "Set by a relay: the machine whose person sits at the viewer. Without it a relayed\nviewer gets no SIZED_BY, and a typing one no RESIZE.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The viewer understands core-to-viewer RESIZE before replacement paints.",
           "name": "resize_notifications",
           "required": false,
           "schema": {
             "default": false,
-            "description": "Observer understands core-to-viewer RESIZE before replacement paints.",
+            "description": "The viewer understands core-to-viewer RESIZE before replacement paints.",
             "type": "boolean"
           }
         },
@@ -3077,6 +3095,16 @@
           "schema": {
             "default": true,
             "description": "Its terminal is on the viewer's screen (default true). A hidden viewer\nnever sets the size; SHOWN frames change it later.",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "The viewer understands core-to-viewer SIZED_BY, naming whose viewer sets the size.",
+          "name": "size_owner",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "The viewer understands core-to-viewer SIZED_BY, naming whose viewer sets the size.",
             "type": "boolean"
           }
         },

@@ -456,10 +456,19 @@ pub struct AttachParams {
     #[arg(long)]
     #[serde(default)]
     pub observe: bool,
-    /// Observer understands core-to-viewer RESIZE before replacement paints.
+    /// The viewer understands core-to-viewer RESIZE before replacement paints.
     #[arg(skip)]
     #[serde(default)]
     pub resize_notifications: bool,
+    /// The viewer understands core-to-viewer SIZED_BY, naming whose viewer sets the size.
+    #[arg(skip)]
+    #[serde(default)]
+    pub size_owner: bool,
+    /// Set by a relay: the machine whose person sits at the viewer. Without it a relayed
+    /// viewer gets no SIZED_BY, and a typing one no RESIZE.
+    #[arg(skip)]
+    #[serde(default)]
+    pub origin: Option<String>,
     /// Scrollback lines to show first (main screen only).
     #[arg(long, default_value_t = 0)]
     #[serde(default)]
@@ -504,8 +513,10 @@ pub struct AttachResult {
     pub channel: u32,
     pub terminal: Public,
     /// True only when the entire path sends RESIZE before replacement paints.
-    /// False or absent means the observer must track size changes separately.
+    /// False or absent means the viewer must track size changes separately.
     pub resize_notifications: bool,
+    /// True only when the entire path sends SIZED_BY. False or absent means none arrives.
+    pub size_owner: bool,
     /// The entire attach path accepts AUTOMATIC_INPUT (kind 6). Absent means use DATA.
     pub automatic_input: bool,
 }
