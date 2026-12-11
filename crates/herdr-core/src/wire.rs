@@ -171,7 +171,7 @@ struct Mark {
 
 struct Stream {
     pending: VecDeque<u8>,
-    /// RESIZE and SIZED_BY frames, each sent once the bytes queued before it are out.
+    // RESIZE and SIZED_BY frames, each sent once the bytes queued before it are out.
     marks: VecDeque<Mark>,
     paused: bool,
     credit: usize,
@@ -182,7 +182,7 @@ struct Stream {
 }
 
 impl Stream {
-    /// Pending output was dropped: only the latest of each kind still says something, from the start.
+    // Pending output was dropped: only the latest of each kind still says something, from the start.
     fn keep_latest_marks(&mut self) {
         let mut kept: Vec<Mark> = Vec::new();
         for mark in self.marks.drain(..).rev() {
@@ -275,7 +275,11 @@ impl Outbox {
     /// already charged to the upstream credit window.
     pub fn ordered(&mut self, channel: u32, kind: u8, payload: &[u8]) {
         if let Some(s) = self.streams.get_mut(&channel) {
-            s.marks.push_back(Mark { at: s.pending.len(), kind, payload: payload.to_vec() });
+            let at = s.pending.len();
+            if kind == SIZED_BY {
+                s.marks.retain(|m| m.kind != SIZED_BY || m.at != at);
+            }
+            s.marks.push_back(Mark { at, kind, payload: payload.to_vec() });
         }
     }
 
@@ -397,6 +401,21 @@ mod tests {
         out.data(1, &vec![b'a'; WINDOW]);
         let sizes: Vec<usize> = std::iter::from_fn(|| out.next_frame()).map(|f| f.len() - HEADER).collect();
         assert_eq!(sizes, vec![64 * 1024; WINDOW / (64 * 1024)]);
+    }
+
+    #[test]
+    fn owner_changes_with_no_output_between_them_queue_only_the_last() {
+        let mut out = Outbox::default();
+        out.open(1);
+        out.data(1, &vec![b'a'; WINDOW + 10]);
+        while out.next_frame().is_some() {}
+        for owner in 0..1000u32 {
+            out.ordered(1, SIZED_BY, &owner.to_le_bytes());
+        }
+        out.credit(1, WINDOW + 10);
+        let owners: Vec<_> = std::iter::from_fn(|| out.next_frame()).filter(|f| f[4] == SIZED_BY).collect();
+        assert_eq!(owners.len(), 1, "one owner change is queued per point in the output");
+        assert_eq!(&owners[0][HEADER..], &999u32.to_le_bytes()[..]);
     }
 
     #[test]

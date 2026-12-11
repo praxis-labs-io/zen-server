@@ -464,6 +464,11 @@ pub struct AttachParams {
     #[arg(skip)]
     #[serde(default)]
     pub size_owner: bool,
+    /// Set by a relay: the machine whose person sits at the viewer. Without it a relayed
+    /// viewer gets no SIZED_BY, and a typing one no RESIZE.
+    #[arg(skip)]
+    #[serde(default)]
+    pub origin: Option<String>,
     /// Scrollback lines to show first (main screen only).
     #[arg(long, default_value_t = 0)]
     #[serde(default)]

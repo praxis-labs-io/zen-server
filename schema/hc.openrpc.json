@@ -3046,6 +3046,19 @@
           }
         },
         {
+          "description": "Set by a relay: the machine whose person sits at the viewer. Without it a relayed\nviewer gets no SIZED_BY, and a typing one no RESIZE.",
+          "name": "origin",
+          "required": false,
+          "schema": {
+            "default": null,
+            "description": "Set by a relay: the machine whose person sits at the viewer. Without it a relayed\nviewer gets no SIZED_BY, and a typing one no RESIZE.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
           "description": "The viewer understands core-to-viewer RESIZE before replacement paints.",
           "name": "resize_notifications",
           "required": false,

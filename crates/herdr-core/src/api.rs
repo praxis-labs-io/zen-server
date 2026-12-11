@@ -532,6 +532,7 @@ async fn terminal_attach(core: Ctx<'_>, p: AttachParams) -> Result<AttachResult,
         observe: p.observe,
         resize_notifications: p.resize_notifications,
         size_owner: p.size_owner,
+        origin: if from_afar(core) { p.origin.clone() } else { Some(core.info.id.clone()) },
         history: p.history,
         size: (p.cols, p.rows),
         display: p.display,
@@ -539,12 +540,12 @@ async fn terminal_attach(core: Ctx<'_>, p: AttachParams) -> Result<AttachResult,
         typed_ms_ago: p.typed_ms_ago,
         shown: p.shown,
     };
-    let channel = core.attach(conn, id, req)?;
+    let attached = core.attach(conn, id, req)?;
     Ok(AttachResult {
-        channel,
+        channel: attached.channel,
         terminal: Public(record(core, id)?),
-        resize_notifications: p.resize_notifications,
-        size_owner: p.size_owner,
+        resize_notifications: attached.resize_notifications,
+        size_owner: attached.size_owner,
         automatic_input: true,
     })
 }

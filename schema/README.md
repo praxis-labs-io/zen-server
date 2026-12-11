@@ -92,8 +92,9 @@ sending kind 6; absent/false means send DATA (legacy activity behavior). Old cor
 ignore unknown local frame kinds, so sending kind 6 without negotiation loses input.
 Relays preserve the tag and close a previously capable stream if support is lost
 on reconnect; attach again to negotiate the fallback. Untagged DATA is unchanged.
-Any viewer, typing or observing, may opt in with `resize_notifications: true` on `terminal.attach`:
-the client must apply incoming RESIZE before consuming subsequent DATA.
+An observer may opt in with `resize_notifications: true` on `terminal.attach`, and a
+typing viewer may when it also opts in to `size_owner`: the client must apply incoming
+RESIZE before consuming subsequent DATA.
 The reply confirms `resize_notifications: true` only when every core on the path
 supports it. False or an absent field means the client must track size through
 size events instead; no replacement paints are injected for this request.
@@ -112,10 +113,15 @@ frames, including on core-to-core relays and reconnects.
 A viewer may also opt in with `size_owner: true` on `terminal.attach`, confirmed
 the same way and advertised as `size_owner` in `hello.features`. It then receives
 SIZED_BY (kind 8) on its stream: JSON `{"machine": "<core id>"}` naming the machine
-whose viewer sets the terminal's size, or `{}` when this viewer sets it. One comes
-before the first paint and one each time that changes, ahead of any RESIZE it
-causes. A viewer on the same machine as the one setting the size hears that
-machine's own core id.
+whose viewer's person sets the terminal's size, `{}` when this viewer sets it, or
+`{"nobody": true}` when no viewer does. One comes before the first paint and one each
+time that changes, ahead of any RESIZE it causes; changes with no output between them
+reach a stalled viewer as the latest one. A viewer on the same machine as the one
+setting the size hears that machine's own core id. Each relay names the machine its
+own client sits at in the attach's `origin`, and a relay passes on the `origin` it was
+given, so the name survives any number of hops; a viewer relayed by a core too old to
+set it gets neither SIZED_BY nor, if it types, RESIZE. A reconnect that loses
+`size_owner` closes the stream, as one that loses `resize_notifications` does.
 Without this opt-in, existing event-driven observers keep their previous output
 behavior: no additional resize paints or RESIZE frames.
 

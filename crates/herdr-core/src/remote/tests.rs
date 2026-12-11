@@ -387,7 +387,7 @@ async fn reconnect_rejects_downgrade_before_mapping_fallback_data() {
                     "relay",
                     "terminal.attach",
                     json!({"observe": true, "resumed": true, "resize_notifications": true}),
-                    Some(((sink, 7), true)),
+                    Some(((sink, 7), vec!["resize_notifications"])),
                     Duration::from_secs(1),
                 )
                 .await
@@ -411,6 +411,26 @@ async fn reconnect_rejects_downgrade_before_mapping_fallback_data() {
         });
         assert!(!lock(&line.streams).contains_key(&9), "rejected stream must never be mapped");
     }
+}
+
+#[tokio::test]
+async fn a_reattach_that_loses_size_owner_is_rejected_like_one_that_loses_resize() {
+    let (frames, mut rx) = mpsc::unbounded_channel();
+    let line = Line::new(frames, &json!({"features": ["resize_notifications", "size_owner"]}));
+    let conn = Arc::new(Conn::default());
+    conn.with(|out| out.open(7));
+    let calling = line.clone();
+    let task = tokio::spawn(async move {
+        let params = json!({"resumed": true, "resize_notifications": true, "size_owner": true});
+        let sink = Some(((conn, 7), vec!["resize_notifications", "size_owner"]));
+        calling.call_into("relay", "terminal.attach", params, sink, Duration::from_secs(1)).await
+    });
+    let request = rx.recv().await.unwrap();
+    let request: Value = serde_json::from_slice(&request[wire::HEADER..]).unwrap();
+    let downgraded = json!({"channel": 9, "resize_notifications": true, "size_owner": false});
+    line.take_reply(json!({"id": request["id"], "result": downgraded}));
+    assert!(task.await.unwrap().is_err(), "a reattach without SIZED_BY must be rejected");
+    assert!(!lock(&line.streams).contains_key(&9));
 }
 
 #[tokio::test]

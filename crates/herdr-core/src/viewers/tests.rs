@@ -37,6 +37,7 @@ fn request(observe: bool, resize_notifications: bool, size: (u16, u16)) -> Attac
         observe,
         resize_notifications,
         size_owner: false,
+        origin: Some("test".into()),
         history: 0,
         size,
         display: Display::default(),
@@ -48,7 +49,7 @@ fn request(observe: bool, resize_notifications: bool, size: (u16, u16)) -> Attac
 
 fn widened_after_attach(core: &Core, id: u32, observe: bool, size: (u16, u16)) -> String {
     let conn = Arc::new(Conn::default());
-    let channel = core.attach(&conn, id, request(observe, false, size)).unwrap();
+    let channel = core.attach(&conn, id, request(observe, false, size)).unwrap().channel;
     let mut viewer = ghostty_vt::Terminal::new(size.0, size.1, 1 << 20);
     conn.with(|out| {
         out.resume(channel);
@@ -66,7 +67,7 @@ fn widened_after_attach(core: &Core, id: u32, observe: bool, size: (u16, u16)) -
 fn a_viewer_attaching_at_the_terminals_size_after_a_resize_gets_soft_wraps() {
     let (core, id, root) = core_with_terminal();
     let leader = Arc::new(Conn::default());
-    let channel = core.attach(&leader, id, request(false, false, (20, 6))).unwrap();
+    let channel = core.attach(&leader, id, request(false, false, (20, 6))).unwrap().channel;
     let line = "$ one long line that wraps twice";
     core.lock().screens.get_mut(&id).unwrap().write(line.as_bytes());
     core.detach(&leader, Some(channel));
@@ -87,14 +88,14 @@ fn resize_drags_serialize_nothing_without_observers_and_only_latest_when_stalled
     let (core, id, root) = core_with_terminal();
     let leader = Arc::new(Conn::default());
     let request = |observe, resize_notifications| request(observe, resize_notifications, (80, 24));
-    let channel = core.attach(&leader, id, request(false, false)).unwrap();
+    let channel = core.attach(&leader, id, request(false, false)).unwrap().channel;
     PAINTS.set(0);
     for cols in 81..100 {
         core.viewer_resize(&leader, channel, cols, 24);
     }
     assert_eq!(PAINTS.get(), 0, "desktop-only drags must not serialize paints");
     let observer = Arc::new(Conn::default());
-    let observed = core.attach(&observer, id, request(true, true)).unwrap();
+    let observed = core.attach(&observer, id, request(true, true)).unwrap().channel;
     observer.with(|out| {
         out.resume(observed);
         out.data(observed, &vec![b'x'; wire::WINDOW]);
@@ -171,7 +172,7 @@ fn a_writer_with_no_repaint_waiting_does_not_wait_for_the_state_lock() {
 
 fn attach_at(core: &Core, id: u32, size: (u16, u16), shown: bool) -> (Arc<Conn>, u32) {
     let conn = Arc::new(Conn::default());
-    let channel = core.attach(&conn, id, AttachRequest { shown, ..request(false, false, size) }).unwrap();
+    let channel = core.attach(&conn, id, AttachRequest { shown, ..request(false, false, size) }).unwrap().channel;
     (conn, channel)
 }
 
@@ -226,13 +227,15 @@ fn a_typing_viewer_that_asked_hears_another_viewers_size_before_its_repaint() {
     let (core, id, root) = core_with_terminal();
     let (a, ach) = attach_at(&core, id, (100, 30), true);
     let b = Arc::new(Conn::default());
-    let bch = core.attach(&b, id, request(false, true, (80, 24))).unwrap();
+    let bch =
+        core.attach(&b, id, AttachRequest { size_owner: true, ..request(false, true, (80, 24)) }).unwrap().channel;
     let frames = |conn: &Arc<Conn>, channel| {
         core.prepare_repaints(conn);
         let mut frames = Vec::new();
         conn.with(|out| {
             out.resume(channel);
-            frames.extend(std::iter::from_fn(|| out.next_frame()).map(|f| (f[4], f[wire::HEADER..].to_vec())));
+            let shown = std::iter::from_fn(|| out.next_frame()).filter(|f| f[4] != wire::SIZED_BY);
+            frames.extend(shown.map(|f| (f[4], f[wire::HEADER..].to_vec())));
         });
         frames
     };
@@ -264,16 +267,68 @@ fn a_viewer_that_asked_hears_who_sets_the_size_once_per_change() {
         heard
     };
     let a = Arc::new(Conn::default());
-    let ach = core.attach(&a, id, asks((100, 30))).unwrap();
+    let ach = core.attach(&a, id, asks((100, 30))).unwrap().channel;
     assert_eq!(sized_by(&a, ach), ["{}"], "alone, it sets the size");
     let b = Arc::new(Conn::default());
-    let bch = core.attach(&b, id, asks((80, 24))).unwrap();
+    let bch = core.attach(&b, id, asks((80, 24))).unwrap().channel;
     assert_eq!(sized_by(&b, bch), ["{}"], "shown last, it sets the size");
     assert_eq!(sized_by(&a, ach), [r#"{"machine":"test"}"#], "another viewer on this machine does");
     core.viewer_input(&a, ach, b"a", false);
     core.viewer_input(&a, ach, b"a", false);
     assert_eq!(sized_by(&a, ach), ["{}"], "typed, and told once");
     assert_eq!(sized_by(&b, bch), [r#"{"machine":"test"}"#]);
+    drop(core);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_typing_viewer_hears_no_resize_unless_it_can_also_hear_whose_size_it_is() {
+    let (core, id, root) = core_with_terminal();
+    let unnamed = AttachRequest { size_owner: true, origin: None, ..request(false, true, (80, 24)) };
+    for (req, why) in [
+        (request(false, true, (80, 24)), "it never asked for SIZED_BY"),
+        (unnamed, "an old relay never named its machine"),
+    ] {
+        let conn = Arc::new(Conn::default());
+        let attached = core.attach(&conn, id, req).unwrap();
+        assert!(!attached.resize_notifications && !attached.size_owner, "{why}");
+        let mut kinds = Vec::new();
+        conn.with(|out| {
+            out.resume(attached.channel);
+            kinds.extend(std::iter::from_fn(|| out.next_frame()).map(|f| f[4]));
+        });
+        assert!(!kinds.contains(&wire::RESIZE) && !kinds.contains(&wire::SIZED_BY), "{why}: {kinds:?}");
+    }
+    drop(core);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_viewer_hears_that_nobody_sets_the_size_once_its_leader_leaves() {
+    let (core, id, root) = core_with_terminal();
+    let observer = Arc::new(Conn::default());
+    let watching = core.attach(&observer, id, AttachRequest { size_owner: true, ..request(true, true, (80, 24)) });
+    let och = watching.unwrap().channel;
+    let sized_by = |conn: &Arc<Conn>, channel| {
+        let mut heard = Vec::new();
+        conn.with(|out| {
+            out.resume(channel);
+            while let Some(f) = out.next_frame() {
+                if f[4] == wire::SIZED_BY {
+                    heard.push(String::from_utf8(f[wire::HEADER..].to_vec()).unwrap());
+                }
+            }
+        });
+        heard
+    };
+    assert_eq!(sized_by(&observer, och), [r#"{"nobody":true}"#], "no typing viewer");
+    let typing = Arc::new(Conn::default());
+    let tch =
+        core.attach(&typing, id, AttachRequest { origin: Some("air".into()), ..request(false, false, (100, 30)) });
+    let tch = tch.unwrap().channel;
+    assert_eq!(sized_by(&observer, och), [r#"{"machine":"air"}"#]);
+    core.detach(&typing, Some(tch));
+    assert_eq!(sized_by(&observer, och), [r#"{"nobody":true}"#], "its leader left");
     drop(core);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -342,14 +397,14 @@ fn a_viewer_back_after_a_dropped_line_keeps_its_place_in_the_typing_order() {
     let (stayed, channel) = attach_at(&core, id, (80, 24), true);
     core.viewer_input(&stayed, channel, b"x", false);
     let back = Arc::new(Conn::default());
-    let back_channel = core.attach(&back, id, resumed(Some(0), (100, 30))).unwrap();
+    let back_channel = core.attach(&back, id, resumed(Some(0), (100, 30))).unwrap().channel;
     assert_eq!(size_of(&core, id), (100, 30), "typed into after the one that stayed");
     core.detach(&back, Some(back_channel));
     core.attach(&back, id, resumed(Some(60_000), (100, 30))).unwrap();
     assert_eq!(size_of(&core, id), (80, 24), "typed into before the one that stayed");
 
     let shown = Arc::new(Conn::default());
-    let shown_channel = core.attach(&shown, id, resumed(None, (120, 40))).unwrap();
+    let shown_channel = core.attach(&shown, id, resumed(None, (120, 40))).unwrap().channel;
     core.viewer_shown(&shown, shown_channel, false);
     core.viewer_shown(&shown, shown_channel, true);
     assert_eq!(size_of(&core, id), (80, 24), "shown again, but never typed into");
@@ -361,7 +416,7 @@ fn a_viewer_back_after_a_dropped_line_keeps_its_place_in_the_typing_order() {
 fn an_observer_resized_is_painted_at_its_own_width() {
     let (core, id, root) = core_with_terminal();
     let observer = Arc::new(Conn::default());
-    let channel = core.attach(&observer, id, request(true, false, (40, 6))).unwrap();
+    let channel = core.attach(&observer, id, request(true, false, (40, 6))).unwrap().channel;
     core.viewer_resize(&observer, channel, 60, 8);
     assert_eq!(core.lock().viewers[&id][0].size, (60, 8));
     assert_eq!(size_of(&core, id), (80, 24), "an observer never sizes the terminal");
