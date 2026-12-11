@@ -285,7 +285,9 @@ mod tests {
             "a failed read is tried again"
         );
 
-        let file = crate::test_tmp().join(format!("hc-host-config-{}", crate::platform::random_hex()));
+        let dir = crate::test_tmp().join(format!("hc-host-config-{}", crate::platform::random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config");
         assert_eq!(read_changed(&file), None);
         std::fs::write(&file, "shell = nu").unwrap();
         assert_eq!(read_changed(&file).as_deref(), Some("shell = nu"), "a file that appears is read");
@@ -293,6 +295,7 @@ mod tests {
         assert_eq!(read_changed(&file).as_deref(), Some("shell = fish"), "an edit is read");
         std::fs::remove_file(&file).unwrap();
         assert_eq!(read_changed(&file), None);
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     #[test]
