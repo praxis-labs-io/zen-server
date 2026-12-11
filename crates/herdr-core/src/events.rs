@@ -95,8 +95,8 @@ pub(crate) enum Target<'a> {
     Machine,
 }
 
-fn record(t: &Terminal) -> Value {
-    json!(crate::terminals::Public(t.clone()))
+fn record(st: &State, t: &Terminal) -> Value {
+    json!(crate::terminals::Public::new(st, t.clone()))
 }
 
 pub enum Sink {
@@ -127,7 +127,7 @@ impl Core {
         if !filter.wants_terminals() {
             return Vec::new();
         }
-        let here = st.reg.terminals.values().map(record);
+        let here = st.reg.terminals.values().map(|t| record(st, t));
         let afar = st.mirrors.values().filter(|_| !filter.here_only).flat_map(|m| m.values().cloned());
         here.chain(afar).filter(|r| filter.matches(r)).collect()
     }
@@ -183,8 +183,9 @@ impl Core {
     /// it `was` hear about it too, or they'd keep it forever. One it newly
     /// matches gets the whole record with it, to add.
     pub fn emit_from(&self, st: &mut State, kind: &str, id: u32, data: Value, was: Option<&Terminal>) {
-        let Some(t) = st.reg.terminals.get(&id).or(was).map(record) else { return };
-        self.deliver(st, kind, &crate::terminals::address(id), data, &t, was.map(record).as_ref());
+        let Some(t) = st.reg.terminals.get(&id).or(was).map(|t| record(st, t)) else { return };
+        let was = was.map(|w| record(st, w));
+        self.deliver(st, kind, &crate::terminals::address(id), data, &t, was.as_ref());
     }
 
     /// One fact change about the terminal at `address` to every subscriber it

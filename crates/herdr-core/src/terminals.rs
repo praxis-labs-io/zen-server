@@ -472,7 +472,15 @@ const PRIVATE: &[&str] = &[
 /// A terminal as clients see it (API results, events): its facts, without
 /// the core's bookkeeping, which would only make it harder to keep stable.
 #[derive(Clone)]
-pub struct Public(pub Terminal);
+pub struct Public(Terminal);
+
+impl Public {
+    /// `t` with a parent on a peer named by the name the peer goes by here.
+    pub fn new(st: &crate::runtime::State, mut t: Terminal) -> Self {
+        t.parent = t.parent.map(|p| crate::remote::peer_named(st, &p));
+        Public(t)
+    }
+}
 
 impl Serialize for Public {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {

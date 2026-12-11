@@ -94,7 +94,7 @@ pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Va
     {
         params["caller_name"] = name.clone().into();
     }
-    // Our callers travel by our id (the machine names them; see `from_peer`);
+    // Our callers travel by our id, which the machine keeps them by;
     // a peer names callers from here itself.
     if let (To::Machine(_), Some(caller)) = (&to, params["caller"].as_str()) {
         params["caller"] = format!("{}/{caller}", core.info.id).into();

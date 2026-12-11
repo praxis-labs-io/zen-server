@@ -679,16 +679,62 @@ async fn a_machine_wins_over_a_peer_in_a_children_wait_unless_they_are_one_core(
     paths.create_dirs().unwrap();
     let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
     core.lock().peers.insert("p1".into(), Peer { name: "desk".into(), ..Default::default() });
-    for (machine, wait) in [("other", None), ("p1", Some("desk/t1".to_string()))] {
+    for (machine, wait) in [("other", None), ("p1", Some("p1/t1".to_string()))] {
         let m: Machine = serde_json::from_value(json!({
             "name": "desk", "target": "desk", "id": machine, "host": "desk", "version": "test", "session": null
         }))
         .unwrap();
         core.lock().machines = vec![m];
-        assert_eq!(peer_address(&core, "desk/t1"), wait, "machine {machine}");
+        assert_eq!(peer_address(&core, &core.lock(), "desk/t1"), wait, "machine {machine}");
     }
     core.lock().peers.insert("p2".into(), Peer { name: "other".into(), ..Default::default() });
     core.lock().machines[0].id = "other".into();
-    assert_eq!(peer_address(&core, "other/t1"), None, "a machine's id wins too");
+    assert_eq!(peer_address(&core, &core.lock(), "other/t1"), None, "a machine's id wins too");
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn a_parent_kept_by_a_peers_name_is_kept_by_its_id_after_a_restart_and_shown_by_its_name() {
+    let root = std::path::PathBuf::from(format!("/var/tmp/hc-peer-{}", crate::platform::random_hex()));
+    let paths = Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.clone(),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let mut reg = crate::terminals::Registry::default();
+    let new = |parent: &str| crate::terminals::NewTerminal {
+        parent: Some(parent.into()),
+        argv: vec!["sh".into()],
+        ..Default::default()
+    };
+    let child = reg.create(new("desk/t1"), 0).unwrap();
+    let local = reg.create(new("t9"), 0).unwrap();
+    std::fs::write(root.join("terminals.json"), serde_json::to_vec(&reg).unwrap()).unwrap();
+    let peers = json!({"p1": {"name": "desk", "calls_me": "here"}});
+    std::fs::write(root.join("peers.json"), peers.to_string()).unwrap();
+    let desk =
+        json!([{"name": "desk", "target": "desk", "id": "m1", "host": "desk", "version": "test", "session": null}]);
+    std::fs::write(root.join("machines.json"), desk.to_string()).unwrap();
+    let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    let st = core.lock();
+    let parent = |id: u32| st.reg.terminals[&id].parent.clone();
+    assert_eq!(parent(child).as_deref(), Some("p1/t1"));
+    assert_eq!(parent(local).as_deref(), Some("t9"));
+    let shown = json!(crate::terminals::Public::new(&st, st.reg.terminals[&child].clone()));
+    assert_eq!(shown["parent"], "desk/t1");
+    drop(st);
+    drop(core);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_child_on_a_machine_this_core_added_may_be_answered_by_the_name_it_calls_back_with() {
+    let rohan =
+        json!({"name": "rohan", "target": "rohan", "id": "m1", "host": "rohan", "version": "test", "session": null});
+    let st = State { machines: vec![serde_json::from_value(rohan).unwrap()], ..Default::default() };
+    assert!(answerable(&st, "rohan/t5"));
+    assert!(answerable(&st, "m1/t5"));
+    assert!(!answerable(&st, "elsewhere/t5"));
 }

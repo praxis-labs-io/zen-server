@@ -366,7 +366,7 @@ mod tests {
         assert!(saved.contains("private-token") && saved.contains("private-command"));
         let t = &reg.terminals[&id];
         assert!(!format!("{t:?}").contains("private-token"));
-        let public = serde_json::to_string(&crate::terminals::Public(t.clone())).unwrap();
+        let public = serde_json::to_string(&crate::terminals::Public::new(&Default::default(), t.clone())).unwrap();
         assert!(!public.contains("resume") && !public.contains("private-command") && !public.contains("private-token"));
     }
 }

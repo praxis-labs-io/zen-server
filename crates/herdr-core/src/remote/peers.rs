@@ -57,17 +57,14 @@ pub fn peer_joined(core: &Arc<Core>, conn: &Arc<Conn>, hello: &Value) {
     save_peers(core, &st);
 }
 
-/// A call from a peer: its callers (`<its id>/t3`) as this core calls them.
+/// A call from a peer, with the features its line agreed. Its callers stay
+/// `<its id>/t3`: an id outlives the name it goes by here.
 pub fn from_peer(core: &Core, conn: Option<&Arc<Conn>>, mut params: Value) -> Value {
     let Some(conn) = conn else { return params };
     let st = core.lock();
     let key = conn_key(conn);
-    let Some((id, (_, line))) = st.peer_lines.iter().find(|(_, (k, _))| *k == key) else { return params };
-    negotiate_features(line, &mut params);
-    if let (Some(rest), Some(peer)) =
-        (params["caller"].as_str().and_then(|c| c.strip_prefix(&format!("{id}/"))), st.peers.get(id))
-    {
-        params["caller"] = format!("{}/{rest}", peer.name).into();
+    if let Some((_, line)) = st.peer_lines.values().find(|(k, _)| *k == key) {
+        negotiate_features(line, &mut params);
     }
     params
 }
@@ -111,45 +108,70 @@ pub fn tell_peer(core: &Core, st: &mut State, parent: &str, notes: &[String]) {
     }
 }
 
-/// An address on a core that dialed in, as parents from there are kept here
-/// (`<its name>/t3`); `None` for anything else. A machine's name or id wins
-/// over a peer's name, as in routing, unless the two are one core.
-pub fn peer_address(core: &Core, address: &str) -> Option<String> {
+/// An address on a core that dialed in, by that core's id (`<its id>/t3`), as
+/// parents from there are kept here; `None` for anything else. A machine's
+/// name or id wins over a peer's name, as in routing, unless the two are one core.
+pub fn peer_address(core: &Core, st: &State, address: &str) -> Option<String> {
     let (prefix, rest) = address.split_once('/')?;
-    let st = core.lock();
     if prefix == core.info.id || prefix == core.info.name {
         return None;
     }
-    let (id, peer) = st.peers.iter().find(|(id, p)| *id == prefix || p.name == prefix)?;
-    if st.machines.iter().any(|m| (m.name == prefix || m.id == prefix) && m.id != *id) {
-        return None;
+    if let Some(m) = st.machines.iter().find(|m| m.name == prefix || m.id == prefix) {
+        return st.peers.contains_key(&m.id).then(|| format!("{}/{rest}", m.id));
     }
-    Some(format!("{}/{rest}", peer.name))
+    let (id, _) = st.peers.iter().find(|(id, p)| *id == prefix || p.name == prefix)?;
+    Some(format!("{id}/{rest}"))
+}
+
+/// Parents kept by a peer's name before they were kept by its id: by its id
+/// now. The name meant that peer when it was kept, whatever else took it since.
+pub fn parents_by_peer_id(st: &mut State) -> bool {
+    let moved: Vec<(u32, String)> = st
+        .reg
+        .terminals
+        .values()
+        .filter_map(|t| {
+            let (prefix, rest) = t.parent.as_deref()?.split_once('/')?;
+            if st.peers.contains_key(prefix) {
+                return None;
+            }
+            let (id, _) = st.peers.iter().find(|(_, p)| p.name == prefix)?;
+            Some((t.id(), format!("{id}/{rest}")))
+        })
+        .collect();
+    for (id, parent) in &moved {
+        st.reg.terminals.get_mut(id).expect("listed").parent = Some(parent.clone());
+    }
+    !moved.is_empty()
+}
+
+/// `address` with a peer's id as the name the peer goes by here (`desk/t3`);
+/// anything else as is. Results and events name a peer so: the peer itself
+/// reads its id back as its own.
+pub fn peer_named(st: &State, address: &str) -> String {
+    match address.split_once('/').and_then(|(prefix, rest)| Some((st.peers.get(prefix)?, rest))) {
+        Some((peer, rest)) => format!("{}/{rest}", peer.name),
+        None => address.into(),
+    }
 }
 
 /// `address` as `machine ls` names its machine: a terminal on a machine this
 /// core added, or on a peer it also added as a machine, goes by that machine's
-/// name; anything else as is.
+/// name; on any other peer, by the peer's name.
 pub fn as_listed(st: &State, address: &str) -> String {
-    let Some((prefix, rest)) = address.split_once('/') else { return address.into() };
-    if st.machines.iter().any(|m| m.name == prefix) {
-        return address.into();
-    }
-    let id = match st.peers.iter().find(|(id, p)| *id == prefix || p.name == prefix) {
-        Some((id, _)) => id.as_str(),
-        None => prefix,
-    };
-    match st.machines.iter().find(|m| m.id == id) {
-        Some(m) => format!("{}/{rest}", m.name),
-        None => address.into(),
+    match address.split_once('/').and_then(|(prefix, rest)| Some((st.machines.iter().find(|m| m.id == prefix)?, rest)))
+    {
+        Some((m, rest)) => format!("{}/{rest}", m.name),
+        None => peer_named(st, address),
     }
 }
 
 /// Whether a terminal here may send to `address`, a terminal elsewhere: any on
 /// a machine this core added; on a peer, only a parent of a terminal here.
 pub fn answerable(st: &State, address: &str) -> bool {
-    let listed = as_listed(st, address);
-    let on_machine = listed.split_once('/').is_some_and(|(prefix, _)| st.machines.iter().any(|m| m.name == prefix));
+    let on_machine = address
+        .split_once('/')
+        .is_some_and(|(prefix, _)| st.machines.iter().any(|m| m.id == prefix || m.name == prefix));
     on_machine || st.reg.terminals.values().any(|t| t.parent.as_deref() == Some(address))
 }
 

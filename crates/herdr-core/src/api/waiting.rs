@@ -116,10 +116,13 @@ pub(super) fn as_is(t: &Terminal, ended: bool) -> WaitResult {
 /// Resolve whose children: a local terminal or a parent on a peer.
 pub(super) fn children_of(core: &Core, p: &WaitParams) -> Result<(Option<u32>, String), RpcError> {
     match (&p.terminal, &p.caller) {
-        (Some(t), _) => match crate::remote::peer_address(core, t) {
-            Some(afar) => Ok((None, afar)),
-            None => resolve(core, t).map(|id| (Some(id), crate::terminals::address(id))),
-        },
+        (Some(t), _) => {
+            let afar = crate::remote::peer_address(core, &core.lock(), t);
+            match afar {
+                Some(afar) => Ok((None, afar)),
+                None => resolve(core, t).map(|id| (Some(id), crate::terminals::address(id))),
+            }
+        }
         (None, Some(caller)) => {
             crate::terminals::parse_id(caller).map(|id| (Some(id), crate::terminals::address(id))).ok_or_else(|| {
                 RpcError::new("needs_target", "whose children?", "run it inside a terminal, or name the parent")
@@ -210,8 +213,9 @@ pub(super) async fn wait_children(
         return Err(RpcError::invalid_params("children waits take no output; wait on one terminal for that"));
     }
     let (parent, address) = children_of(core, p)?;
+    let shown = crate::remote::peer_named(&core.lock(), &address);
     let done = |children: Vec<WaitResult>| WaitResult {
-        terminal: address.clone(),
+        terminal: shown.clone(),
         ended: true,
         reason: "children".into(),
         status: None,
