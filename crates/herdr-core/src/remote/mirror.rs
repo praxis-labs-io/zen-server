@@ -1,6 +1,7 @@
 //! A machine's terminals as this core last saw them, kept from its event stream.
 
-use super::{Line, localize_in, lock, map_addresses};
+use super::route::{localize_in, map_addresses};
+use super::{Line, lock};
 use crate::machines::Machine;
 use crate::runtime::{Core, State};
 use serde_json::{Value, json};
