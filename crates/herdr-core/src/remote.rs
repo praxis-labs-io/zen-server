@@ -42,7 +42,7 @@ pub use peers::{
 use run::forward_once;
 #[cfg(test)]
 use viewers::automatic_input;
-use viewers::{RESIZE_LOST, negotiate_resize, reattach};
+use viewers::{RESIZE_LOST, negotiate_features, reattach};
 pub use viewers::{Relayed, attach, conn_gone, relay_in};
 
 #[cfg(test)]
@@ -458,9 +458,9 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
                     });
                 }
             }
-            (there, wire::RESIZE) if payload.len() == 4 => {
+            (there, kind @ (wire::RESIZE | wire::SIZED_BY)) if kind != wire::RESIZE || payload.len() == 4 => {
                 if let Some((conn, here)) = lock(&line.streams).get(&there) {
-                    conn.with(|out| out.ordered_resize(*here, &payload));
+                    conn.with(|out| out.ordered(*here, kind, &payload));
                 }
             }
             (there, wire::CLOSE) => {

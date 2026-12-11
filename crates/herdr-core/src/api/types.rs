@@ -460,6 +460,10 @@ pub struct AttachParams {
     #[arg(skip)]
     #[serde(default)]
     pub resize_notifications: bool,
+    /// The viewer understands core-to-viewer SIZED_BY, naming whose viewer sets the size.
+    #[arg(skip)]
+    #[serde(default)]
+    pub size_owner: bool,
     /// Scrollback lines to show first (main screen only).
     #[arg(long, default_value_t = 0)]
     #[serde(default)]
@@ -506,6 +510,8 @@ pub struct AttachResult {
     /// True only when the entire path sends RESIZE before replacement paints.
     /// False or absent means the viewer must track size changes separately.
     pub resize_notifications: bool,
+    /// True only when the entire path sends SIZED_BY. False or absent means none arrives.
+    pub size_owner: bool,
     /// The entire attach path accepts AUTOMATIC_INPUT (kind 6). Absent means use DATA.
     pub automatic_input: bool,
 }

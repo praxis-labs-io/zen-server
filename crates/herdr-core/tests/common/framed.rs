@@ -80,6 +80,8 @@ pub struct Viewer {
     pub closed: Option<Value>,
     /// Send credit back as bytes arrive (a well-behaved viewer).
     pub credit: bool,
+    /// The last SIZED_BY payload.
+    pub sized_by: Option<Value>,
 }
 
 impl Viewer {
@@ -93,7 +95,7 @@ impl Viewer {
         let reply = conn.call("terminal.attach", params);
         let channel = reply["result"]["channel"].as_u64().unwrap_or_else(|| panic!("{reply}")) as u32;
         let screen = ghostty_vt::Terminal::new(cols, rows, 1 << 20);
-        Viewer { conn, channel, screen, received: 0, raw: Vec::new(), closed: None, credit: true }
+        Viewer { conn, channel, screen, received: 0, raw: Vec::new(), closed: None, credit: true, sized_by: None }
     }
 
     fn take(&mut self, (channel, kind, payload): Frame) {
@@ -111,6 +113,7 @@ impl Viewer {
                     self.conn.send(self.channel, wire::CREDIT, &(payload.len() as u32).to_le_bytes());
                 }
             }
+            wire::SIZED_BY => self.sized_by = serde_json::from_slice(&payload).ok(),
             wire::CLOSE => self.closed = Some(serde_json::from_slice(&payload).unwrap_or(Value::Null)),
             _ => {}
         }

@@ -36,6 +36,7 @@ fn request(observe: bool, resize_notifications: bool, size: (u16, u16)) -> Attac
     AttachRequest {
         observe,
         resize_notifications,
+        size_owner: false,
         history: 0,
         size,
         display: Display::default(),
@@ -242,6 +243,37 @@ fn a_typing_viewer_that_asked_hears_another_viewers_size_before_its_repaint() {
     let typed = frames(&b, bch);
     assert_eq!(typed[0], (wire::RESIZE, vec![100, 0, 30, 0]), "a typed, so its size");
     assert_eq!((typed[1].0, typed[1].1[0]), (wire::DATA, 0x18), "then a repaint at that size");
+    drop(core);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_viewer_that_asked_hears_who_sets_the_size_once_per_change() {
+    let (core, id, root) = core_with_terminal();
+    let asks = |size| AttachRequest { size_owner: true, ..request(false, false, size) };
+    let sized_by = |conn: &Arc<Conn>, channel| {
+        let mut heard = Vec::new();
+        conn.with(|out| {
+            out.resume(channel);
+            while let Some(f) = out.next_frame() {
+                if f[4] == wire::SIZED_BY {
+                    heard.push(String::from_utf8(f[wire::HEADER..].to_vec()).unwrap());
+                }
+            }
+        });
+        heard
+    };
+    let a = Arc::new(Conn::default());
+    let ach = core.attach(&a, id, asks((100, 30))).unwrap();
+    assert_eq!(sized_by(&a, ach), ["{}"], "alone, it sets the size");
+    let b = Arc::new(Conn::default());
+    let bch = core.attach(&b, id, asks((80, 24))).unwrap();
+    assert_eq!(sized_by(&b, bch), ["{}"], "shown last, it sets the size");
+    assert_eq!(sized_by(&a, ach), [r#"{"machine":"test"}"#], "another viewer on this machine does");
+    core.viewer_input(&a, ach, b"a", false);
+    core.viewer_input(&a, ach, b"a", false);
+    assert_eq!(sized_by(&a, ach), ["{}"], "typed, and told once");
+    assert_eq!(sized_by(&b, bch), [r#"{"machine":"test"}"#]);
     drop(core);
     std::fs::remove_dir_all(root).unwrap();
 }

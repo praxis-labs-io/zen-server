@@ -21,6 +21,7 @@ pub const FEATURES: &[&str] = &[
     "status",
     "shell",
     "resize_notifications",
+    "size_owner",
     "automatic_input",
     "restart_environment",
     "put_chunks",
@@ -530,6 +531,7 @@ async fn terminal_attach(core: Ctx<'_>, p: AttachParams) -> Result<AttachResult,
     let req = crate::viewers::AttachRequest {
         observe: p.observe,
         resize_notifications: p.resize_notifications,
+        size_owner: p.size_owner,
         history: p.history,
         size: (p.cols, p.rows),
         display: p.display,
@@ -542,6 +544,7 @@ async fn terminal_attach(core: Ctx<'_>, p: AttachParams) -> Result<AttachResult,
         channel,
         terminal: Public(record(core, id)?),
         resize_notifications: p.resize_notifications,
+        size_owner: p.size_owner,
         automatic_input: true,
     })
 }

@@ -109,6 +109,13 @@ Size/paint pairs share stream ordering and wait for DATA credit; RESIZE itself
 does not consume credit. Intermediate unsent grids are coalesced, and a paint is
 serialized only when the viewer has credit. The attach reply precedes stream
 frames, including on core-to-core relays and reconnects.
+A viewer may also opt in with `size_owner: true` on `terminal.attach`, confirmed
+the same way and advertised as `size_owner` in `hello.features`. It then receives
+SIZED_BY (kind 8) on its stream: JSON `{"machine": "<core id>"}` naming the machine
+whose viewer sets the terminal's size, or `{}` when this viewer sets it. One comes
+before the first paint and one each time that changes, ahead of any RESIZE it
+causes. A viewer on the same machine as the one setting the size hears that
+machine's own core id.
 Without this opt-in, existing event-driven observers keep their previous output
 behavior: no additional resize paints or RESIZE frames.
 
