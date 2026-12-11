@@ -92,7 +92,7 @@ sending kind 6; absent/false means send DATA (legacy activity behavior). Old cor
 ignore unknown local frame kinds, so sending kind 6 without negotiation loses input.
 Relays preserve the tag and close a previously capable stream if support is lost
 on reconnect; attach again to negotiate the fallback. Untagged DATA is unchanged.
-Observers may opt in with `resize_notifications: true` on `terminal.attach`:
+Any viewer, typing or observing, may opt in with `resize_notifications: true` on `terminal.attach`:
 the client must apply incoming RESIZE before consuming subsequent DATA.
 The reply confirms `resize_notifications: true` only when every core on the path
 supports it. False or an absent field means the client must track size through
@@ -101,12 +101,13 @@ Cores advertise `resize_notifications` in both hello requests and replies, so an
 older intermediate relay cannot silently drop the grid announcements. If a
 previously capable path loses support on reconnect, its stream closes; attach
 again to negotiate the fallback.
-These confirmed observers receive the terminal's actual grid before their first paint.
+These confirmed viewers receive the terminal's actual grid before their first paint,
+so one that does not set the size can draw at the size another viewer set.
 When that grid changes, pending output is superseded by RESIZE followed by an
 authoritative paint (starting with CAN to cancel any unfinished sequence).
 Size/paint pairs share stream ordering and wait for DATA credit; RESIZE itself
 does not consume credit. Intermediate unsent grids are coalesced, and a paint is
-serialized only when the observer has credit. The attach reply precedes stream
+serialized only when the viewer has credit. The attach reply precedes stream
 frames, including on core-to-core relays and reconnects.
 Without this opt-in, existing event-driven observers keep their previous output
 behavior: no additional resize paints or RESIZE frames.

@@ -221,6 +221,32 @@ fn the_shown_viewer_typed_into_last_sets_the_size() {
 }
 
 #[test]
+fn a_typing_viewer_that_asked_hears_another_viewers_size_before_its_repaint() {
+    let (core, id, root) = core_with_terminal();
+    let (a, ach) = attach_at(&core, id, (100, 30), true);
+    let b = Arc::new(Conn::default());
+    let bch = core.attach(&b, id, request(false, true, (80, 24))).unwrap();
+    let frames = |conn: &Arc<Conn>, channel| {
+        core.prepare_repaints(conn);
+        let mut frames = Vec::new();
+        conn.with(|out| {
+            out.resume(channel);
+            frames.extend(std::iter::from_fn(|| out.next_frame()).map(|f| (f[4], f[wire::HEADER..].to_vec())));
+        });
+        frames
+    };
+    let attached = frames(&b, bch);
+    assert_eq!(attached[0], (wire::RESIZE, vec![80, 0, 24, 0]), "the size it attached at, before its first paint");
+    assert_eq!(attached[1].0, wire::DATA);
+    core.viewer_input(&a, ach, b"a", false);
+    let typed = frames(&b, bch);
+    assert_eq!(typed[0], (wire::RESIZE, vec![100, 0, 30, 0]), "a typed, so its size");
+    assert_eq!((typed[1].0, typed[1].1[0]), (wire::DATA, 0x18), "then a repaint at that size");
+    drop(core);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn mouse_motion_does_not_count_as_typing_but_clicks_scrolls_and_keys_do() {
     let (core, id, root) = core_with_terminal();
     let (a, ach) = attach_at(&core, id, (100, 30), true);
