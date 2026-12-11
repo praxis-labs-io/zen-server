@@ -18,12 +18,59 @@ pub struct Relayed {
     pub typed_at: Option<Instant>,
     /// When it last came on screen here.
     pub shown_at: Instant,
+    pub held: Held,
+}
+
+/// Keys typed into a relayed viewer while its line is down. Sent when it is
+/// attached again within the cap of the first; past it, thrown away with
+/// everything typed until then, so a half-typed command never runs.
+#[derive(Clone, Default)]
+pub struct Held {
+    since: Option<Instant>,
+    bytes: Vec<u8>,
+    thrown: bool,
+}
+
+impl Held {
+    fn push(&mut self, bytes: &[u8]) {
+        let since = *self.since.get_or_insert_with(Instant::now);
+        self.thrown |= since.elapsed() > input_hold() || self.bytes.len() + bytes.len() > wire::MAX_PENDING;
+        if self.thrown {
+            self.bytes = Vec::new();
+        } else {
+            self.bytes.extend_from_slice(bytes);
+        }
+    }
+
+    pub(super) fn take(&mut self) -> Vec<u8> {
+        let held = std::mem::take(self);
+        let fresh = held.since.is_some_and(|since| since.elapsed() <= input_hold());
+        if held.thrown || !fresh { Vec::new() } else { held.bytes }
+    }
+}
+
+/// Long enough for a line that drops and comes straight back; past it the
+/// person has seen Not Connected, and what they typed is no longer one intent.
+fn input_hold() -> Duration {
+    crate::input::env_ms("HC_INPUT_HOLD_MS", 5000)
+}
+
+/// Frames a dead line never wrote: the keys among them wait for their viewer's reattach.
+pub(super) fn hold_unwritten(st: &mut State, line: &Arc<Line>, frames: impl Iterator<Item = Vec<u8>>) {
+    for frame in frames {
+        let Some(header) = frame.first_chunk::<{ wire::HEADER }>() else { continue };
+        let Ok((there, wire::DATA, _)) = wire::decode_header(header) else { continue };
+        if let Some(r) = st.relayed.values_mut().find(|r| r.there == there && Arc::ptr_eq(&r.line, line)) {
+            r.held.push(&frame[wire::HEADER..]);
+        }
+    }
 }
 
 /// Why an opted-in stream was refused: a hop on the way lost resize support.
 pub(super) const RESIZE_LOST: &str = "resize notifications lost";
 
-/// Viewers left waiting by a dropped line to `m` get their terminal back.
+/// Viewers left waiting by a dropped line to `m` get their terminal back. Keys
+/// held meanwhile go out under the core lock relay_in takes, ahead of later keys.
 pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
     let mut waiting: Vec<_> = core
         .lock()
@@ -84,6 +131,10 @@ pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
                         wire::FACTS,
                         current.params["display"].to_string().as_bytes(),
                     ));
+                }
+                let held = current.held.take();
+                if !held.is_empty() {
+                    let _ = line.frames.send(wire::encode(there, wire::DATA, &held));
                 }
             }
             None => {
@@ -159,6 +210,7 @@ pub async fn attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Valu
                 params,
                 typed_at: None,
                 shown_at: Instant::now(),
+                held: Held::default(),
             };
             conn.outbox().set_relayed(here, true);
             core.lock().relayed.insert((conn_key(conn), here), viewer);
@@ -182,8 +234,11 @@ pub fn relay_in(core: &Core, conn: &Arc<Conn>, here: u32, kind: u8, payload: &[u
     let Some(r) = st.relayed.get_mut(&(conn_key(conn), here)) else { return false };
     let resize = kind == wire::RESIZE && payload.len() == 4;
     let forwarded = r.line.frames.send(wire::encode(r.there, kind, payload)).is_ok();
+    if kind == wire::DATA && !forwarded {
+        r.held.push(payload);
+    }
     if r.params["observe"] != true {
-        if kind == wire::DATA && forwarded {
+        if kind == wire::DATA {
             r.typed_at = Some(Instant::now());
         } else if kind == wire::SHOWN && payload.first() == Some(&1) && r.params["shown"] == false {
             r.shown_at = Instant::now();

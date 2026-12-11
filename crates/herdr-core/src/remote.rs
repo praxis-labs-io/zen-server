@@ -381,7 +381,7 @@ async fn refresh_status(core: &Arc<Core>, m: &Machine, line: &Arc<Line>) {
 
 /// Serves one open line until it closes.
 async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
-    let (frames, mut out) = mpsc::unbounded_channel::<Vec<u8>>();
+    let (frames, out) = mpsc::unbounded_channel::<Vec<u8>>();
     let line = Line::new(frames, &d.hello);
     {
         let mut st = core.lock();
@@ -397,14 +397,8 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
     let id = line.next.fetch_add(1, Ordering::Relaxed);
     lock(&line.mirror).0 = id;
     line.message(&json!({"jsonrpc": "2.0", "id": id, "method": "events.subscribe", "params": {}}));
-    let mut stdin = d.stdin;
-    let writer = tokio::spawn(async move {
-        while let Some(frame) = out.recv().await {
-            if stdin.write_all(&frame).await.is_err() {
-                return;
-            }
-        }
-    });
+    let stop = Arc::new(tokio::sync::Notify::new());
+    let writer = tokio::spawn(write_line(core.clone(), Arc::downgrade(&line), d.stdin, out, stop.clone()));
     // ssh's own messages must not fill its pipe.
     let mut stderr = d.stderr;
     let drain = tokio::spawn(async move { tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await });
@@ -478,7 +472,8 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
             _ => {}
         }
     }
-    writer.abort();
+    stop.notify_one();
+    let _ = writer.await;
     drain.abort();
     // No longer the line to use, before anyone waiting hears it is lost (a
     // retry must not pick this dead line up again).
@@ -503,6 +498,37 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
     // Killed, not waited for: a Mac core once never heard the old ssh had
     // died and stayed "connecting" for good. It is reaped in the background.
     let _ = d.child.start_kill();
+}
+
+/// Writes frames to the line until a write fails or `stop`. Then it closes the
+/// queue under the core lock that relay_in sends under, and holds the keys it
+/// never wrote, so a key relay_in holds after that goes behind them.
+async fn write_line(
+    core: Arc<Core>,
+    line: std::sync::Weak<Line>,
+    mut stdin: impl tokio::io::AsyncWrite + Unpin,
+    mut out: mpsc::UnboundedReceiver<Vec<u8>>,
+    stop: Arc<tokio::sync::Notify>,
+) {
+    let unwritten = loop {
+        let frame = tokio::select! {
+            frame = out.recv() => match frame {
+                Some(frame) => frame,
+                None => return,
+            },
+            () = stop.notified() => break None,
+        };
+        tokio::select! {
+            written = stdin.write_all(&frame) => if written.is_err() {
+                break Some(frame);
+            },
+            () = stop.notified() => break Some(frame),
+        }
+    };
+    let Some(line) = line.upgrade() else { return };
+    let mut st = core.lock();
+    out.close();
+    viewers::hold_unwritten(&mut st, &line, unwritten.into_iter().chain(std::iter::from_fn(|| out.try_recv().ok())));
 }
 
 /// CAN first: the line may have dropped mid-sequence, which would swallow this.

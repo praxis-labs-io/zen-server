@@ -29,6 +29,7 @@ pub const FEATURES: &[&str] = &[
     "paste",
     "run_output",
     "queue",
+    "held_input",
 ];
 pub const FINISHED_LINES: usize = 1000;
 /// Terminal identity variables replaced by the core's defaults unless explicitly overridden.
