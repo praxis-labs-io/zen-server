@@ -66,6 +66,9 @@ pub(crate) fn incomplete_tail(input: &[u8]) -> usize {
         let len = match rest.first() {
             None => None,
             // CSI: parameters, then one final byte.
+            Some(b'[') if rest.get(1) == Some(&b'M') => {
+                crate::viewers::mouse_report(&input[esc..]).map(|(_, after)| rest.len() - after.len())
+            }
             Some(b'[') => rest[1..].iter().position(|b| (0x40..=0x7e).contains(b)).map(|p| p + 2),
             // OSC, DCS, APC: until BEL or ST; a runaway one is let through
             // rather than held forever.
@@ -362,6 +365,11 @@ mod tests {
         assert_eq!(incomplete_tail(b"ab\x1b[A"), 5);
         assert_eq!(incomplete_tail(b"\x1b]11;rgb:ff\x1b\\x"), 14, "ended by ST");
         assert_eq!(incomplete_tail(b"\x1bx"), 2, "alt+x");
+        assert_eq!(incomplete_tail(b"ab\x1b[MC*"), 2, "an X10 mouse report: three bytes after its M");
+        assert_eq!(incomplete_tail(b"ab\x1b[MC*%"), 8);
+        assert_eq!(incomplete_tail(b"ab\x1b[MC\xc4"), 2, "a UTF-8 mouse report cut inside a coordinate");
+        assert_eq!(incomplete_tail(b"ab\x1b[MC\xc4\x80"), 2);
+        assert_eq!(incomplete_tail(b"ab\x1b[MC\xc4\x80%"), 9);
     }
 
     #[test]
