@@ -128,6 +128,8 @@ fn rgb(hex: Option<&str>) -> Option<Rgb> {
 enum SizedBy {
     This,
     Machine(String),
+    // A viewer relayed by a core too old to name its machine.
+    UnknownMachine,
     Nobody,
 }
 
@@ -194,8 +196,8 @@ impl Core {
         if !req.observe {
             self.apply_size(&mut st, id);
         }
-        let sized_by =
-            size_owner.then(|| self.sized_by_for(&st, id, st.viewers[&id].last().expect("viewer just added")));
+        let sized_by = (size_owner && !leader_is_unsized(&st, id))
+            .then(|| self.sized_by_for(&st, id, st.viewers[&id].last().expect("viewer just added")));
         st.viewers.get_mut(&id).unwrap().last_mut().unwrap().sized_by = sized_by.clone();
         let viewer = st.viewers[&id].last().expect("viewer just added");
         let paint = first_paint(&st, id, req.history, reflows(viewer, st.screens[&id].size().0));
@@ -530,9 +532,7 @@ impl Core {
     /// The leader sets size and display facts. With typing viewers but none
     /// shown, the size stays; with no typing viewer, the terminal runs headless.
     fn apply_size(&self, st: &mut State, id: u32) {
-        let unsized_leader =
-            st.viewers.get(&id).and_then(|vs| leader(vs)).is_some_and(|v| v.size.0 == 0 || v.size.1 == 0);
-        if !unsized_leader {
+        if !leader_is_unsized(st, id) {
             self.tell_size_owner(st, id);
         }
         let typing = st.viewers.get(&id).is_some_and(|vs| vs.iter().any(|v| !v.observe));
@@ -571,7 +571,7 @@ impl Core {
         if Arc::ptr_eq(&leader.conn, &viewer.conn) && leader.channel == viewer.channel {
             return SizedBy::This;
         }
-        leader.origin.clone().map_or(SizedBy::Nobody, SizedBy::Machine)
+        leader.origin.clone().map_or(SizedBy::UnknownMachine, SizedBy::Machine)
     }
 
     // Ahead of any RESIZE, so a viewer knows whose grid the next paint is drawn for.
@@ -642,10 +642,16 @@ impl Core {
     }
 }
 
+// A leader with no grid yet sets no size, so nobody is told it does until it has one.
+fn leader_is_unsized(st: &State, id: u32) -> bool {
+    st.viewers.get(&id).and_then(|vs| leader(vs)).is_some_and(|v| v.size.0 == 0 || v.size.1 == 0)
+}
+
 fn sized_by_payload(by: &SizedBy) -> Vec<u8> {
     match by {
         SizedBy::This => serde_json::json!({}),
         SizedBy::Machine(machine) => serde_json::json!({ "machine": machine }),
+        SizedBy::UnknownMachine => serde_json::json!({ "machine": null }),
         SizedBy::Nobody => serde_json::json!({ "nobody": true }),
     }
     .to_string()

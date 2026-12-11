@@ -276,10 +276,11 @@ impl Outbox {
     pub fn ordered(&mut self, channel: u32, kind: u8, payload: &[u8]) {
         if let Some(s) = self.streams.get_mut(&channel) {
             let at = s.pending.len();
-            if kind == SIZED_BY {
-                s.marks.retain(|m| m.kind != SIZED_BY || m.at != at);
+            let superseded = s.marks.iter_mut().find(|m| kind == SIZED_BY && m.kind == SIZED_BY && m.at == at);
+            match superseded {
+                Some(mark) => mark.payload = payload.to_vec(),
+                None => s.marks.push_back(Mark { at, kind, payload: payload.to_vec() }),
             }
-            s.marks.push_back(Mark { at, kind, payload: payload.to_vec() });
         }
     }
 
@@ -416,6 +417,23 @@ mod tests {
         let owners: Vec<_> = std::iter::from_fn(|| out.next_frame()).filter(|f| f[4] == SIZED_BY).collect();
         assert_eq!(owners.len(), 1, "one owner change is queued per point in the output");
         assert_eq!(&owners[0][HEADER..], &999u32.to_le_bytes()[..]);
+    }
+
+    #[test]
+    fn a_superseded_owner_keeps_its_place_ahead_of_the_resize_it_caused() {
+        let mut out = Outbox::default();
+        out.open(1);
+        out.data(1, &vec![b'a'; WINDOW + 10]);
+        while out.next_frame().is_some() {}
+        out.ordered(1, SIZED_BY, b"A");
+        out.ordered(1, RESIZE, &[80, 0, 24, 0]);
+        out.ordered(1, SIZED_BY, b"B");
+        out.credit(1, WINDOW + 10);
+        let marks: Vec<_> = std::iter::from_fn(|| out.next_frame())
+            .filter(|f| f[4] != DATA)
+            .map(|f| (f[4], f[HEADER..].to_vec()))
+            .collect();
+        assert_eq!(marks, [(SIZED_BY, b"B".to_vec()), (RESIZE, vec![80, 0, 24, 0])]);
     }
 
     #[test]

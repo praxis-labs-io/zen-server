@@ -114,7 +114,8 @@ A viewer may also opt in with `size_owner: true` on `terminal.attach`, confirmed
 the same way and advertised as `size_owner` in `hello.features`. It then receives
 SIZED_BY (kind 8) on its stream: JSON `{"machine": "<core id>"}` naming the machine
 whose viewer's person sets the terminal's size, `{}` when this viewer sets it, or
-`{"nobody": true}` when no viewer does. One comes before the first paint and one each
+`{"nobody": true}` when no viewer does, or `{"machine": null}` when a viewer relayed by a
+core too old to name its machine does. One comes before the first paint and one each
 time that changes, ahead of any RESIZE it causes; changes with no output between them
 reach a stalled viewer as the latest one. A viewer on the same machine as the one
 setting the size hears that machine's own core id. Each relay names the machine its

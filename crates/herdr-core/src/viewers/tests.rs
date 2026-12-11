@@ -334,6 +334,36 @@ fn a_viewer_hears_that_nobody_sets_the_size_once_its_leader_leaves() {
 }
 
 #[test]
+fn a_leader_relayed_by_an_old_core_is_an_unknown_machine_and_one_with_no_grid_is_nobody_yet() {
+    let (core, id, root) = core_with_terminal();
+    let sized_by = |conn: &Arc<Conn>, channel| {
+        let mut heard = Vec::new();
+        conn.with(|out| {
+            out.resume(channel);
+            while let Some(f) = out.next_frame() {
+                if f[4] == wire::SIZED_BY {
+                    heard.push(String::from_utf8(f[wire::HEADER..].to_vec()).unwrap());
+                }
+            }
+        });
+        heard
+    };
+    let asks = |size| AttachRequest { size_owner: true, ..request(false, false, size) };
+    let a = Arc::new(Conn::default());
+    let ach = core.attach(&a, id, asks((100, 30))).unwrap().channel;
+    assert_eq!(sized_by(&a, ach), ["{}"]);
+    let unnamed = Arc::new(Conn::default());
+    core.attach(&unnamed, id, AttachRequest { origin: None, ..request(false, false, (80, 24)) }).unwrap();
+    assert_eq!(sized_by(&a, ach), [r#"{"machine":null}"#], "a viewer leads, on a machine nobody named");
+    let gridless = Arc::new(Conn::default());
+    let uch = core.attach(&gridless, id, asks((0, 0))).unwrap().channel;
+    assert!(sized_by(&gridless, uch).is_empty(), "with no grid it sets no size, so it is not told it does");
+    assert!(sized_by(&a, ach).is_empty());
+    drop(core);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn mouse_motion_does_not_count_as_typing_but_clicks_scrolls_and_keys_do() {
     let (core, id, root) = core_with_terminal();
     let (a, ach) = attach_at(&core, id, (100, 30), true);
