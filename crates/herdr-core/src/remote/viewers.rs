@@ -1,6 +1,7 @@
 //! Viewer streams relayed to other cores, including reattachment.
 
 use super::*;
+use std::collections::VecDeque;
 use std::time::Instant;
 
 /// A viewer here on a terminal there. It outlives a dropped line: when the
@@ -29,12 +30,20 @@ pub struct Held {
     since: Option<Instant>,
     bytes: Vec<u8>,
     thrown: bool,
+    /// When each key frame still possibly unwritten on the line was typed, oldest first.
+    queued: VecDeque<Instant>,
 }
 
 impl Held {
-    fn push(&mut self, bytes: &[u8]) {
-        let since = *self.since.get_or_insert_with(Instant::now);
-        self.thrown |= since.elapsed() > input_hold() || self.bytes.len() + bytes.len() > wire::MAX_PENDING;
+    /// `typed`: when the oldest of `bytes` was typed; None when no longer known.
+    fn push(&mut self, typed: Option<Instant>, bytes: &[u8]) {
+        match (self.since, typed) {
+            (_, None) => self.thrown = true,
+            (Some(since), Some(typed)) => self.since = Some(since.min(typed)),
+            (None, typed) => self.since = typed,
+        }
+        self.thrown |= self.since.is_some_and(|since| since.elapsed() > input_hold())
+            || self.bytes.len() + bytes.len() > wire::MAX_PENDING;
         if self.thrown {
             self.bytes = Vec::new();
         } else {
@@ -42,10 +51,25 @@ impl Held {
         }
     }
 
-    pub(super) fn take(&mut self) -> Vec<u8> {
+    fn queued(&mut self, typed: Instant) {
+        self.queued.push_back(typed);
+        while self.queued.front().is_some_and(|at| at.elapsed() > input_hold()) {
+            self.queued.pop_front();
+        }
+    }
+
+    /// The line never wrote the last `frames` this viewer queued on it.
+    fn handed_back(&mut self, frames: Vec<&[u8]>) {
+        let typed = self.queued.len().checked_sub(frames.len()).map(|oldest| self.queued[oldest]);
+        self.queued.clear();
+        self.push(typed, &frames.concat());
+    }
+
+    /// What to send on reattach, and when its oldest key was typed: nothing once past the cap.
+    pub(super) fn take(&mut self) -> Option<(Instant, Vec<u8>)> {
         let held = std::mem::take(self);
-        let fresh = held.since.is_some_and(|since| since.elapsed() <= input_hold());
-        if held.thrown || !fresh { Vec::new() } else { held.bytes }
+        let since = held.since.filter(|since| !held.thrown && since.elapsed() <= input_hold())?;
+        Some((since, held.bytes))
     }
 }
 
@@ -56,12 +80,18 @@ fn input_hold() -> Duration {
 }
 
 /// Frames a dead line never wrote: the keys among them wait for their viewer's reattach.
-pub(super) fn hold_unwritten(st: &mut State, line: &Arc<Line>, frames: impl Iterator<Item = Vec<u8>>) {
+pub(super) fn hold_unwritten(st: &mut State, line: &Arc<Line>, frames: &[Vec<u8>]) {
+    let mut keys: HashMap<(usize, u32), Vec<&[u8]>> = HashMap::new();
     for frame in frames {
         let Some(header) = frame.first_chunk::<{ wire::HEADER }>() else { continue };
         let Ok((there, wire::DATA, _)) = wire::decode_header(header) else { continue };
-        if let Some(r) = st.relayed.values_mut().find(|r| r.there == there && Arc::ptr_eq(&r.line, line)) {
-            r.held.push(&frame[wire::HEADER..]);
+        if let Some((key, _)) = st.relayed.iter().find(|(_, r)| r.there == there && Arc::ptr_eq(&r.line, line)) {
+            keys.entry(*key).or_default().push(&frame[wire::HEADER..]);
+        }
+    }
+    for (key, frames) in keys {
+        if let Some(r) = st.relayed.get_mut(&key) {
+            r.held.handed_back(frames);
         }
     }
 }
@@ -132,9 +162,13 @@ pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
                         current.params["display"].to_string().as_bytes(),
                     ));
                 }
-                let held = current.held.take();
-                if !held.is_empty() {
-                    let _ = line.frames.send(wire::encode(there, wire::DATA, &held));
+                let kept = current.held.clone();
+                if let Some((since, held)) = current.held.take().filter(|(_, held)| !held.is_empty()) {
+                    if line.frames.send(wire::encode(there, wire::DATA, &held)).is_ok() {
+                        current.held.queued(since);
+                    } else {
+                        current.held = kept;
+                    }
                 }
             }
             None => {
@@ -234,11 +268,13 @@ pub fn relay_in(core: &Core, conn: &Arc<Conn>, here: u32, kind: u8, payload: &[u
     let Some(r) = st.relayed.get_mut(&(conn_key(conn), here)) else { return false };
     let resize = kind == wire::RESIZE && payload.len() == 4;
     let forwarded = r.line.frames.send(wire::encode(r.there, kind, payload)).is_ok();
-    if kind == wire::DATA && !forwarded {
-        r.held.push(payload);
+    match (kind, forwarded) {
+        (wire::DATA, true) => r.held.queued(Instant::now()),
+        (wire::DATA, false) => r.held.push(Some(Instant::now()), payload),
+        _ => {}
     }
     if r.params["observe"] != true {
-        if kind == wire::DATA {
+        if kind == wire::DATA && forwarded {
             r.typed_at = Some(Instant::now());
         } else if kind == wire::SHOWN && payload.first() == Some(&1) && r.params["shown"] == false {
             r.shown_at = Instant::now();
@@ -276,5 +312,25 @@ pub fn conn_gone(core: &Core, conn: &Arc<Conn>) {
         st.relayed.remove(&(key, here));
         lock(&line.streams).remove(&there);
         let _ = line.frames.send(wire::encode(there, wire::CLOSE, b""));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_handed_back_keep_the_time_they_were_typed() {
+        let stale = Instant::now() - input_hold() - Duration::from_millis(1);
+        let mut held = Held::default();
+        held.queued(stale);
+        held.queued(Instant::now());
+        held.handed_back(vec![b"old", b"new"]);
+        assert!(held.take().is_none(), "a key typed past the cap is not sent, nor anything after it");
+        let mut held = Held::default();
+        held.queued(stale);
+        held.queued(Instant::now());
+        held.handed_back(vec![b"new"]);
+        assert_eq!(held.take().unwrap().1, b"new", "the stale key was written; the fresh one is still sent");
     }
 }

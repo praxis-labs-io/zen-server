@@ -306,7 +306,7 @@ async fn keys_a_dead_line_never_wrote_are_held_ahead_of_keys_typed_after() {
     drop(gone);
     write_line(core.clone(), Arc::downgrade(&line), stdin, out, Arc::default()).await;
     assert!(relay_in(&core, &conn, 8, wire::DATA, b"c"));
-    let held = core.lock().relayed.get_mut(&(conn_key(&conn), 8)).unwrap().held.take();
+    let held = core.lock().relayed.get_mut(&(conn_key(&conn), 8)).unwrap().held.take().unwrap().1;
     assert_eq!(held, b"abc", "the failed write, the frames queued behind it, then a key typed after");
     drop(core);
     let _ = std::fs::remove_dir_all(root);

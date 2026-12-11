@@ -528,7 +528,8 @@ async fn write_line(
     let Some(line) = line.upgrade() else { return };
     let mut st = core.lock();
     out.close();
-    viewers::hold_unwritten(&mut st, &line, unwritten.into_iter().chain(std::iter::from_fn(|| out.try_recv().ok())));
+    let unwritten: Vec<_> = unwritten.into_iter().chain(std::iter::from_fn(|| out.try_recv().ok())).collect();
+    viewers::hold_unwritten(&mut st, &line, &unwritten);
 }
 
 /// CAN first: the line may have dropped mid-sequence, which would swallow this.
