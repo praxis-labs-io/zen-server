@@ -93,6 +93,7 @@ mod via_tests {
         );
         assert_eq!(login_shell("PowerShell.EXE".into()).len(), 4);
         assert_eq!(login_shell("cmd.exe".into()), ["cmd.exe"]);
+        assert_eq!(login_shell("pwsh.cmd".into()), ["pwsh.cmd"], "a wrapper is not PowerShell");
     }
 }
 
@@ -112,8 +113,8 @@ pub fn own_shell() -> Vec<String> {
 
 /// `shell` started as this machine starts its own shell: PowerShell with the hook, any other as it is.
 pub fn login_shell(shell: String) -> Vec<String> {
-    let stem = std::path::Path::new(&shell).file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase());
-    if matches!(stem.as_deref(), Some("pwsh" | "powershell")) {
+    let name = std::path::Path::new(&shell).file_name().map(|s| s.to_string_lossy().to_ascii_lowercase());
+    if matches!(name.as_deref(), Some("pwsh" | "pwsh.exe" | "powershell" | "powershell.exe")) {
         vec![shell, "-NoExit".into(), "-Command".into(), PROMPT_HOOK.into()]
     } else {
         vec![shell]

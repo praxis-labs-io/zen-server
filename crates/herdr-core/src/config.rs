@@ -35,9 +35,9 @@ pub struct Config {
     /// timeout on top), and to send anything at all before its line is
     /// given up and dialed again (default 30).
     pub machine_timeout: Option<f64>,
-    /// The host app config's `shell` key with its `shell-args`, which a missing `shell` falls back to.
+    /// The file this was loaded from, beside which a missing `shell` falls back to the host app config's.
     #[serde(skip)]
-    pub host_shell: Option<Vec<String>>,
+    pub path: Option<std::path::PathBuf>,
 }
 
 fn seconds<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Duration>, D::Error> {
@@ -54,15 +54,7 @@ fn seconds<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Duration>, D
 
 impl Config {
     pub fn shell(&self) -> Result<Vec<String>, RpcError> {
-        match &self.shell {
-            None => Ok(match self.host_shell.as_deref() {
-                Some([program]) => crate::platform::login_shell(program.clone()),
-                Some(argv) => argv.to_vec(),
-                None => crate::platform::own_shell(),
-            }),
-            Some(argv) if argv.first().is_some_and(|exe| !exe.is_empty()) => Ok(argv.clone()),
-            Some(_) => Err(invalid("shell: give an executable and optional arguments, like [\"nu\"]".into())),
-        }
+        shell_from(self.shell.as_deref(), || host_config(self.path.as_deref()?).and_then(|text| host_shell_in(&text)))
     }
 
     pub fn headless(&self) -> Result<(u16, u16), RpcError> {
@@ -87,13 +79,25 @@ fn invalid(message: String) -> RpcError {
     RpcError::new("config", message, format!("fix ~/.config/{}/config.toml", crate::brand::DATA_DIR))
 }
 
+fn shell_from(own: Option<&[String]>, host: impl FnOnce() -> Option<Vec<String>>) -> Result<Vec<String>, RpcError> {
+    match own {
+        None => Ok(match host() {
+            Some(argv) if argv.len() == 1 => crate::platform::login_shell(argv[0].clone()),
+            Some(argv) => argv,
+            None => crate::platform::own_shell(),
+        }),
+        Some(argv) if argv.first().is_some_and(|exe| !exe.is_empty()) => Ok(argv.to_vec()),
+        Some(_) => Err(invalid("shell: give an executable and optional arguments, like [\"nu\"]".into())),
+    }
+}
+
 pub fn load(path: &Path) -> Result<Config, RpcError> {
     let mut config: Config = match std::fs::read_to_string(path) {
         Ok(text) => toml::from_str(&text).map_err(|e| invalid(format!("{}: {e}", path.display())))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
         Err(e) => return Err(invalid(format!("{}: {e}", path.display()))),
     };
-    config.host_shell = host_config(path).and_then(|text| host_shell_in(&text));
+    config.path = Some(path.to_path_buf());
     Ok(config)
 }
 
@@ -223,14 +227,11 @@ mod tests {
             "quotes stay, as the app keeps them"
         );
 
-        let with = |host: &[&str]| Config {
-            host_shell: Some(host.iter().map(|s| s.to_string()).collect()),
-            ..Default::default()
-        };
-        assert_eq!(with(&["nu", "-l"]).shell().unwrap(), ["nu", "-l"]);
-        assert_eq!(with(&["fish"]).shell().unwrap(), crate::platform::login_shell("fish".into()));
-        let own = Config { shell: Some(vec!["sh".into()]), ..with(&["fish"]) };
-        assert_eq!(own.shell().unwrap(), ["sh"], "our own shell setting wins");
+        let host = |argv: &[&str]| Some(argv.iter().map(|s| s.to_string()).collect());
+        assert_eq!(shell_from(None, || host(&["nu", "-l"])).unwrap(), ["nu", "-l"]);
+        assert_eq!(shell_from(None, || host(&["fish"])).unwrap(), crate::platform::login_shell("fish".into()));
+        let own = shell_from(Some(&["sh".into()]), || panic!("the host config is read only without our own shell"));
+        assert_eq!(own.unwrap(), ["sh"], "our own shell setting wins");
         assert_eq!(Config::default().shell().unwrap(), crate::platform::own_shell());
     }
 
