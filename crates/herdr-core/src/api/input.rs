@@ -144,7 +144,8 @@ fn delivered(core: &Core, p: &SendParams, id: u32, sent: &crate::input::Sent) {
             .and_then(crate::terminals::parse_id)
             .and_then(|c| st.reg.terminals.get(&c))
             .map(|t| t.address.clone());
-        let from = from.or_else(|| p.caller.clone().filter(|c| c.contains('/')));
+        let from =
+            from.or_else(|| p.caller.as_deref().filter(|c| c.contains('/')).map(|c| crate::remote::peer_named(&st, c)));
         st.messages.insert(id, from);
         drop(st);
         core.changed.notify_waiters();

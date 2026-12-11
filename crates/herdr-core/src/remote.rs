@@ -37,8 +37,8 @@ use mirror::{mirror_events, mirror_replace};
 use orphans::deliver_orphan_notices;
 pub use orphans::{forget_orphan_notices, orphaned, orphaned_afar, send_orphan_notices};
 pub use peers::{
-    Peer, answerable, as_listed, called_there, from_peer, is_peer, peer_address, peer_joined, peer_left, reply_in,
-    tell_peer,
+    Peer, answerable, as_listed, called_there, from_peer, is_peer, parents_by_peer_id, peer_address, peer_joined,
+    peer_left, peer_named, reply_in, tell_peer,
 };
 pub use route::{To, localize, route};
 use run::forward_once;

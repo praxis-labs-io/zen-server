@@ -221,8 +221,9 @@ impl Core {
     /// machine): if `to` is its parent, the end of this turn is no news.
     pub fn sent_to(&self, caller: Option<&str>, to: &str) {
         let mut st = self.lock();
+        let to = crate::remote::peer_address(self, &st, to).unwrap_or_else(|| to.to_string());
         if let Some(c) = caller.and_then(parse_id).and_then(|c| st.reg.terminals.get_mut(&c))
-            && c.parent.as_deref() == Some(to)
+            && c.parent.as_deref() == Some(to.as_str())
         {
             c.told_parent = true;
         }

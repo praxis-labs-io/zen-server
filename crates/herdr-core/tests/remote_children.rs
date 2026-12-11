@@ -358,6 +358,34 @@ fn a_child_ends_with_its_parent_when_the_machines_added_each_other() {
 }
 
 #[test]
+fn a_child_ends_with_its_parent_after_the_parents_machine_was_renamed() {
+    let (rohan, s) = with_rohan();
+    let rename = |name: &str| {
+        let path = s.root.join("state/herdr-core/test/core.json");
+        let mut identity: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        identity["name"] = name.into();
+        std::fs::write(&path, identity.to_string()).unwrap();
+        s.hc(&["server", "restart"]);
+        wait_until("connected again", || s.json(&["machine", "ls"])["machines"][0]["state"] == "connected");
+    };
+    rename("desk");
+    let (parent, child) = parent_with_child_on_rohan(&s, &["--no-notify"], &script(&s, "r state=idle; sleep 100"));
+    rename("office");
+    let any = s
+        .cmd()
+        .env("HC_TERMINAL_ID", &parent)
+        .args(["--json", "wait", "--children", "any", "--timeout", "5"])
+        .output()
+        .unwrap();
+    let any: Value =
+        serde_json::from_slice(&any.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&any.stderr)));
+    assert_eq!(any["children"][0]["terminal"], child.as_str(), "{any}");
+    assert_eq!(get(&rohan, "t1")["parent"], format!("office/{parent}"), "shown by its name there, never its id");
+    s.json(&["kill", &parent]);
+    wait_until("the child there ended", || get(&rohan, "t1")["state"] == "finished");
+}
+
+#[test]
 fn a_child_ends_with_a_parent_that_ended_while_the_line_was_down_and_the_core_restarted() {
     let (rohan, s) = with_rohan();
     let parent = run(&s, &["sh", "-c", &script(&s, "w go")]);

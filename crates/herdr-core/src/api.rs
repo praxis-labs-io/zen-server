@@ -207,6 +207,11 @@ fn resolve(core: &Core, address: &str) -> Result<u32, RpcError> {
     core.lock().reg.resolve(local)
 }
 
+fn public(core: &Core, id: u32) -> Result<Public, RpcError> {
+    let t = record(core, id)?;
+    Ok(Public::new(&core.lock(), t))
+}
+
 fn record(core: &Core, id: u32) -> Result<Terminal, RpcError> {
     core.lock().reg.terminals.get(&id).cloned().ok_or_else(|| {
         let mut err = RpcError::new(
@@ -319,8 +324,12 @@ async fn terminal_list(core: Ctx<'_>, p: ListParams) -> Result<ListResult, RpcEr
             .filter(|t| p.labels.iter().all(|Label(k, v)| t.labels.get(k) == Some(v)))
             .collect();
         let hidden = if p.all { 0 } else { matching.iter().filter(|t| !t.is_live()).count() };
-        let terminals: Vec<serde_json::Value> =
-            matching.into_iter().filter(|t| p.all || t.is_live()).cloned().map(|t| json!(Public(t))).collect();
+        let terminals: Vec<serde_json::Value> = matching
+            .into_iter()
+            .filter(|t| p.all || t.is_live())
+            .cloned()
+            .map(|t| json!(Public::new(&st, t)))
+            .collect();
         let machines = if afar { Vec::new() } else { st.machines.clone() };
         (terminals, hidden, machines)
     };
@@ -352,7 +361,7 @@ async fn terminal_list(core: Ctx<'_>, p: ListParams) -> Result<ListResult, RpcEr
 async fn terminal_get(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcError> {
     let id = resolve(core, &p.terminal)?;
     core.saw(p.caller.as_deref(), id);
-    let result = record(core, id).map(Public);
+    let result = public(core, id);
     core.flush_observed().await?;
     result
 }
@@ -379,7 +388,7 @@ async fn terminal_kill(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcEr
         core.kill(&[id]).await;
     }
     core.saw(p.caller.as_deref(), id);
-    let result = record(core, id).map(Public);
+    let result = public(core, id);
     waiting::has_seen(core, p.caller.as_deref(), id);
     core.flush_saved().await?;
     result
@@ -419,7 +428,7 @@ async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public, RpcError>
         }
         core.save(&st);
     }
-    let result = record(core, id).map(Public);
+    let result = public(core, id);
     core.flush_saved().await?;
     result
 }
@@ -434,7 +443,7 @@ async fn terminal_label(core: Ctx<'_>, p: LabelParams) -> Result<Public, RpcErro
         let labels = serde_json::to_value(&st.reg.terminals[&id].labels).unwrap_or_default();
         core.emit_from(&mut st, "labels", id, json!({"labels": labels}), was.as_ref());
     }
-    let result = record(core, id).map(Public);
+    let result = public(core, id);
     core.flush_saved().await?;
     result
 }
@@ -543,7 +552,7 @@ async fn terminal_attach(core: Ctx<'_>, p: AttachParams) -> Result<AttachResult,
     let attached = core.attach(conn, id, req)?;
     Ok(AttachResult {
         channel: attached.channel,
-        terminal: Public(record(core, id)?),
+        terminal: public(core, id)?,
         resize_notifications: attached.resize_notifications,
         size_owner: attached.size_owner,
         automatic_input: true,

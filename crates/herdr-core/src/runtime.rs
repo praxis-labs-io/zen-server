@@ -231,6 +231,12 @@ impl Core {
             image_due: Notify::new(),
             awake_due: Notify::new(),
         });
+        {
+            let mut st = core.lock();
+            if crate::remote::parents_by_peer_id(&core, &mut st) {
+                core.save(&st);
+            }
+        }
         core.attach_all()?;
         Ok(core)
     }
@@ -784,7 +790,8 @@ impl Core {
                 t.exit_code = None;
                 t.signal = None;
                 let created = t.clone();
-                let public = serde_json::to_value(crate::terminals::Public(created.clone())).unwrap_or_default();
+                let public =
+                    serde_json::to_value(crate::terminals::Public::new(st, created.clone())).unwrap_or_default();
                 self.emit(st, if restarted { "restarted" } else { "created" }, id, public);
                 self.save(st);
                 Ok(created)

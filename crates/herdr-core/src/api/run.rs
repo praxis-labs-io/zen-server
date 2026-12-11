@@ -76,7 +76,8 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
         }
     };
     core.flush_saved().await?;
-    Ok(RunResult { terminal: Public(started), first_message, wait, output })
+    let terminal = Public::new(&core.lock(), started);
+    Ok(RunResult { terminal, first_message, wait, output })
 }
 
 /// Output a run hands back: at most `RUN_OUTPUT` bytes, whole lines from the

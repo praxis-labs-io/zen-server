@@ -86,9 +86,9 @@ pub async fn orphaned(core: &Arc<Core>, conn: Option<&Arc<Conn>>, params: &Value
 fn orphans_of(st: &mut State, conn: Option<&Arc<Conn>>, parent: &Value) -> Option<Vec<u32>> {
     let key = conn_key(conn?);
     let (id, _) = st.peer_lines.iter().find(|(_, (k, _))| *k == key)?;
-    let rest = parent.as_str()?.strip_prefix(id.as_str())?.strip_prefix('/')?;
-    let address = format!("{}/{rest}", st.peers.get(id)?.name);
-    Some(st.end_with_parent(&address))
+    let parent = parent.as_str()?;
+    parent.strip_prefix(id.as_str())?.strip_prefix('/')?;
+    Some(st.end_with_parent(parent))
 }
 
 /// A removed machine is owed nothing.
