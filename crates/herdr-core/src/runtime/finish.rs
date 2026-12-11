@@ -46,6 +46,7 @@ impl Core {
         let finished_ms = st.reg.terminals.get(&id).and_then(|t| t.finished_ms);
         let end = serde_json::json!({"reason": reason, "exit_code": exit.code, "signal": exit.signal, "finished_ms": finished_ms});
         let pending = st.reg.terminals[&id].is_live();
+        let by_parent = !pending && st.ended_by_parent.remove(&id);
         self.emit(st, if pending { "lost" } else { "finished" }, id, end.clone());
         if pending {
             let t = st.reg.terminals.get_mut(&id).expect("lost");
@@ -53,6 +54,10 @@ impl Core {
             t.told_parent = false;
         } else {
             self.news(st, id);
+            if by_parent && let Some(t) = st.reg.terminals.get_mut(&id) {
+                t.seen = t.news;
+                t.seen_ms = Some(now_ms());
+            }
             let _ = self.end_holds(st, &[id]);
             let _ = self.jobs.send(crate::notes::Job::Orphaned(id));
             crate::remote::orphaned_afar(self, st, id); // before `--rm` forgets where it reached
@@ -94,6 +99,7 @@ impl Core {
         // fell behind must not bring it back.
         let Some(was) = st.reg.terminals.remove(&id) else { return };
         st.task_marks.remove(&id);
+        st.ended_by_parent.remove(&id);
         self.emit_from(st, "removed", id, serde_json::json!({}), Some(&was));
         if was.awake.is_some() {
             let _ = self.follow_holds(st);

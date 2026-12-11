@@ -153,7 +153,7 @@ API clients that already know a terminal's pane size can pass `size: {cols, rows
 to `terminal.run` (both positive). It applies before the program starts. Omit it
 for the unchanged configured headless size (default 200×120). After that the
 viewer typed into last sets the size, among viewers whose terminal is on screen
-(`shown`, default true); resizing or focusing a viewer never takes it. `display: {fg, bg, cursor, cell, palette}` (as in
+(`shown`, default true); resizing or focusing a viewer, or moving the mouse over it, never takes it. `display: {fg, bg, cursor, cell, palette}` (as in
 `terminal.attach`) likewise answers the program's color, palette and cell-size queries
 from its start, before any viewer attaches.
 
@@ -186,7 +186,8 @@ hc wait --children any             # several at once: the next one to finish
 `--rm` removes a terminal once it exits and you have its exit code (keep it
 when you still want to `read` its output). `--no-notify` keeps its exit note
 out of your input when you wait for it anyway. Kill and remove helpers you
-started once you have their results: `hc kill <t>; hc rm <t>`.
+started once you have their results: `hc kill <t>; hc rm <t>`. An exit you
+cause with `hc kill` is no news to `hc wait --children any`, even one already running.
 
 `run` times out after 180 seconds by default (`--timeout S`): it prints
 `[hc] still running as t3` and exits 124, but the program keeps running.

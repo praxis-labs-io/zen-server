@@ -221,6 +221,43 @@ fn the_shown_viewer_typed_into_last_sets_the_size() {
 }
 
 #[test]
+fn mouse_motion_does_not_count_as_typing_but_clicks_scrolls_and_keys_do() {
+    let (core, id, root) = core_with_terminal();
+    let (a, ach) = attach_at(&core, id, (100, 30), true);
+    let (b, bch) = attach_at(&core, id, (80, 24), true);
+    core.viewer_input(&a, ach, b"a", false);
+    assert_eq!(size_of(&core, id), (100, 30));
+    for motion in [
+        &b"\x1b[<35;10;5M"[..],
+        b"\x1b[<35;10;5M\x1b[<32;11;5M",
+        b"\x1b[<51;1;1M",
+        b"\x1b[MC*%",
+        b"\x1b[MC\xc4\x80%",
+        b"\x1b[67;10;5M",
+    ] {
+        core.viewer_input(&b, bch, motion, false);
+        assert_eq!(size_of(&core, id), (100, 30), "b only moved the mouse: {motion:?}");
+    }
+    for (input, by) in [
+        (&b"\x1b[<0;10;5M"[..], "click"),
+        (b"\x1b[<0;10;5m", "release"),
+        (b"\x1b[<64;10;5M", "scroll"),
+        (b"\x1b[M *%", "x10 click"),
+        (b"\x1b[M \xc4\x80%", "utf-8 click"),
+        (b"\x1b[32;10;5M", "urxvt click"),
+        (b"\x1b[A", "arrow key"),
+        (b"\x1b[<35;10;5Mx", "motion then a key"),
+        (b"x", "key"),
+    ] {
+        core.viewer_input(&a, ach, b"a", false);
+        core.viewer_input(&b, bch, input, false);
+        assert_eq!(size_of(&core, id), (80, 24), "b's {by} counts as typing");
+    }
+    drop(core);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn a_terminal_no_viewer_shows_keeps_its_size() {
     let (core, id, root) = core_with_terminal();
     let (a, ach) = attach_at(&core, id, (100, 30), true);
