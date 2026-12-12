@@ -38,12 +38,14 @@ pub const IDENTITY_VARS: &[&str] = &["TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSI
 
 mod awake;
 mod doc;
+mod forward;
 mod put;
 mod run;
 mod serve;
 mod types;
 use awake::*;
 use doc::*;
+use forward::*;
 use input::*;
 use machine::*;
 use put::*;
@@ -201,6 +203,12 @@ methods! { Ctx<'_>;
         errors ["invalid_params", "name_taken", "machine_unknown"];
     "machine.rm" => machine_rm, MachineParams => RemoveResult,
         "Forget a machine. Its terminals keep running there.",
+        errors ["machine_unknown"];
+    "machine.forward" => machine_forward, ForwardParams => ForwardResult,
+        "Carry a loopback port on a machine (`host`, `port`) to this machine's localhost, over its shared ssh login, opening one that asks nothing (keys or an agent) when none is up. Keeps the port when it is free here, else picks one. A repeat answers the same port while the login lasts; after it ends, adds the forward again.",
+        errors ["invalid_params", "machine_unknown", "no_login", "needs_login", "unreachable", "forward_failed"];
+    "machine.unforward" => machine_unforward, ForwardParams => UnforwardResult,
+        "End the forward machine.forward added for `host` and `port` on a machine.",
         errors ["machine_unknown"];
     "rpc.discover" => rpc_discover, Empty => serde_json::Value,
         "The whole API as an OpenRPC document: every method with its params, result and errors in JSON Schema.",

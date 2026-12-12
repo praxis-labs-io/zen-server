@@ -780,6 +780,8 @@ pub const API_ONLY: &[&str] = &[
     "awake.status",
     "folder.serve",
     "folder.stop",
+    "machine.forward",
+    "machine.unforward",
     "terminal.put_begin",
     "terminal.put_chunk",
     "terminal.put_finish",

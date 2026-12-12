@@ -1,0 +1,233 @@
+// Modified by Praxis Labs.
+//! Forwards: a port here carrying a loopback port on another machine, over that machine's shared ssh login.
+
+use crate::machines::{Machine, Reach};
+use crate::rpc::RpcError;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
+use std::sync::Mutex;
+use std::time::Duration;
+
+/// One forward this core added: the machine's `host:port`, carried by `local` here, on the login `master`.
+struct Forward {
+    machine: String,
+    host: String,
+    port: u16,
+    local: u16,
+    master: u32,
+}
+
+/// The ssh master keeps the forwards; this remembers which it keeps, so a repeat answers the same port.
+static FORWARDS: Mutex<Vec<Forward>> = Mutex::new(Vec::new());
+
+/// This machine's port carrying `host:port` on machine `m`. Rides the shared login, or opens one that asks
+/// nothing (keys or an agent) when none is up. Keeps `port` when it is free here, else picks a free one.
+pub fn add(paths: &crate::paths::Paths, m: &Machine, host: &str, port: u16) -> Result<u16, RpcError> {
+    check(m, host, port)?;
+    let mut forwards = FORWARDS.lock().unwrap_or_else(|p| p.into_inner());
+    let master = match master_pid(paths, &m.target) {
+        Some(pid) => pid,
+        None => {
+            open_login(paths, m.reach())?;
+            master_pid(paths, &m.target)
+                .ok_or_else(|| crate::machines::unreachable(m.reach(), "the shared login ended as it opened"))?
+        }
+    };
+    let same = |f: &Forward| f.machine == m.id && f.host == host && f.port == port;
+    if let Some(f) = forwards.iter().find(|f| same(f) && f.master == master) {
+        return Ok(f.local);
+    }
+    forwards.retain(|f| !same(f));
+    let local = choose_port(port, is_free)
+        .ok_or_else(|| RpcError::new("forward_failed", "no free port here", "close something that listens here"))?;
+    let out = control(paths, &m.target, "forward", &spec(local, host, port))?;
+    if !out.status.success() {
+        let why = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(RpcError::new(
+            "forward_failed",
+            format!("ssh did not forward {host}:{port} on {}: {why}", m.name),
+            "check that the shared login to it is up",
+        ));
+    }
+    forwards.push(Forward { machine: m.id.clone(), host: host.into(), port, local, master });
+    Ok(local)
+}
+
+/// Ends the forward of `host:port` on machine `m`; returns whether there was one.
+pub fn remove(paths: &crate::paths::Paths, m: &Machine, host: &str, port: u16) -> bool {
+    let mut forwards = FORWARDS.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(i) = forwards.iter().position(|f| f.machine == m.id && f.host == host && f.port == port) else {
+        return false;
+    };
+    let gone = forwards.remove(i);
+    if master_pid(paths, &m.target) == Some(gone.master) {
+        let _ = control(paths, &m.target, "cancel", &spec(gone.local, host, port));
+    }
+    true
+}
+
+/// A forward needs a shared login, which a command (`via`) and Windows' ssh lack, and reaches only loopback there.
+fn check(m: &Machine, host: &str, port: u16) -> Result<(), RpcError> {
+    if m.via || cfg!(windows) {
+        let how = if m.via { "through a command" } else { "from Windows" };
+        return Err(RpcError::new(
+            "no_login",
+            format!("{} is reached {how}, which has no shared ssh login to carry a forward", m.name),
+            "add it over ssh to reach its ports",
+        ));
+    }
+    if !is_loopback(host) {
+        return Err(RpcError::invalid_params(format!("{host:?} is not a loopback host there")));
+    }
+    if port == 0 {
+        return Err(RpcError::invalid_params("port must be 1 to 65535"));
+    }
+    Ok(())
+}
+
+fn is_loopback(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    host == "localhost" || host.ends_with(".localhost") || ["127.0.0.1", "::1", "[::1]", "0.0.0.0"].contains(&&*host)
+}
+
+/// ssh's `-L` argument: an IPv6 host goes in brackets.
+fn spec(local: u16, host: &str, port: u16) -> String {
+    let host = if host.contains(':') && !host.starts_with('[') { format!("[{host}]") } else { host.into() };
+    format!("{local}:{host}:{port}")
+}
+
+/// `wanted` when free, else a free port the system picks.
+fn choose_port(wanted: u16, free: impl Fn(u16) -> bool) -> Option<u16> {
+    if free(wanted) {
+        return Some(wanted);
+    }
+    (0..8).find_map(|_| {
+        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).ok()?.local_addr().ok()?.port();
+        free(port).then_some(port)
+    })
+}
+
+/// ssh binds localhost on both families and succeeds when either binds, so both must be free. A bind alone
+/// passes beside a wildcard listener, since std sets SO_REUSEADDR, so a port that answers is taken too.
+fn is_free(port: u16) -> bool {
+    let answers = |ip: IpAddr| TcpStream::connect_timeout(&(ip, port).into(), Duration::from_millis(200)).is_ok();
+    if answers(Ipv4Addr::LOCALHOST.into()) || answers(Ipv6Addr::LOCALHOST.into()) {
+        return false;
+    }
+    let v6 = match TcpListener::bind((Ipv6Addr::LOCALHOST, port)) {
+        Ok(_) => true,
+        Err(e) => e.kind() == std::io::ErrorKind::AddrNotAvailable,
+    };
+    v6 && TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
+}
+
+fn control(paths: &crate::paths::Paths, target: &str, op: &str, spec: &str) -> Result<std::process::Output, RpcError> {
+    let mut cmd = crate::machines::ssh(paths, target, &[]);
+    cmd.args(["-O", op, "-L", spec, target]).stdin(std::process::Stdio::null());
+    cmd.output().map_err(|e| RpcError::internal(format!("cannot run ssh: {e}")))
+}
+
+fn master_pid(paths: &crate::paths::Paths, target: &str) -> Option<u32> {
+    let mut cmd = crate::machines::ssh(paths, target, &[]);
+    let out = cmd.args(["-O", "check", target]).stdin(std::process::Stdio::null()).output().ok()?;
+    out.status.success().then(|| pid_in(&String::from_utf8_lossy(&out.stderr))).flatten()
+}
+
+/// The pid in ssh's `Master running (pid=1234)`.
+fn pid_in(said: &str) -> Option<u32> {
+    let rest = &said[said.find("pid=")? + 4..];
+    rest[..rest.find(')')?].parse().ok()
+}
+
+/// A shared login with no prompt: keys or an agent. It outlives this ssh, as one from `machine login` does.
+fn open_login(paths: &crate::paths::Paths, to: Reach) -> Result<(), RpcError> {
+    let mut cmd = crate::machines::ssh(paths, to.target, &["BatchMode=yes", "ConnectTimeout=10", "ControlPersist=600"]);
+    cmd.arg(to.target).arg("exit");
+    let said = paths.socket.with_file_name(format!("forward-{}.err", crate::platform::random_hex()));
+    let file = std::fs::File::create(&said).map_err(|e| RpcError::internal(e.to_string()))?;
+    let status = cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(file)
+        .status()
+        .map_err(|e| crate::machines::unreachable(to, &format!("cannot run ssh: {e}")))?;
+    let err = std::fs::read_to_string(&said).unwrap_or_default();
+    let _ = std::fs::remove_file(&said);
+    if status.success() {
+        return Ok(());
+    }
+    if crate::machines::wants_login(&err) {
+        return Err(RpcError::new(
+            "needs_login",
+            format!("{} wants a login typed by a person (a password or a code)", to.target),
+            "log in to it, then try again",
+        ));
+    }
+    let why = err.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("ssh said nothing");
+    Err(crate::machines::unreachable(to, why))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_free_port_is_kept_and_a_taken_one_is_replaced() {
+        assert_eq!(choose_port(3000, |_| true), Some(3000));
+        let other = choose_port(3000, |p| p != 3000).unwrap();
+        assert_ne!(other, 3000);
+    }
+
+    #[test]
+    fn a_port_held_on_either_loopback_is_taken() {
+        let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        assert!(!is_free(v4.local_addr().unwrap().port()));
+        if let Ok(v6) = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)) {
+            assert!(!is_free(v6.local_addr().unwrap().port()));
+        }
+        let port = v4.local_addr().unwrap().port();
+        drop(v4);
+        assert!(is_free(port));
+    }
+
+    #[test]
+    fn a_port_a_wildcard_listener_holds_is_taken() {
+        let any = TcpListener::bind((Ipv6Addr::UNSPECIFIED, 0)).unwrap();
+        assert!(!is_free(any.local_addr().unwrap().port()));
+    }
+
+    #[test]
+    fn ssh_reads_an_ipv6_host_in_brackets() {
+        assert_eq!(spec(3000, "localhost", 3000), "3000:localhost:3000");
+        assert_eq!(spec(4100, "::1", 3000), "4100:[::1]:3000");
+        assert_eq!(spec(4100, "[::1]", 3000), "4100:[::1]:3000");
+    }
+
+    #[test]
+    fn the_master_pid_comes_from_ssh_check() {
+        assert_eq!(pid_in("Master running (pid=75139)\r\n"), Some(75139));
+        assert_eq!(pid_in("Control socket connect(/x): No such file or directory"), None);
+    }
+
+    #[test]
+    fn only_a_machines_own_loopback_is_forwarded() {
+        let m = |via| Machine {
+            name: "rohan".into(),
+            target: "rohan".into(),
+            via,
+            temporary: false,
+            session: None,
+            id: "id".into(),
+            host: "rohan".into(),
+            version: String::new(),
+            build: None,
+            keeps_running_after_logout: None,
+            logout_linger_user: None,
+            facts: Default::default(),
+        };
+        let kind = |r: Result<(), RpcError>| r.unwrap_err().kind;
+        assert_eq!(kind(check(&m(true), "localhost", 3000)), "no_login");
+        assert_eq!(kind(check(&m(false), "example.com", 443)), "invalid_params");
+        assert_eq!(kind(check(&m(false), "localhost", 0)), "invalid_params");
+        assert!(check(&m(false), "app.localhost", 5173).is_ok());
+    }
+}
