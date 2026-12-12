@@ -157,7 +157,7 @@ Each event's `data`, and how to apply it to a snapshot:
 | `lost` | `{reason, exit_code, signal, finished_ms: null}` | kept terminal remains `live`; set these, clear `pid` and drop `foreground` |
 | `restarted` | the whole `Terminal` record | replace it; reattach to the new shell |
 | `keep` | `{keep}` | set `keep` |
-| `finished` | `{reason, exit_code, signal, finished_ms}` | set `state: "finished"` and these, and drop `foreground`; status is cleared just before (a `status` event) |
+| `finished` | `{reason, exit_code, signal, finished_ms}`, plus `ended_by_user` when the user ended it | set `state: "finished"` and these, and drop `foreground`; status is cleared just before (a `status` event) |
 | `removed` | `{}` | drop it |
 | `status` | `{status, records, reported, first_task}`: the root status (null when cleared), every record by key, whether it ever reported, whether its launch task is still pending | replace the first three |
 | `turn` | `{turn, state, first_task}`: the turn counter after a turn ended, the word it ended on, and whether its launch task is still pending | set `turn` |
@@ -224,7 +224,10 @@ the claim and retries if kept, or finishes if keep was disabled.
 
 `reason` on a finished terminal: `exited`, `killed`, `server_stop`,
 `host_shutdown`, `holder_lost`, `stopped_by_restart`. Kept live records may
-also have `reason: "signaled"` while waiting for a new shell. `seq` rises by one per event, in order. A `heartbeat`
+also have `reason: "signaled"` while waiting for a new shell. `ended_by_user` on a finished terminal says the user ended
+it: `close` when a `terminal.kill` with `by_user` ended it (a person closed
+its pane), `quit` when it ended within 10 seconds of a `terminal.user_quit`
+(a person quit the app it launched). Absent otherwise. `seq` rises by one per event, in order. A `heartbeat`
 arrives every 15 s with the current `seq` (when no events are queued for you). A subscriber that falls behind
 gets `missed` with a fresh snapshot: drop events whose `seq` is not above
 it. `seq` restarts with each core process; take a fresh snapshot after

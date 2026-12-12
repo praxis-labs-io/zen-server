@@ -48,6 +48,9 @@ pub struct Terminal {
     /// died by signal without an exit code), holder_lost (its holder
     /// died), stopped_by_restart (nothing ran it any more after a restart).
     pub reason: Option<String>,
+    /// The user ended its program: `quit` the app it launched, or `close` its pane. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_by_user: Option<UserEnd>,
     pub created_ms: u64,
     pub finished_ms: Option<u64>,
     /// "exact", or "inexact" after a core crash (older history may be missing).
@@ -151,6 +154,26 @@ pub struct Terminal {
     /// It holds this machine awake (`awake.on`) while live.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub awake: Option<Awake>,
+}
+
+/// How the user ended a program.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum UserEnd {
+    Quit,
+    Close,
+}
+
+/// A quit counts when the program ends within this long of it: the app confirms and tears down first.
+pub const QUIT_WINDOW_MS: u64 = 10_000;
+
+/// What a program that ended at `now_ms` records of a user end pending since `at`: a close always,
+/// a quit only within `QUIT_WINDOW_MS`.
+pub fn user_end((end, at): (UserEnd, u64), now_ms: u64) -> Option<UserEnd> {
+    match end {
+        UserEnd::Close => Some(end),
+        UserEnd::Quit => (now_ms.saturating_sub(at) <= QUIT_WINDOW_MS).then_some(end),
+    }
 }
 
 /// A terminal's hold on idle sleep.
@@ -299,6 +322,7 @@ impl Registry {
                 exit_code: None,
                 signal: None,
                 reason: None,
+                ended_by_user: None,
                 created_ms: now_ms,
                 finished_ms: None,
                 screen: "exact".into(),
@@ -528,6 +552,13 @@ fn check_label_key(key: &str) -> Result<(), RpcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_close_always_counts_and_a_quit_only_within_ten_seconds() {
+        assert_eq!(user_end((UserEnd::Close, 0), 60_000), Some(UserEnd::Close));
+        assert_eq!(user_end((UserEnd::Quit, 5_000), 5_000 + QUIT_WINDOW_MS), Some(UserEnd::Quit));
+        assert_eq!(user_end((UserEnd::Quit, 5_000), 5_001 + QUIT_WINDOW_MS), None);
+    }
 
     fn new(name: Option<&str>) -> NewTerminal {
         NewTerminal { name: name.map(Into::into), argv: vec!["true".into()], cwd: "/".into(), ..Default::default() }

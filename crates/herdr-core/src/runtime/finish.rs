@@ -36,7 +36,9 @@ impl Core {
             let change = crate::status::reset(t);
             self.status_changed(st, id, change);
         }
-        st.reg.finish(id, exit.code, exit.signal, reason, now_ms());
+        let now = now_ms();
+        let user_end = st.ending_by_user.remove(&id).and_then(|end| crate::terminals::user_end(end, now));
+        st.reg.finish(id, exit.code, exit.signal, reason, now);
         crate::log::line(format_args!(
             "core: {} ended: {reason}, exit code {}, signal {}",
             crate::terminals::address(id),
@@ -44,8 +46,12 @@ impl Core {
             exit.signal.map_or_else(|| "none".into(), |s| s.to_string())
         ));
         let finished_ms = st.reg.terminals.get(&id).and_then(|t| t.finished_ms);
-        let end = serde_json::json!({"reason": reason, "exit_code": exit.code, "signal": exit.signal, "finished_ms": finished_ms});
+        let mut end = serde_json::json!({"reason": reason, "exit_code": exit.code, "signal": exit.signal, "finished_ms": finished_ms});
         let pending = st.reg.terminals[&id].is_live();
+        if let Some(by) = user_end.filter(|_| !pending) {
+            st.reg.terminals.get_mut(&id).expect("finished").ended_by_user = Some(by);
+            end["ended_by_user"] = serde_json::json!(by);
+        }
         let by_parent = !pending && st.ended_by_parent.remove(&id);
         self.emit(st, if pending { "lost" } else { "finished" }, id, end.clone());
         if pending {
@@ -100,6 +106,7 @@ impl Core {
         let Some(was) = st.reg.terminals.remove(&id) else { return };
         st.task_marks.remove(&id);
         st.ended_by_parent.remove(&id);
+        st.ending_by_user.remove(&id);
         self.emit_from(st, "removed", id, serde_json::json!({}), Some(&was));
         if was.awake.is_some() {
             let _ = self.follow_holds(st);

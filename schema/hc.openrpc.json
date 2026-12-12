@@ -1152,6 +1152,17 @@
             "default": false,
             "type": "boolean"
           },
+          "ended_by_user": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserEnd"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The user ended its program: `quit` the app it launched, or `close` its pane. Absent otherwise."
+          },
           "exit_code": {
             "format": "int32",
             "type": [
@@ -1742,6 +1753,17 @@
             "default": false,
             "type": "boolean"
           },
+          "ended_by_user": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserEnd"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The user ended its program: `quit` the app it launched, or `close` its pane. Absent otherwise."
+          },
           "exit_code": {
             "format": "int32",
             "type": [
@@ -1943,6 +1965,14 @@
         ],
         "type": "object"
       },
+      "UserEnd": {
+        "description": "How the user ended a program.",
+        "enum": [
+          "quit",
+          "close"
+        ],
+        "type": "string"
+      },
       "WaitResult": {
         "properties": {
           "children": {
@@ -1955,6 +1985,17 @@
           "ended": {
             "description": "False on timeout: a check-in, the terminal is still running.",
             "type": "boolean"
+          },
+          "ended_by_user": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserEnd"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The user ended it: `quit` or `close` (see the terminal record)."
           },
           "exit_code": {
             "format": "int32",
@@ -2626,7 +2667,7 @@
       }
     },
     {
-      "description": "End the program: hangup, then terminate, then kill. Returns the observed result.",
+      "description": "End the program: hangup, then terminate, then kill. Returns the observed result. `by_user`: a person closed it, so its end records `ended_by_user: close`.",
       "errors": [
         {
           "code": -32000,
@@ -2651,6 +2692,78 @@
         }
       ],
       "name": "terminal.kill",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "A person ended it (closed its pane): its end records `ended_by_user: close`.",
+          "name": "by_user",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "A person ended it (closed its pane): its end records `ended_by_user: close`.",
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The terminal: `t7`, a name, or `machine/t7`.",
+          "name": "terminal",
+          "required": true,
+          "schema": {
+            "description": "The terminal: `t7`, a name, or `machine/t7`.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/Terminal"
+        }
+      }
+    },
+    {
+      "description": "A person quit the app this terminal's program launched: an end within 10 seconds records `ended_by_user: quit`, unless a close came first.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "finished"
+          },
+          "message": "finished"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "terminal.user_quit",
       "paramStructure": "by-name",
       "params": [
         {

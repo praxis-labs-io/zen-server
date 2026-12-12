@@ -6,7 +6,7 @@ use crate::brand::Cli;
 use crate::input::Step;
 use crate::rpc::RpcError;
 use crate::runtime::{Core, State, now_ms};
-use crate::terminals::{Terminal, parse_id};
+use crate::terminals::{Terminal, UserEnd, parse_id};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -122,6 +122,11 @@ fn hc_note(t: &Terminal, address: &str, last: &[String]) -> String {
             (_, Some(sig)) => format!("signal {sig}"),
             _ => t.reason.clone().unwrap_or_else(|| "ended".into()),
         };
+        let how = match t.ended_by_user {
+            Some(UserEnd::Close) => "killed, the user closed it".into(),
+            Some(UserEnd::Quit) => format!("{how}, the user quit it"),
+            None => how,
+        };
         (format!("exited ({how})"), "Read", read)
     };
     let name = t.name.as_ref().or(t.template.as_ref()).map(|n| format!(" {n}")).unwrap_or_default();
@@ -141,7 +146,7 @@ fn escaped(text: &str) -> String {
     text.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-/// The app's own words (ZenTerm's `HelperNote`), as if the child sent them.
+/// ZenTerm's words for a child's news, as if the child sent them.
 /// A pane on this Mac goes by its app number (`zen.pane`), which `zen` takes
 /// whether it talks to the app or to this server; anything else by its address.
 fn zen_note(t: &Terminal, address: &str, last: &[String]) -> String {
@@ -171,7 +176,11 @@ fn zen_note(t: &Terminal, address: &str, last: &[String]) -> String {
             true => String::new(),
             false => format!(", last lines:\n{}", last.join("\n")),
         };
-        format!("{who} exited{code}{lines}")
+        match t.ended_by_user {
+            Some(UserEnd::Close) => format!("{who} ended when the user closed its pane{lines}"),
+            Some(UserEnd::Quit) => format!("{who} exited{code} after the user quit it{lines}"),
+            None => format!("{who} exited{code}{lines}"),
+        }
     };
     let from = name.map_or_else(|| pane.clone(), |n| format!("{pane} {n}"));
     Cli::Zen.envelope(&from, Some(&pane), &text)
@@ -422,6 +431,8 @@ fn note_paste(text: &str, bracketed: bool) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::holder_proto::Exit;
+    use serde_json::json;
 
     #[test]
     fn a_note_is_one_message_with_or_without_bracketed_paste() {
@@ -579,6 +590,150 @@ mod tests {
         let id = r.create(NewTerminal { argv: vec!["x".into()], ..Default::default() }, 0).unwrap();
         r.finish(id, None, Some(9), "exited", 1);
         assert!(note(Cli::Zen, &r.terminals[&id], "t1", &[]).ends_with(">pane t1 exited</zen>"));
+    }
+
+    #[test]
+    fn a_child_the_user_ended_says_so_in_both_clis() {
+        let mut r = Registry::default();
+        let id = r
+            .create(NewTerminal { name: Some("app".into()), argv: vec!["x".into()], ..Default::default() }, 0)
+            .unwrap();
+        r.finish(id, Some(0), None, "exited", 1);
+        let t = r.terminals.get_mut(&id).unwrap();
+        let zen = |t: &Terminal| note(Cli::Zen, t, "t1", &["bye".into()]);
+        t.ended_by_user = Some(UserEnd::Quit);
+        assert!(zen(t).ends_with(">app exited with code 0 after the user quit it, last lines:\nbye</zen>"));
+        assert_eq!(note(Cli::Hc, t, "t1", &[]), "<hc>t1 app exited (exit 0, the user quit it). Read: hc read t1</hc>");
+        t.ended_by_user = Some(UserEnd::Close);
+        (t.exit_code, t.signal) = (None, Some(1));
+        assert!(zen(t).ends_with(">app ended when the user closed its pane, last lines:\nbye</zen>"));
+        assert_eq!(
+            note(Cli::Hc, t, "t1", &[]),
+            "<hc>t1 app exited (killed, the user closed it). Read: hc read t1</hc>"
+        );
+    }
+
+    /// A child on a fake holder with notes on, and its live parent.
+    fn parent_and_child() -> (std::sync::Arc<Core>, std::path::PathBuf, u32) {
+        let (core, root) = crate::runtime::tests::test_core();
+        let (child, _) = crate::runtime::tests::fake_terminal(&core);
+        let mut st = core.lock();
+        let parent = st.reg.create(NewTerminal { argv: vec!["sh".into()], ..Default::default() }, now_ms()).unwrap();
+        let t = st.reg.terminals.get_mut(&child).unwrap();
+        (t.parent, t.notify) = (Some(crate::terminals::address(parent)), true);
+        drop(st);
+        (core, root, child)
+    }
+
+    async fn call(core: &std::sync::Arc<Core>, method: &str, params: serde_json::Value) -> serde_json::Value {
+        let call = crate::api::Call { core, conn: None, plain: None };
+        crate::api::dispatch(&call, method, params).await.unwrap()
+    }
+
+    /// `method` on the child while its program ends with what `exit` gives: the child's record after.
+    async fn end(
+        core: &std::sync::Arc<Core>,
+        child: u32,
+        method: &str,
+        mut params: serde_json::Value,
+        exit: impl std::future::Future<Output = Exit>,
+    ) -> Terminal {
+        params["terminal"] = crate::terminals::address(child).into();
+        let call = crate::api::Call { core, conn: None, plain: None };
+        let ending = async {
+            let exit = exit.await;
+            core.finish(&mut core.lock(), child, exit);
+        };
+        let (answer, ()) = tokio::join!(crate::api::dispatch(&call, method, params), ending);
+        answer.unwrap();
+        core.lock().reg.terminals[&child].clone()
+    }
+
+    async fn killed() -> Exit {
+        Exit { code: None, signal: Some(1) }
+    }
+
+    async fn quit_exit() -> Exit {
+        Exit { code: Some(0), signal: None }
+    }
+
+    #[tokio::test]
+    async fn a_person_closing_a_child_tells_its_parent_and_its_parent_closing_it_tells_nothing() {
+        let (core, root, child) = parent_and_child();
+        let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        core.subscribe(&mut core.lock(), Default::default(), crate::events::Sink::Waiter(tx));
+        let t = end(&core, child, "terminal.kill", json!({"by_user": true}), killed()).await;
+        assert_eq!(t.ended_by_user, Some(UserEnd::Close));
+        assert!(note(Cli::Zen, &t, "t2", &[]).ends_with("ended when the user closed its pane</zen>"));
+        assert!(t.seen < t.news, "news to its parent");
+        let finished = std::iter::from_fn(|| events.try_recv().ok()).find(|e| e["type"] == "finished").unwrap();
+        assert_eq!(finished["data"]["ended_by_user"], "close", "{finished}");
+        assert_eq!(call(&core, "terminal.get", json!({"terminal": t.address})).await["ended_by_user"], "close");
+        assert_eq!(core.wait_result(child, true, "exit", None).ended_by_user, Some(UserEnd::Close));
+        drop(core);
+        crate::runtime::tests::remove_root(&root);
+
+        let (core, root, child) = parent_and_child();
+        let parent = core.lock().reg.terminals[&child].parent.clone();
+        let t = end(&core, child, "terminal.kill", json!({"caller": parent}), killed()).await;
+        assert_eq!((t.ended_by_user, t.seen), (None, t.news), "its parent ended it: no note");
+        assert_eq!(
+            call(&core, "terminal.get", json!({"terminal": t.address})).await.get("ended_by_user").cloned(),
+            None
+        );
+        drop(core);
+        crate::runtime::tests::remove_root(&root);
+    }
+
+    #[tokio::test]
+    async fn a_quit_counts_for_an_exit_within_ten_seconds_after_it() {
+        let (core, root, child) = parent_and_child();
+        let quit = json!({"terminal": crate::terminals::address(child)});
+        call(&core, "terminal.user_quit", quit.clone()).await;
+        assert_eq!(core.lock().ending_by_user[&child].0, UserEnd::Quit);
+        let t = end(&core, child, "terminal.get", json!({}), quit_exit()).await;
+        assert_eq!(t.ended_by_user, Some(UserEnd::Quit));
+        assert!(note(Cli::Zen, &t, "t2", &[]).ends_with("exited with code 0 after the user quit it</zen>"));
+        assert_eq!(core.wait_result(child, true, "exit", None).ended_by_user, Some(UserEnd::Quit));
+        let again = crate::api::Call { core: &core, conn: None, plain: None };
+        let refused = crate::api::dispatch(&again, "terminal.user_quit", quit).await.unwrap_err();
+        assert_eq!(refused.kind, "finished", "{refused:?}");
+        drop(core);
+        crate::runtime::tests::remove_root(&root);
+
+        let (core, root, child) = parent_and_child();
+        call(&core, "terminal.user_quit", json!({"terminal": crate::terminals::address(child)})).await;
+        core.lock().ending_by_user.get_mut(&child).unwrap().1 -= crate::terminals::QUIT_WINDOW_MS + 1;
+        let t = end(&core, child, "terminal.get", json!({}), quit_exit()).await;
+        assert_eq!(t.ended_by_user, None, "the quit was more than ten seconds before");
+        assert!(note(Cli::Zen, &t, "t2", &[]).ends_with("exited with code 0</zen>"));
+        drop(core);
+        crate::runtime::tests::remove_root(&root);
+    }
+
+    #[tokio::test]
+    async fn a_close_wins_over_a_quit_and_a_restart_forgets_a_quit() {
+        let (core, root, child) = parent_and_child();
+        let address = json!({"terminal": crate::terminals::address(child)});
+        let quit_while_closing = async {
+            call(&core, "terminal.user_quit", address.clone()).await;
+            Exit { code: Some(0), signal: None }
+        };
+        let close = json!({"by_user": true});
+        let t = end(&core, child, "terminal.kill", close, quit_while_closing).await;
+        assert_eq!(t.ended_by_user, Some(UserEnd::Close));
+        drop(core);
+        crate::runtime::tests::remove_root(&root);
+
+        let (core, root, child) = parent_and_child();
+        core.lock().reg.terminals.get_mut(&child).unwrap().keep = true;
+        call(&core, "terminal.user_quit", address).await;
+        core.record_finish(&mut core.lock(), child, Exit { code: None, signal: None }, "holder_lost");
+        assert!(core.lock().reg.terminals[&child].is_live(), "kept: waiting for a new shell");
+        let t = end(&core, child, "terminal.get", json!({}), quit_exit()).await;
+        assert_eq!(t.ended_by_user, None, "the quit was for the run before");
+        drop(core);
+        crate::runtime::tests::remove_root(&root);
     }
 
     #[test]
