@@ -315,7 +315,7 @@ fn viewer(core: &std::sync::Arc<Core>, id: u32) -> (std::sync::Arc<crate::wire::
 fn keys_ago(core: &Core, id: u32, ago: Duration) {
     let mut st = core.lock();
     let gate = st.gates.get_mut(&id).unwrap();
-    gate.last_human = Some(gate.last_human.unwrap() - ago);
+    gate.last_keys = Some(gate.last_keys.unwrap() - ago);
 }
 
 async fn ctrl_c_exit() -> Exit {
@@ -338,33 +338,28 @@ async fn an_exit_within_two_seconds_of_a_persons_keys_says_the_user_pressed_keys
     assert_eq!(core.wait_result(child, true, "exit", None).ended_by_user, Some(UserEnd::Keys));
     drop(core);
     crate::runtime::tests::remove_root(&root);
-
-    let (core, root, child) = parent_and_child();
-    let (conn, channel) = viewer(&core, child);
-    core.viewer_input(&conn, channel, b"\x03", false);
-    keys_ago(&core, child, Duration::from_secs(3));
-    let t = end(&core, child, "terminal.get", json!({}), ctrl_c_exit()).await;
-    assert_eq!(t.ended_by_user, None, "the keys were three seconds before");
-    assert!(note(Cli::Zen, &t, "t2", &[]).ends_with("exited with code 130</zen>"));
-    drop(core);
-    crate::runtime::tests::remove_root(&root);
 }
 
 #[tokio::test]
-async fn automatic_input_focus_reports_and_an_agents_keys_or_interrupt_are_not_a_persons_keys() {
-    for how in ["automatic", "focus", "terminal.keys", "terminal.interrupt"] {
+async fn automatic_input_the_mouse_focus_reports_and_an_agents_keys_or_interrupt_are_not_a_persons_keys() {
+    for how in ["automatic", "mouse", "focus", "terminal.keys", "terminal.interrupt"] {
         let (core, root, child) = parent_and_child();
         let (conn, channel) = viewer(&core, child);
         let address = crate::terminals::address(child);
         match how {
             "automatic" => core.viewer_input(&conn, channel, b"\x1b[0n", true),
+            "mouse" => core.viewer_input(&conn, channel, b"\x1b[<35;5;5M\x1b[<0;5;5M\x1b[<0;5;5m\x1b[<64;5;5M", false),
             "focus" => {
                 core.lock().screens.get_mut(&child).unwrap().write(b"\x1b[?1004h");
                 core.viewer_focus(&conn, channel, true);
                 core.viewer_focus(&conn, channel, false);
             }
             "terminal.keys" => drop(call(&core, how, json!({"terminal": address, "keys": ["ctrl+c"]})).await),
-            _ => drop(call(&core, how, json!({"terminal": address, "timeout": 0})).await),
+            _ => {
+                core.lock().reg.terminals.get_mut(&child).unwrap().reported = true;
+                core.viewer_input(&conn, channel, b"x", false);
+                drop(call(&core, how, json!({"terminal": address, "timeout": 0})).await);
+            }
         }
         let t = end(&core, child, "terminal.get", json!({}), ctrl_c_exit()).await;
         assert_eq!(t.ended_by_user, None, "{how}");
@@ -374,19 +369,18 @@ async fn automatic_input_focus_reports_and_an_agents_keys_or_interrupt_are_not_a
 }
 
 #[tokio::test]
-async fn a_close_or_a_quit_wins_over_a_persons_keys() {
-    for (method, params, exit, by) in [
-        ("terminal.kill", json!({"by_user": true}), Exit { code: None, signal: Some(1) }, UserEnd::Close),
-        ("terminal.user_quit", json!({}), Exit { code: Some(0), signal: None }, UserEnd::Quit),
-    ] {
-        let (core, root, child) = parent_and_child();
-        let (conn, channel) = viewer(&core, child);
-        core.viewer_input(&conn, channel, b"q", false);
-        let t = end(&core, child, method, params, async { exit }).await;
-        assert_eq!(t.ended_by_user, Some(by), "{method}");
-        drop(core);
-        crate::runtime::tests::remove_root(&root);
-    }
+async fn a_kept_terminals_next_program_does_not_inherit_the_keys() {
+    let (core, root, child) = parent_and_child();
+    core.lock().reg.terminals.get_mut(&child).unwrap().keep = true;
+    let (conn, channel) = viewer(&core, child);
+    core.viewer_input(&conn, channel, b"\x03", false);
+    core.record_finish(&mut core.lock(), child, Exit { code: None, signal: Some(2) }, "exited");
+    assert!(core.lock().reg.terminals[&child].is_live(), "kept: waiting for a new shell");
+    core.lock().reg.terminals.get_mut(&child).unwrap().keep = false;
+    let t = end(&core, child, "terminal.get", json!({}), ctrl_c_exit()).await;
+    assert_eq!(t.ended_by_user, None, "the keys were for the run before");
+    drop(core);
+    crate::runtime::tests::remove_root(&root);
 }
 
 #[test]

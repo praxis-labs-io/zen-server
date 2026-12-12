@@ -38,7 +38,9 @@ struct ReplyStart {
 /// A person's typing, as it affects agent input to one terminal.
 #[derive(Default)]
 pub struct Gate {
-    pub(crate) last_human: Option<Instant>,
+    last_human: Option<Instant>,
+    /// A person's last keys since any agent input: mouse reports and focus changes are not keys.
+    pub(crate) last_keys: Option<Instant>,
     /// An agent's input is going in right now: viewer input waits.
     busy: bool,
     held: Vec<u8>,
@@ -478,6 +480,7 @@ impl Core {
                         let prepared = prepare(&st, t)?;
                         let gate = st.gates.entry(id).or_default();
                         gate.busy = true;
+                        gate.last_keys = None;
                         let ends_draft = prepared.1.iter().any(|step| matches!(step, Step::EndDraft(_)));
                         let sets_aside = prepared.1.iter().any(|step| matches!(step, Step::SetAside(_)));
                         let enters = prepared.1.iter().any(|step| matches!(step, Step::MarkTask));
