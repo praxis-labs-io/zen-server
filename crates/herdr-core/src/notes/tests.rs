@@ -244,6 +244,23 @@ async fn a_person_closing_a_child_tells_its_parent_and_its_parent_closing_it_tel
 }
 
 #[tokio::test]
+async fn a_holder_lost_during_a_persons_close_is_not_the_user_closing_it() {
+    let (core, root, child) = parent_and_child();
+    let params = json!({"terminal": crate::terminals::address(child), "by_user": true});
+    let call = crate::api::Call { core: &core, conn: None, plain: None };
+    let lost = async {
+        core.record_finish(&mut core.lock(), child, Exit { code: None, signal: None }, "holder_lost");
+        core.changed.notify_waiters();
+    };
+    let (answer, ()) = tokio::join!(crate::api::dispatch(&call, "terminal.kill", params), lost);
+    answer.unwrap();
+    let t = core.lock().reg.terminals[&child].clone();
+    assert_eq!(t.ended_by_user, None, "no end was observed: {:?}", t.reason);
+    drop(core);
+    crate::runtime::tests::remove_root(&root);
+}
+
+#[tokio::test]
 async fn a_quit_counts_for_an_exit_within_ten_seconds_after_it() {
     let (core, root, child) = parent_and_child();
     let quit = json!({"terminal": crate::terminals::address(child)});
