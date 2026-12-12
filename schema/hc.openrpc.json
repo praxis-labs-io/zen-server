@@ -409,6 +409,21 @@
         ],
         "type": "object"
       },
+      "ForwardResult": {
+        "properties": {
+          "port": {
+            "description": "The port on this machine's localhost that carries it.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "port"
+        ],
+        "type": "object"
+      },
       "Held": {
         "description": "Why a first message was not sent.",
         "oneOf": [
@@ -1940,6 +1955,18 @@
           "screen",
           "cols",
           "rows"
+        ],
+        "type": "object"
+      },
+      "UnforwardResult": {
+        "properties": {
+          "removed": {
+            "description": "Whether there was a forward to end.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "removed"
         ],
         "type": "object"
       },
@@ -5147,6 +5174,145 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/RemoveResult"
+        }
+      }
+    },
+    {
+      "description": "Carry a loopback port on a machine (`host`, `port`) to this machine's localhost, over its shared ssh login, opening one that asks nothing (keys or an agent) when none is up. Keeps the port when it is free here, else picks one. A repeat answers the same port while the login lasts; after it ends, adds the forward again.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "no_login"
+          },
+          "message": "no_login"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "needs_login"
+          },
+          "message": "needs_login"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unreachable"
+          },
+          "message": "unreachable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "forward_failed"
+          },
+          "message": "forward_failed"
+        }
+      ],
+      "name": "machine.forward",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "A loopback host there, as its programs name it: `localhost`, `127.0.0.1`, `::1`.",
+          "name": "host",
+          "required": true,
+          "schema": {
+            "description": "A loopback host there, as its programs name it: `localhost`, `127.0.0.1`, `::1`.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "The machine, by its name or its id.",
+          "name": "machine",
+          "required": true,
+          "schema": {
+            "description": "The machine, by its name or its id.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "The port there.",
+          "name": "port",
+          "required": true,
+          "schema": {
+            "description": "The port there.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ForwardResult"
+        }
+      }
+    },
+    {
+      "description": "End the forward machine.forward added for `host` and `port` on a machine.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        }
+      ],
+      "name": "machine.unforward",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "A loopback host there, as its programs name it: `localhost`, `127.0.0.1`, `::1`.",
+          "name": "host",
+          "required": true,
+          "schema": {
+            "description": "A loopback host there, as its programs name it: `localhost`, `127.0.0.1`, `::1`.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "The machine, by its name or its id.",
+          "name": "machine",
+          "required": true,
+          "schema": {
+            "description": "The machine, by its name or its id.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "The port there.",
+          "name": "port",
+          "required": true,
+          "schema": {
+            "description": "The port there.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/UnforwardResult"
         }
       }
     },

@@ -778,6 +778,8 @@ pub const API_ONLY: &[&str] = &[
     "awake.on",
     "awake.off",
     "awake.status",
+    "machine.forward",
+    "machine.unforward",
     "terminal.put_begin",
     "terminal.put_chunk",
     "terminal.put_finish",

@@ -11,6 +11,7 @@ pub mod events;
 pub mod exec;
 pub mod files;
 pub mod foreground;
+pub mod forward;
 pub mod hints;
 pub mod holder;
 pub mod holder_proto;

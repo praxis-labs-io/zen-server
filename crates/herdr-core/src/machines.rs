@@ -238,7 +238,7 @@ fn control_path(paths: &crate::paths::Paths, target: &str) -> std::path::PathBuf
 /// command. Only `login` creates the shared login: one made by the line (or
 /// an install) would end with it, and take every connection riding it along
 /// (an update restarting hc there ended its own upload that way).
-fn ssh(paths: &crate::paths::Paths, target: &str, extra: &[&str]) -> std::process::Command {
+pub(crate) fn ssh(paths: &crate::paths::Paths, target: &str, extra: &[&str]) -> std::process::Command {
     if let Some(fake) = std::env::var_os("HC_SSH") {
         return std::process::Command::new(fake);
     }
@@ -359,7 +359,7 @@ fn pipe(
 /// What the pipe's line says when there is no hc there.
 const NOT_HERE: &str = "herdr-core is not installed here";
 
-fn unreachable(to: Reach, why: &str) -> RpcError {
+pub(crate) fn unreachable(to: Reach, why: &str) -> RpcError {
     let target = to.target;
     let hint = match to.via {
         true => format!("check that `{target} 'echo ok'` prints ok without asking anything"),
@@ -369,7 +369,7 @@ fn unreachable(to: Reach, why: &str) -> RpcError {
 }
 
 /// ssh refused us a login only a person can give (code, password, key).
-fn wants_login(err: &str) -> bool {
+pub(crate) fn wants_login(err: &str) -> bool {
     // Too many keys offered (sshd's MaxAuthTries) fails auth the same way; retrying fast gets banned.
     err.contains("Too many authentication failures")
         || err.contains("Permission denied")
