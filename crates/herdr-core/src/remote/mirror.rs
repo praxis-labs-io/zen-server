@@ -113,6 +113,9 @@ fn apply(record: &mut Value, kind: &str, data: &Value) {
                 record["pid"] = Value::Null;
             }
             set(record, &["reason", "exit_code", "signal", "finished_ms"]);
+            if let Some(by) = data.get("ended_by_user") {
+                record["ended_by_user"] = by.clone();
+            }
             record.as_object_mut().map(|r| r.remove("foreground"));
         }
         "status" => set(record, &["status", "records", "reported"]),

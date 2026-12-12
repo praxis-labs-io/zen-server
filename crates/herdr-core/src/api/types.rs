@@ -357,6 +357,19 @@ pub struct TerminalParams {
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+pub struct KillParams {
+    /// The terminal: `t7`, a name, or `machine/t7`.
+    #[arg(default_value = "", hide_default_value = true)]
+    pub terminal: String,
+    #[arg(skip)]
+    pub caller: Option<String>,
+    /// A person ended it (closed its pane): its end records `ended_by_user: close`.
+    #[arg(skip)]
+    #[serde(default)]
+    pub by_user: bool,
+}
+
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct ListParams {
     /// Include finished terminals.
     #[arg(long)]

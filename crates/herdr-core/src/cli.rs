@@ -52,7 +52,7 @@ enum Cmd {
     /// Show one terminal.
     Get(TerminalParams),
     /// End a terminal's program (hangup, then escalate).
-    Kill(TerminalParams),
+    Kill(crate::api::KillParams),
     /// Remove a finished terminal.
     Rm(TerminalParams),
     /// Set labels (key=value; key= removes).
@@ -782,6 +782,7 @@ pub const API_ONLY: &[&str] = &[
     "terminal.put_chunk",
     "terminal.put_finish",
     "terminal.put_abort",
+    "terminal.user_quit",
 ];
 
 #[cfg(test)]

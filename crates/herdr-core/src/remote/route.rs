@@ -7,6 +7,7 @@ const ON_A_TERMINAL: &[&str] = &[
     "terminal.attach",
     "terminal.get",
     "terminal.kill",
+    "terminal.user_quit",
     "terminal.rm",
     "terminal.label",
     "terminal.keep",

@@ -6,7 +6,7 @@
 use crate::holder_proto as proto;
 use crate::rpc::{RpcError, methods};
 use crate::runtime::{Core, now_ms};
-use crate::terminals::{NewTerminal, Public, Terminal};
+use crate::terminals::{NewTerminal, Public, Terminal, UserEnd};
 use crate::wait::{WaitResult, WaitSpec};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -104,9 +104,12 @@ methods! { Ctx<'_>;
     "terminal.get" => terminal_get, TerminalParams => Public,
         "One terminal's facts, live or finished.",
         errors ["not_found", "machine_unknown"];
-    "terminal.kill" => terminal_kill, TerminalParams => Public,
-        "End the program: hangup, then terminate, then kill. Returns the observed result.",
+    "terminal.kill" => terminal_kill, KillParams => Public,
+        "End the program: hangup, then terminate, then kill. Returns the observed result. `by_user`: a person closed it, so its end records `ended_by_user: close`.",
         errors ["not_found", "machine_unknown", "unavailable"];
+    "terminal.user_quit" => terminal_user_quit, TerminalParams => Public,
+        "A person quit the app this terminal's program launched: an end within 10 seconds records `ended_by_user: quit`, unless a close came first.",
+        errors ["not_found", "machine_unknown", "finished", "unavailable"];
     "terminal.rm" => terminal_rm, TerminalParams => RemoveResult,
         "Remove a finished terminal.",
         errors ["not_found", "machine_unknown", "live", "unavailable"];
@@ -366,10 +369,13 @@ async fn terminal_get(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcErr
     result
 }
 
-async fn terminal_kill(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcError> {
+async fn terminal_kill(core: Ctx<'_>, p: KillParams) -> Result<Public, RpcError> {
     let id = resolve(core, &p.terminal)?;
     let live = {
         let mut st = core.lock();
+        if p.by_user && st.reg.terminals.get(&id).is_some_and(Terminal::is_live) {
+            st.ending_by_user.insert(id, (UserEnd::Close, std::time::Instant::now()));
+        }
         let by_parent = st
             .reg
             .terminals
@@ -392,6 +398,25 @@ async fn terminal_kill(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcEr
     waiting::has_seen(core, p.caller.as_deref(), id);
     core.flush_saved().await?;
     result
+}
+
+async fn terminal_user_quit(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcError> {
+    let id = resolve(core, &p.terminal)?;
+    {
+        let mut st = core.lock();
+        match st.reg.terminals.get(&id).filter(|t| t.is_live()) {
+            Some(t) => t.check_program()?,
+            None => {
+                let address = crate::terminals::address(id);
+                let hint = crate::hints::Hint::Read(&address).say();
+                return Err(RpcError::new("finished", format!("{address} has finished"), hint));
+            }
+        }
+        if !matches!(st.ending_by_user.get(&id), Some((UserEnd::Close, _))) {
+            st.ending_by_user.insert(id, (UserEnd::Quit, std::time::Instant::now()));
+        }
+    }
+    public(core, id)
 }
 
 async fn terminal_rm(core: Ctx<'_>, p: TerminalParams) -> Result<RemoveResult, RpcError> {

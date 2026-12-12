@@ -6,7 +6,7 @@ use crate::brand::Cli;
 use crate::input::Step;
 use crate::rpc::RpcError;
 use crate::runtime::{Core, State, now_ms};
-use crate::terminals::{Terminal, parse_id};
+use crate::terminals::{Terminal, UserEnd, parse_id};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -122,6 +122,11 @@ fn hc_note(t: &Terminal, address: &str, last: &[String]) -> String {
             (_, Some(sig)) => format!("signal {sig}"),
             _ => t.reason.clone().unwrap_or_else(|| "ended".into()),
         };
+        let how = match t.ended_by_user {
+            Some(UserEnd::Close) => "killed, the user closed it".into(),
+            Some(UserEnd::Quit) => format!("{how}, the user quit it"),
+            None => how,
+        };
         (format!("exited ({how})"), "Read", read)
     };
     let name = t.name.as_ref().or(t.template.as_ref()).map(|n| format!(" {n}")).unwrap_or_default();
@@ -141,7 +146,7 @@ fn escaped(text: &str) -> String {
     text.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-/// The app's own words (ZenTerm's `HelperNote`), as if the child sent them.
+/// ZenTerm's words for a child's news, as if the child sent them.
 /// A pane on this Mac goes by its app number (`zen.pane`), which `zen` takes
 /// whether it talks to the app or to this server; anything else by its address.
 fn zen_note(t: &Terminal, address: &str, last: &[String]) -> String {
@@ -171,7 +176,11 @@ fn zen_note(t: &Terminal, address: &str, last: &[String]) -> String {
             true => String::new(),
             false => format!(", last lines:\n{}", last.join("\n")),
         };
-        format!("{who} exited{code}{lines}")
+        match t.ended_by_user {
+            Some(UserEnd::Close) => format!("{who} ended when the user closed its pane{lines}"),
+            Some(UserEnd::Quit) => format!("{who} exited{code} after the user quit it{lines}"),
+            None => format!("{who} exited{code}{lines}"),
+        }
     };
     let from = name.map_or_else(|| pane.clone(), |n| format!("{pane} {n}"));
     Cli::Zen.envelope(&from, Some(&pane), &text)
@@ -420,191 +429,4 @@ fn note_paste(text: &str, bracketed: bool) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_note_is_one_message_with_or_without_bracketed_paste() {
-        assert_eq!(note_paste("a\nb", false), b"a\nb");
-        assert_eq!(note_paste("a\nb", true), b"\x1b[200~a\nb\x1b[201~");
-    }
-    use crate::terminals::{NewTerminal, Registry};
-
-    #[test]
-    fn notes_say_what_happened_and_where_to_look() {
-        let mut r = Registry::default();
-        let id = r
-            .create(NewTerminal { name: Some("reviewer".into()), argv: vec!["x".into()], ..Default::default() }, 0)
-            .unwrap();
-        let t = r.terminals.get_mut(&id).unwrap();
-        t.turn = 2;
-        t.status = Some(crate::status::Status {
-            state: "done".into(),
-            kind: None,
-            progress: None,
-            app: String::new(),
-            title: String::new(),
-            msg: String::new(),
-        });
-        assert_eq!(note(Cli::Hc, t, "t1", &[]), "<hc>t1 reviewer stopped (done). Read: hc read t1</hc>");
-        t.status.as_mut().unwrap().state = "working".into();
-        assert_eq!(
-            note(Cli::Hc, t, "t1", &[]),
-            "<hc>t1 reviewer stopped. Read: hc read t1</hc>",
-            "a stop it started a new turn after is still a stop"
-        );
-        t.working_again = Some(1);
-        assert_eq!(note(Cli::Hc, t, "t1", &[]), "<hc>t1 reviewer is working again. Wait: hc wait t1</hc>");
-        t.working_again = None;
-        t.status.as_mut().unwrap().state = "blocked".into();
-        t.status.as_mut().unwrap().kind = Some("permission".into());
-        assert_eq!(note(Cli::Hc, t, "t1", &[]), "<hc>t1 reviewer is blocked (permission). See: hc read t1</hc>");
-        t.status.as_mut().unwrap().state = "error".into();
-        t.status.as_mut().unwrap().msg = format!("rate limited\n{}", "x".repeat(500));
-        assert_eq!(
-            note(Cli::Hc, t, "t1", &[]),
-            "<hc>t1 reviewer hit an error: rate limited. See: hc read t1</hc>",
-            "its first line"
-        );
-        t.status.as_mut().unwrap().msg.clear();
-        assert_eq!(note(Cli::Hc, t, "t1", &[]), "<hc>t1 reviewer hit an error. See: hc read t1</hc>");
-        r.finish(id, Some(3), None, "exited", 1);
-        assert_eq!(
-            note(Cli::Hc, &r.terminals[&id], "rohan/t1", &[]),
-            "<hc>rohan/t1 reviewer exited (exit 3). Read: hc read rohan/t1</hc>"
-        );
-        let last = last_lines("a\n\n  \nb\x1b[201~\tc\n");
-        assert_eq!(last, ["a", "b[201~\tc"], "blanks and control characters dropped");
-        assert_eq!(
-            note(Cli::Hc, &r.terminals[&id], "t1", &last),
-            "<hc>t1 reviewer exited (exit 3). Last lines:\na\nb[201~\tc\nRead: hc read t1</hc>"
-        );
-    }
-
-    #[test]
-    fn a_zenterm_build_names_zen_in_tags_and_notes() {
-        let mut r = Registry::default();
-        let id = r
-            .create(NewTerminal { name: Some("reviewer".into()), argv: vec!["x".into()], ..Default::default() }, 0)
-            .unwrap();
-        r.finish(id, Some(3), None, "exited", 1);
-        assert_eq!(
-            Cli::Zen.envelope("t7 lead", Some("t7"), "hi"),
-            "<zen from=\"t7 lead\" reply=\"zen pane send --pane t7 --enter\">hi</zen>"
-        );
-        assert_eq!(Cli::Zen.envelope("rohan/t7", None, "hi"), "<zen from=\"rohan/t7\">hi</zen>");
-        assert_eq!(
-            Cli::Hc.envelope("t7 lead", Some("t7"), "hi"),
-            "<hc from=\"t7 lead\" reach=\"hc send t7 when done or stuck\">hi</hc>",
-            "an upstream build keeps hc's words"
-        );
-        assert_eq!(Cli::Hc.envelope("t7", None, "hi"), "<hc from=\"t7\">hi</hc>");
-        assert!(Cli::Zen.answers(false), "every zen tag says how to answer, as the app's did");
-        assert!(!Cli::Hc.answers(false) && Cli::Hc.answers(true), "hc says it on a worker's first message");
-    }
-
-    fn status(state: &str, kind: Option<&str>) -> Option<crate::status::Status> {
-        Some(crate::status::Status {
-            state: state.into(),
-            kind: kind.map(Into::into),
-            progress: None,
-            app: String::new(),
-            title: String::new(),
-            msg: "boom".into(),
-        })
-    }
-
-    #[test]
-    fn a_zenterm_build_words_notes_as_the_app_does_and_names_a_pane_by_its_number() {
-        let mut r = Registry::default();
-        let labels = [("zen.pane", "2740"), ("zen.name", "zen-1181")].map(|(k, v)| (k.into(), v.into())).into();
-        let id = r.create(NewTerminal { labels, argv: vec!["x".into()], ..Default::default() }, 0).unwrap();
-        let t = r.terminals.get_mut(&id).unwrap();
-        let says = |text: &str| {
-            format!("<zen from=\"2740 zen-1181\" reply=\"zen pane send --pane 2740 --enter\">{text}</zen>")
-        };
-        let cases = [
-            ("idle", None, "zen-1181 stopped (idle): read it with zen pane read --pane 2740"),
-            ("error", None, "zen-1181 stopped (error): read it with zen pane read --pane 2740"),
-            ("working", None, "zen-1181 stopped: read it with zen pane read --pane 2740"),
-            (
-                "blocked",
-                Some("question"),
-                "zen-1181 is asking a question: read it with zen pane read --pane 2740 and answer it, \
-                 or ask the user when it is a product or scope call",
-            ),
-            ("blocked", Some("permission"), "zen-1181 is blocked on a permission prompt; that decision is the user's"),
-            ("blocked", Some("auth"), "zen-1181 is blocked on a login; that decision is the user's"),
-            ("blocked", None, "zen-1181 is blocked; that decision is the user's"),
-        ];
-        for (state, kind, text) in cases {
-            t.status = status(state, kind);
-            assert_eq!(note(Cli::Zen, t, "t1", &[]), says(text), "{state} {kind:?}");
-        }
-        t.status = status("working", None);
-        t.working_again = Some(1);
-        assert_eq!(note(Cli::Zen, t, "t1", &[]), says("zen-1181 is working again; wait on it with zen wait 2740"));
-        t.working_again = None;
-        t.status = None;
-        assert_eq!(note(Cli::Zen, t, "t1", &[]), says("zen-1181 stopped: read it with zen pane read --pane 2740"));
-        assert_eq!(
-            note(Cli::Zen, t, "rohan/t1", &[]),
-            "<zen from=\"rohan/t1 zen-1181\" reply=\"zen pane send --pane rohan/t1 --enter\">zen-1181 stopped: \
-             read it with zen pane read --pane rohan/t1</zen>",
-            "the number is this Mac's app's: from another machine, the address"
-        );
-        t.labels.insert("zen.name".into(), "a\"<b>&".into());
-        assert!(note(Cli::Zen, t, "t1", &[]).starts_with(
-            "<zen from=\"2740 a&quot;&lt;b&gt;&amp;\" reply=\"zen pane send --pane 2740 --enter\">a&quot;&lt;b&gt;&amp; stopped"
-        ));
-        for not_a_pane in ["", "abc", "0", "+5", "007", "-1"] {
-            t.labels.insert("zen.pane".into(), not_a_pane.into());
-            assert!(
-                note(Cli::Zen, t, "t1", &[]).contains("reply=\"zen pane send --pane t1 --enter\""),
-                "{not_a_pane:?} is no app pane: the address"
-            );
-        }
-        t.labels.clear();
-        assert_eq!(
-            note(Cli::Zen, t, "t1", &[]),
-            "<zen from=\"t1\" reply=\"zen pane send --pane t1 --enter\">pane t1 stopped: read it with zen pane read --pane t1</zen>",
-            "no pane: the address, which zen takes once it talks to this server"
-        );
-        r.finish(id, Some(3), None, "exited", 1);
-        let t = &r.terminals[&id];
-        let exit = "<zen from=\"t1\" reply=\"zen pane send --pane t1 --enter\">pane t1 exited with code 3";
-        assert_eq!(note(Cli::Zen, t, "t1", &[]), format!("{exit}</zen>"));
-        assert_eq!(note(Cli::Zen, t, "t1", &["a".into(), "b".into()]), format!("{exit}, last lines:\na\nb</zen>"));
-        let mut r = Registry::default();
-        let id = r.create(NewTerminal { argv: vec!["x".into()], ..Default::default() }, 0).unwrap();
-        r.finish(id, None, Some(9), "exited", 1);
-        assert!(note(Cli::Zen, &r.terminals[&id], "t1", &[]).ends_with(">pane t1 exited</zen>"));
-    }
-
-    #[test]
-    fn this_builds_tags_name_the_agent_cli_it_was_built_for() {
-        let tag = crate::brand::AGENT_CLI;
-        assert_eq!(Cli::of_build().envelope("t7", None, "hi"), format!("<{tag} from=\"t7\">hi</{tag}>"));
-    }
-
-    #[test]
-    fn a_kept_parent_without_a_program_takes_no_note_until_it_has_one() {
-        let mut r = Registry::default();
-        let id = r.create(NewTerminal { argv: vec!["x".into()], keep: true, ..Default::default() }, 0).unwrap();
-        let t = r.terminals.get_mut(&id).unwrap();
-        t.reported = true;
-        t.pid = Some(42);
-        assert!(can_take_note(t));
-        for reason in ["signaled", "spawn_pending"] {
-            t.pid = None;
-            t.reason = Some(reason.into());
-            assert!(!can_take_note(t), "{reason}: typing would fail, and the delivery loop would retry at once");
-        }
-        t.pid = Some(43);
-        t.reason = None;
-        t.reported = false; // a fresh shell, as recovery leaves it
-        assert!(!can_take_note(t));
-        t.reported = true;
-        assert!(can_take_note(t), "its new program reported");
-    }
-}
+mod tests;

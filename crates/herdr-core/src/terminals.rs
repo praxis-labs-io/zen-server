@@ -48,6 +48,9 @@ pub struct Terminal {
     /// died by signal without an exit code), holder_lost (its holder
     /// died), stopped_by_restart (nothing ran it any more after a restart).
     pub reason: Option<String>,
+    /// The user ended its program: `quit` the app it launched, or `close` its pane. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_by_user: Option<UserEnd>,
     pub created_ms: u64,
     pub finished_ms: Option<u64>,
     /// "exact", or "inexact" after a core crash (older history may be missing).
@@ -151,6 +154,26 @@ pub struct Terminal {
     /// It holds this machine awake (`awake.on`) while live.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub awake: Option<Awake>,
+}
+
+/// How the user ended a program.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum UserEnd {
+    Quit,
+    Close,
+}
+
+/// A quit counts when the program ends within this long of it: the app confirms and tears down first.
+pub const QUIT_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// What a program that ended for `reason`, `since` a pending user end, records of it: a close when it
+/// was killed or exited, a quit only for an exit within `QUIT_WINDOW`.
+pub fn user_end(end: UserEnd, since: std::time::Duration, reason: &str) -> Option<UserEnd> {
+    match end {
+        UserEnd::Close => matches!(reason, "killed" | "exited").then_some(end),
+        UserEnd::Quit => (reason == "exited" && since <= QUIT_WINDOW).then_some(end),
+    }
 }
 
 /// A terminal's hold on idle sleep.
@@ -299,6 +322,7 @@ impl Registry {
                 exit_code: None,
                 signal: None,
                 reason: None,
+                ended_by_user: None,
                 created_ms: now_ms,
                 finished_ms: None,
                 screen: "exact".into(),
@@ -528,6 +552,20 @@ fn check_label_key(key: &str) -> Result<(), RpcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_close_counts_for_any_end_it_caused_and_a_quit_only_for_an_exit_within_ten_seconds() {
+        let ms = std::time::Duration::from_millis;
+        assert_eq!(user_end(UserEnd::Close, ms(60_000), "killed"), Some(UserEnd::Close));
+        assert_eq!(user_end(UserEnd::Close, ms(0), "exited"), Some(UserEnd::Close));
+        assert_eq!(user_end(UserEnd::Quit, QUIT_WINDOW, "exited"), Some(UserEnd::Quit));
+        assert_eq!(user_end(UserEnd::Quit, QUIT_WINDOW + ms(1), "exited"), None);
+        assert_eq!(user_end(UserEnd::Quit, ms(0), "killed"), None, "someone else's kill after the quit");
+        for unseen in ["holder_lost", "stopped_by_restart", "server_stop", "host_shutdown"] {
+            assert_eq!(user_end(UserEnd::Quit, ms(0), unseen), None, "{unseen}: no exit was observed");
+            assert_eq!(user_end(UserEnd::Close, ms(0), unseen), None, "{unseen}");
+        }
+    }
 
     fn new(name: Option<&str>) -> NewTerminal {
         NewTerminal { name: name.map(Into::into), argv: vec!["true".into()], cwd: "/".into(), ..Default::default() }
