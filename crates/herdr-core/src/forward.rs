@@ -3,8 +3,9 @@
 
 use crate::machines::{Machine, Reach};
 use crate::rpc::RpcError;
-use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
 use std::sync::Mutex;
+use std::time::Duration;
 
 /// One forward this core added: the machine's `host:port`, carried by `local` here, on the login `master`.
 struct Forward {
@@ -105,8 +106,13 @@ fn choose_port(wanted: u16, free: impl Fn(u16) -> bool) -> Option<u16> {
     })
 }
 
-/// ssh binds localhost on both families and succeeds when either binds, so both must be free.
+/// ssh binds localhost on both families and succeeds when either binds, so both must be free. A bind alone
+/// passes beside a wildcard listener, since std sets SO_REUSEADDR, so a port that answers is taken too.
 fn is_free(port: u16) -> bool {
+    let answers = |ip: IpAddr| TcpStream::connect_timeout(&(ip, port).into(), Duration::from_millis(200)).is_ok();
+    if answers(Ipv4Addr::LOCALHOST.into()) || answers(Ipv6Addr::LOCALHOST.into()) {
+        return false;
+    }
     let v6 = match TcpListener::bind((Ipv6Addr::LOCALHOST, port)) {
         Ok(_) => true,
         Err(e) => e.kind() == std::io::ErrorKind::AddrNotAvailable,
@@ -181,6 +187,12 @@ mod tests {
         let port = v4.local_addr().unwrap().port();
         drop(v4);
         assert!(is_free(port));
+    }
+
+    #[test]
+    fn a_port_a_wildcard_listener_holds_is_taken() {
+        let any = TcpListener::bind((Ipv6Addr::UNSPECIFIED, 0)).unwrap();
+        assert!(!is_free(any.local_addr().unwrap().port()));
     }
 
     #[test]
