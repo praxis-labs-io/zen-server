@@ -93,7 +93,7 @@ pub struct State {
     /// Terminals their parent is ending as the caller: their exit is no news to it.
     pub ended_by_parent: HashSet<u32>,
     /// A person closed or quit these, and when: what their end records (`terminals::user_end`).
-    pub ending_by_user: HashMap<u32, (crate::terminals::UserEnd, u64)>,
+    pub ending_by_user: HashMap<u32, (crate::terminals::UserEnd, Instant)>,
     pub stopping: bool,
     pub machines: Vec<crate::machines::Machine>,
     /// The line to each machine, by its core id, and the task keeping it up.

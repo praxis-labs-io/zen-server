@@ -165,14 +165,14 @@ pub enum UserEnd {
 }
 
 /// A quit counts when the program ends within this long of it: the app confirms and tears down first.
-pub const QUIT_WINDOW_MS: u64 = 10_000;
+pub const QUIT_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// What a program that ended at `now_ms` records of a user end pending since `at`: a close always,
-/// a quit only within `QUIT_WINDOW_MS`.
-pub fn user_end((end, at): (UserEnd, u64), now_ms: u64) -> Option<UserEnd> {
+/// What a program that ended for `reason`, `since` a pending user end, records of it: a close when it
+/// was killed or exited, a quit only for an exit within `QUIT_WINDOW`.
+pub fn user_end(end: UserEnd, since: std::time::Duration, reason: &str) -> Option<UserEnd> {
     match end {
-        UserEnd::Close => Some(end),
-        UserEnd::Quit => (now_ms.saturating_sub(at) <= QUIT_WINDOW_MS).then_some(end),
+        UserEnd::Close => matches!(reason, "killed" | "exited").then_some(end),
+        UserEnd::Quit => (reason == "exited" && since <= QUIT_WINDOW).then_some(end),
     }
 }
 
@@ -554,10 +554,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_close_always_counts_and_a_quit_only_within_ten_seconds() {
-        assert_eq!(user_end((UserEnd::Close, 0), 60_000), Some(UserEnd::Close));
-        assert_eq!(user_end((UserEnd::Quit, 5_000), 5_000 + QUIT_WINDOW_MS), Some(UserEnd::Quit));
-        assert_eq!(user_end((UserEnd::Quit, 5_000), 5_001 + QUIT_WINDOW_MS), None);
+    fn a_close_counts_for_any_end_it_caused_and_a_quit_only_for_an_exit_within_ten_seconds() {
+        let ms = std::time::Duration::from_millis;
+        assert_eq!(user_end(UserEnd::Close, ms(60_000), "killed"), Some(UserEnd::Close));
+        assert_eq!(user_end(UserEnd::Close, ms(0), "exited"), Some(UserEnd::Close));
+        assert_eq!(user_end(UserEnd::Quit, QUIT_WINDOW, "exited"), Some(UserEnd::Quit));
+        assert_eq!(user_end(UserEnd::Quit, QUIT_WINDOW + ms(1), "exited"), None);
+        assert_eq!(user_end(UserEnd::Quit, ms(0), "killed"), None, "someone else's kill after the quit");
+        for unseen in ["holder_lost", "stopped_by_restart", "server_stop", "host_shutdown"] {
+            assert_eq!(user_end(UserEnd::Quit, ms(0), unseen), None, "{unseen}: no exit was observed");
+            assert_eq!(user_end(UserEnd::Close, ms(0), unseen), None, "{unseen}");
+        }
     }
 
     fn new(name: Option<&str>) -> NewTerminal {

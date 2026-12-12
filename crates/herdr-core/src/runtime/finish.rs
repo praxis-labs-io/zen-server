@@ -36,9 +36,9 @@ impl Core {
             let change = crate::status::reset(t);
             self.status_changed(st, id, change);
         }
-        let now = now_ms();
-        let user_end = st.ending_by_user.remove(&id).and_then(|end| crate::terminals::user_end(end, now));
-        st.reg.finish(id, exit.code, exit.signal, reason, now);
+        let pending_end = st.ending_by_user.remove(&id);
+        let user_end = pending_end.and_then(|(end, at)| crate::terminals::user_end(end, at.elapsed(), reason));
+        st.reg.finish(id, exit.code, exit.signal, reason, now_ms());
         crate::log::line(format_args!(
             "core: {} ended: {reason}, exit code {}, signal {}",
             crate::terminals::address(id),

@@ -374,7 +374,7 @@ async fn terminal_kill(core: Ctx<'_>, p: KillParams) -> Result<Public, RpcError>
     let live = {
         let mut st = core.lock();
         if p.by_user && st.reg.terminals.get(&id).is_some_and(Terminal::is_live) {
-            st.ending_by_user.insert(id, (UserEnd::Close, now_ms()));
+            st.ending_by_user.insert(id, (UserEnd::Close, std::time::Instant::now()));
         }
         let by_parent = st
             .reg
@@ -413,7 +413,7 @@ async fn terminal_user_quit(core: Ctx<'_>, p: TerminalParams) -> Result<Public, 
             }
         }
         if !matches!(st.ending_by_user.get(&id), Some((UserEnd::Close, _))) {
-            st.ending_by_user.insert(id, (UserEnd::Quit, now_ms()));
+            st.ending_by_user.insert(id, (UserEnd::Quit, std::time::Instant::now()));
         }
     }
     public(core, id)
