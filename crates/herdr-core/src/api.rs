@@ -50,8 +50,8 @@ use input::*;
 use machine::*;
 use put::*;
 pub use put::{begin_read, forget_puts};
-pub use serve::{FolderParams, ServeResult, StopServingResult};
-use serve::{folder_serve, folder_stop};
+pub use serve::{FolderParams, ServeResult, StopServingResult, WATCH_TIMEOUT, WatchParams, WatchResult};
+use serve::{folder_serve, folder_stop, folder_watch};
 mod input;
 mod machine;
 mod waiting;
@@ -171,6 +171,9 @@ methods! { Ctx<'_>;
     "folder.stop" => folder_stop, FolderParams => StopServingResult,
         "Stop serving a folder here or on a machine (`on`), closing its port.",
         errors ["invalid_params", "not_found", "machine_unknown", "unavailable", "needs_update"];
+    "folder.watch" => folder_watch, WatchParams => WatchResult,
+        "Wait for a served folder's files to change, here or on a machine (`on`): answers the folder's stamp, at once without `since`, else once the files differ from that stamp and a burst of writes has settled, or unchanged at `timeout`. Polls every 200 ms; hidden entries and those past the first 5,000 are not watched. A folder stopped meanwhile answers not_found.",
+        errors ["invalid_params", "not_found", "io", "machine_unknown", "unavailable", "needs_update"];
     "doc.get" => doc_get, DocGetParams => DocGetResult,
         "Read an opaque JSON document and its version (zero when never written). Optional on selects another machine.",
         errors ["invalid_params", "machine_unknown", "unavailable", "needs_update"];

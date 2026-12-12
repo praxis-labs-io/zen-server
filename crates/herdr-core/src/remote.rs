@@ -627,6 +627,9 @@ async fn line(core: &Core, m: &Machine) -> Result<Arc<Line>, RpcError> {
     }
 }
 
+/// A watch answers up to a second past its timeout while a burst settles.
+const SETTLE_ROOM: Duration = Duration::from_secs(2);
+
 /// Sends a call to `m` and returns the reply with addresses as this core sees them.
 /// How long a call there may take: `machine_timeout`, plus the wait it asks
 /// for when it waits (`wait`, a waited `run` or `send`), and template readiness.
@@ -636,6 +639,10 @@ fn deadline_for(core: &Core, method: &str, params: &Value) -> Duration {
         // Its own timeout, then the time to end everything it started.
         let secs = params["timeout"].as_f64().unwrap_or(crate::exec::DEFAULT_TIMEOUT).clamp(0.0, 600.0);
         return config.machine_timeout() + Duration::from_secs_f64(secs) + Duration::from_secs(5);
+    }
+    if method == "folder.watch" {
+        let secs = params["timeout"].as_f64().unwrap_or(crate::api::WATCH_TIMEOUT).clamp(0.0, 300.0);
+        return config.machine_timeout() + Duration::from_secs_f64(secs) + SETTLE_ROOM;
     }
     let waits =
         method == "terminal.wait" || (params["wait"] == true && matches!(method, "terminal.run" | "terminal.send"));

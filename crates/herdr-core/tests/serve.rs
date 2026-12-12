@@ -69,3 +69,73 @@ fn a_machine_serves_its_own_folder() {
     assert_eq!(c.call(2, "folder.stop", json!({"folder": folder}))["result"]["stopped"], false, "not served here");
     assert_eq!(c.call(3, "folder.stop", json!({"on": "rohan", "folder": folder}))["result"]["stopped"], true);
 }
+
+#[test]
+fn a_watch_answers_once_a_burst_of_writes_settles_and_ends_with_its_folder() {
+    let s = Session::new();
+    let site = test_tmp().join(format!("hc-watch-{}", std::process::id()));
+    std::fs::create_dir_all(&site).unwrap();
+    std::fs::write(site.join("index.html"), "one").unwrap();
+    let folder = site.to_str().unwrap().to_string();
+    s.json(&["server", "status"]);
+    let mut c = s.connect();
+    assert_eq!(c.call(1, "folder.watch", json!({"folder": folder}))["error"]["data"]["kind"], "not_found", "unserved");
+    c.call(2, "folder.serve", json!({"folder": folder}));
+    let now = c.call(3, "folder.watch", json!({"folder": folder}))["result"].clone();
+    assert_eq!(now["changed"], false);
+    let stamp = now["stamp"].as_str().unwrap().to_string();
+    let quiet = c.call(4, "folder.watch", json!({"folder": folder, "since": stamp, "timeout": 0.3}))["result"].clone();
+    assert_eq!(quiet, json!({"stamp": stamp, "changed": false}), "nothing written");
+
+    let writer = {
+        let site = site.clone();
+        std::thread::spawn(move || {
+            for i in 0..5 {
+                std::thread::sleep(std::time::Duration::from_millis(60));
+                std::fs::write(site.join("index.html"), format!("burst {i}")).unwrap();
+            }
+        })
+    };
+    let changed = c.call(5, "folder.watch", json!({"folder": folder, "since": stamp, "timeout": 5}))["result"].clone();
+    writer.join().unwrap();
+    assert_eq!(changed["changed"], true);
+    let settled = changed["stamp"].clone();
+    let after =
+        c.call(6, "folder.watch", json!({"folder": folder, "since": settled, "timeout": 0.5}))["result"].clone();
+    assert_eq!(after["changed"], false, "the burst answered once: {after}");
+
+    let stop = {
+        let folder = folder.clone();
+        let mut other = s.connect();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            other.call(1, "folder.stop", json!({"folder": folder}));
+        })
+    };
+    let ended = c.call(7, "folder.watch", json!({"folder": folder, "since": settled, "timeout": 5}));
+    stop.join().unwrap();
+    assert_eq!(ended["error"]["data"]["kind"], "not_found", "{ended}");
+    std::fs::remove_dir_all(&site).unwrap();
+}
+
+#[test]
+fn a_machine_watches_its_own_folder() {
+    let remote = Session::new();
+    let mut s = Session::new();
+    s.env.push(fake_ssh(&s, &[("rohan", &remote)]));
+    s.json(&["machine", "add", "rohan"]);
+    wait_until("connected", || s.json(&["machine", "ls"])["machines"][0]["state"] == "connected");
+    let site = remote.root.join("site");
+    std::fs::create_dir_all(&site).unwrap();
+    let folder = site.to_str().unwrap().to_string();
+    let mut c = s.connect();
+    c.call(1, "folder.serve", json!({"on": "rohan", "folder": folder}));
+    let stamp = c.call(2, "folder.watch", json!({"on": "rohan", "folder": folder}))["result"]["stamp"].clone();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::fs::write(site.join("index.html"), "new").unwrap();
+    });
+    let changed = c.call(3, "folder.watch", json!({"on": "rohan", "folder": folder, "since": stamp, "timeout": 5}));
+    writer.join().unwrap();
+    assert_eq!(changed["result"]["changed"], true, "{changed}");
+}

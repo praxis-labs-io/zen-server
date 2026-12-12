@@ -12,6 +12,12 @@ use tokio::net::TcpStream;
 const MAX_HEAD: usize = 16 << 10;
 /// A connection that has not sent its whole head by then is closed.
 const HEAD_DEADLINE: Duration = Duration::from_secs(10);
+/// How often a watch reads its folder. Polling needs no watcher of each platform's own.
+const WATCH_EVERY: Duration = Duration::from_millis(200);
+/// A watch reads at most this many entries, so a folder holding a whole tree stays cheap to poll.
+const MAX_WATCHED: usize = 5_000;
+/// A folder still changing after this long answers anyway, so a file written without end still reloads.
+const SETTLE_AT_MOST: Duration = Duration::from_secs(1);
 
 /// The folders this core serves, each on a port of its own.
 #[derive(Default)]
@@ -54,6 +60,54 @@ impl Sites {
         Ok(url)
     }
 
+    /// Waits for a served folder's files to change: the folder's stamp, and whether it differs from `since`. Without
+    /// `since` it answers at once. With it, it answers once the stamp differs and has held for one read, so a burst of
+    /// writes answers once, or unchanged at `timeout`. A folder not served, or stopped meanwhile, is `not_found`.
+    pub async fn watch(
+        &self,
+        folder: &str,
+        since: Option<&str>,
+        timeout: Duration,
+    ) -> Result<(String, bool), RpcError> {
+        let folder = real_folder(folder)?;
+        let served = || self.0.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&folder);
+        let read = || {
+            let folder = folder.clone();
+            async move {
+                tokio::task::spawn_blocking(move || stamp(&folder))
+                    .await
+                    .map_err(|e| RpcError::new("io", e.to_string(), ""))
+            }
+        };
+        let not_served = || RpcError::new("not_found", format!("{} is not served", folder.display()), "");
+        if !served() {
+            return Err(not_served());
+        }
+        let mut now = read().await?;
+        let Some(since) = since else { return Ok((now, false)) };
+        let deadline = tokio::time::Instant::now() + timeout;
+        while now == since {
+            if tokio::time::Instant::now() + WATCH_EVERY > deadline {
+                return Ok((now, false));
+            }
+            tokio::time::sleep(WATCH_EVERY).await;
+            if !served() {
+                return Err(not_served());
+            }
+            now = read().await?;
+        }
+        let settled_by = tokio::time::Instant::now() + SETTLE_AT_MOST;
+        while tokio::time::Instant::now() < settled_by {
+            tokio::time::sleep(WATCH_EVERY).await;
+            let next = read().await?;
+            if next == now {
+                break;
+            }
+            now = next;
+        }
+        Ok((now, true))
+    }
+
     /// Stops serving `folder`, closing its port. False when it was not served.
     pub fn stop(&self, folder: &str) -> Result<bool, RpcError> {
         let folder = real_folder(folder)?;
@@ -72,6 +126,38 @@ fn real_folder(folder: &str) -> Result<PathBuf, RpcError> {
         return Err(RpcError::new("not_found", format!("{folder} is not a folder"), ""));
     }
     Ok(real)
+}
+
+/// A hash of each entry below `folder`: its path, size and modified time. Hidden entries are skipped, since a
+/// repository's own folder changes on every git command, and so is everything past `MAX_WATCHED`.
+pub(crate) fn stamp(folder: &Path) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut pending = vec![folder.to_path_buf()];
+    let mut seen = 0;
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            seen += 1;
+            if seen > MAX_WATCHED {
+                return format!("{:016x}", hasher.finish());
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            let path = entry.path();
+            path.strip_prefix(folder).unwrap_or(&path).hash(&mut hasher);
+            meta.len().hash(&mut hasher);
+            meta.modified().ok().hash(&mut hasher);
+            if meta.is_dir() {
+                pending.push(path);
+            }
+        }
+    }
+    format!("{:016x}", hasher.finish())
 }
 
 /// What a request asks of a served folder, decided from its head alone.
@@ -317,6 +403,24 @@ mod tests {
         let post = "POST /tok/a HTTP/1.1\r\nHost: 127.0.0.1:4000\r\n\r\n";
         assert_eq!(ask(post, "tok", 4000), Ask::NotAllowed);
         assert_eq!(ask("GET /tok/a\r\n\r\n", "tok", 4000), Ask::Bad);
+    }
+
+    #[test]
+    fn a_stamp_changes_with_a_file_and_skips_hidden_entries() {
+        let dir = crate::test_tmp().join(format!("hc-stamp-{}", crate::platform::random_hex()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::write(dir.join("sub/a.css"), "a").unwrap();
+        let first = stamp(&dir);
+        assert_eq!(stamp(&dir), first, "unchanged");
+        std::fs::write(dir.join(".git/index"), "x").unwrap();
+        assert_eq!(stamp(&dir), first, "a hidden folder");
+        std::fs::write(dir.join("sub/a.css"), "ab").unwrap();
+        let grown = stamp(&dir);
+        assert_ne!(grown, first, "a nested file's size");
+        std::fs::write(dir.join("b.html"), "").unwrap();
+        assert_ne!(stamp(&dir), grown, "a new file");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(unix)]

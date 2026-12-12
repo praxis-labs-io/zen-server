@@ -2056,6 +2056,23 @@
           "children"
         ],
         "type": "object"
+      },
+      "WatchResult": {
+        "properties": {
+          "changed": {
+            "description": "True when the files changed since `since`; false at the timeout, or without `since`.",
+            "type": "boolean"
+          },
+          "stamp": {
+            "description": "What the folder's files are now: pass it as `since` to wait for the next change.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "stamp",
+          "changed"
+        ],
+        "type": "object"
       }
     }
   },
@@ -4672,6 +4689,109 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/StopServingResult"
+        }
+      }
+    },
+    {
+      "description": "Wait for a served folder's files to change, here or on a machine (`on`): answers the folder's stamp, at once without `since`, else once the files differ from that stamp and a burst of writes has settled, or unchanged at `timeout`. Polls every 200 ms; hidden entries and those past the first 5,000 are not watched. A folder stopped meanwhile answers not_found.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "io"
+          },
+          "message": "io"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "needs_update"
+          },
+          "message": "needs_update"
+        }
+      ],
+      "name": "folder.watch",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "An absolute folder that is served, on this core's machine or the one `on` names.",
+          "name": "folder",
+          "required": true,
+          "schema": {
+            "description": "An absolute folder that is served, on this core's machine or the one `on` names.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "Another machine; omitted for this core.",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Another machine; omitted for this core.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The stamp of an earlier answer. Omitted, the call answers at once with the current stamp.",
+          "name": "since",
+          "required": false,
+          "schema": {
+            "description": "The stamp of an earlier answer. Omitted, the call answers at once with the current stamp.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Seconds to wait for a change, 300 at most. Default 30.",
+          "name": "timeout",
+          "required": false,
+          "schema": {
+            "description": "Seconds to wait for a change, 300 at most. Default 30.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/WatchResult"
         }
       }
     },
