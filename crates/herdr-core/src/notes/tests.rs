@@ -244,6 +244,23 @@ async fn a_person_closing_a_child_tells_its_parent_and_its_parent_closing_it_tel
 }
 
 #[tokio::test]
+async fn a_holder_lost_during_a_persons_close_is_not_the_user_closing_it() {
+    let (core, root, child) = parent_and_child();
+    let params = json!({"terminal": crate::terminals::address(child), "by_user": true});
+    let call = crate::api::Call { core: &core, conn: None, plain: None };
+    let lost = async {
+        core.record_finish(&mut core.lock(), child, Exit { code: None, signal: None }, "holder_lost");
+        core.changed.notify_waiters();
+    };
+    let (answer, ()) = tokio::join!(crate::api::dispatch(&call, "terminal.kill", params), lost);
+    answer.unwrap();
+    let t = core.lock().reg.terminals[&child].clone();
+    assert_eq!(t.ended_by_user, None, "no end was observed: {:?}", t.reason);
+    drop(core);
+    crate::runtime::tests::remove_root(&root);
+}
+
+#[tokio::test]
 async fn a_quit_counts_for_an_exit_within_ten_seconds_after_it() {
     let (core, root, child) = parent_and_child();
     let quit = json!({"terminal": crate::terminals::address(child)});
@@ -290,6 +307,95 @@ async fn a_close_wins_over_a_quit_and_a_restart_forgets_a_quit() {
     assert!(core.lock().reg.terminals[&child].is_live(), "kept: waiting for a new shell");
     let t = end(&core, child, "terminal.get", json!({}), quit_exit()).await;
     assert_eq!(t.ended_by_user, None, "the quit was for the run before");
+    drop(core);
+    crate::runtime::tests::remove_root(&root);
+}
+
+fn viewer(core: &std::sync::Arc<Core>, id: u32) -> (std::sync::Arc<crate::wire::Conn>, u32) {
+    let conn = std::sync::Arc::new(crate::wire::Conn::default());
+    let request = crate::viewers::AttachRequest {
+        observe: false,
+        resize_notifications: false,
+        size_owner: false,
+        origin: None,
+        history: 0,
+        size: (80, 24),
+        display: Default::default(),
+        resumed: false,
+        typed_ms_ago: None,
+        shown: true,
+    };
+    let channel = core.attach(&conn, id, request).unwrap().channel;
+    (conn, channel)
+}
+
+fn keys_ago(core: &Core, id: u32, ago: Duration) {
+    let mut st = core.lock();
+    let gate = st.gates.get_mut(&id).unwrap();
+    gate.last_keys = Some(gate.last_keys.unwrap() - ago);
+}
+
+async fn ctrl_c_exit() -> Exit {
+    Exit { code: Some(130), signal: None }
+}
+
+#[tokio::test]
+async fn an_exit_within_two_seconds_of_a_persons_keys_says_the_user_pressed_keys() {
+    let (core, root, child) = parent_and_child();
+    let (conn, channel) = viewer(&core, child);
+    core.viewer_input(&conn, channel, b"\x03", false);
+    keys_ago(&core, child, Duration::from_secs(1));
+    let t = end(&core, child, "terminal.get", json!({}), ctrl_c_exit()).await;
+    assert_eq!(t.ended_by_user, Some(UserEnd::Keys));
+    assert!(t.seen < t.news, "news to its parent");
+    let zen = note(Cli::Zen, &t, "t2", &[]);
+    assert!(zen.ends_with("exited with code 130 after the user pressed keys in it</zen>"), "{zen}");
+    let hc = note(Cli::Hc, &t, "t2", &[]);
+    assert!(hc.contains("exited (exit 130, after the user pressed keys)"), "{hc}");
+    assert_eq!(core.wait_result(child, true, "exit", None).ended_by_user, Some(UserEnd::Keys));
+    drop(core);
+    crate::runtime::tests::remove_root(&root);
+}
+
+#[tokio::test]
+async fn automatic_input_the_mouse_focus_reports_and_an_agents_keys_or_interrupt_are_not_a_persons_keys() {
+    for how in ["automatic", "mouse", "focus", "terminal.keys", "terminal.interrupt"] {
+        let (core, root, child) = parent_and_child();
+        let (conn, channel) = viewer(&core, child);
+        let address = crate::terminals::address(child);
+        match how {
+            "automatic" => core.viewer_input(&conn, channel, b"\x1b[0n", true),
+            "mouse" => core.viewer_input(&conn, channel, b"\x1b[<35;5;5M\x1b[<0;5;5M\x1b[<0;5;5m\x1b[<64;5;5M", false),
+            "focus" => {
+                core.lock().screens.get_mut(&child).unwrap().write(b"\x1b[?1004h");
+                core.viewer_focus(&conn, channel, true);
+                core.viewer_focus(&conn, channel, false);
+            }
+            "terminal.keys" => drop(call(&core, how, json!({"terminal": address, "keys": ["ctrl+c"]})).await),
+            _ => {
+                core.lock().reg.terminals.get_mut(&child).unwrap().reported = true;
+                core.viewer_input(&conn, channel, b"x", false);
+                drop(call(&core, how, json!({"terminal": address, "timeout": 0})).await);
+            }
+        }
+        let t = end(&core, child, "terminal.get", json!({}), ctrl_c_exit()).await;
+        assert_eq!(t.ended_by_user, None, "{how}");
+        drop(core);
+        crate::runtime::tests::remove_root(&root);
+    }
+}
+
+#[tokio::test]
+async fn a_kept_terminals_next_program_does_not_inherit_the_keys() {
+    let (core, root, child) = parent_and_child();
+    core.lock().reg.terminals.get_mut(&child).unwrap().keep = true;
+    let (conn, channel) = viewer(&core, child);
+    core.viewer_input(&conn, channel, b"\x03", false);
+    core.record_finish(&mut core.lock(), child, Exit { code: None, signal: Some(2) }, "exited");
+    assert!(core.lock().reg.terminals[&child].is_live(), "kept: waiting for a new shell");
+    core.lock().reg.terminals.get_mut(&child).unwrap().keep = false;
+    let t = end(&core, child, "terminal.get", json!({}), ctrl_c_exit()).await;
+    assert_eq!(t.ended_by_user, None, "the keys were for the run before");
     drop(core);
     crate::runtime::tests::remove_root(&root);
 }

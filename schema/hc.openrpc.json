@@ -1161,7 +1161,7 @@
                 "type": "null"
               }
             ],
-            "description": "The user ended its program: `quit` the app it launched, or `close` its pane. Absent otherwise."
+            "description": "The user ended its program: `quit` the app it launched, `close` its pane, or `keys`: it exited\nwithin 2 seconds of a person's input. Absent otherwise."
           },
           "exit_code": {
             "format": "int32",
@@ -1762,7 +1762,7 @@
                 "type": "null"
               }
             ],
-            "description": "The user ended its program: `quit` the app it launched, or `close` its pane. Absent otherwise."
+            "description": "The user ended its program: `quit` the app it launched, `close` its pane, or `keys`: it exited\nwithin 2 seconds of a person's input. Absent otherwise."
           },
           "exit_code": {
             "format": "int32",
@@ -1969,7 +1969,8 @@
         "description": "How the user ended a program.",
         "enum": [
           "quit",
-          "close"
+          "close",
+          "keys"
         ],
         "type": "string"
       },
@@ -1995,7 +1996,7 @@
                 "type": "null"
               }
             ],
-            "description": "The user ended it: `quit` or `close` (see the terminal record)."
+            "description": "The user ended it: `quit`, `close` or `keys` (see the terminal record)."
           },
           "exit_code": {
             "format": "int32",

@@ -246,3 +246,18 @@ fn a_submit_waits_for_a_set_aside_draft_to_come_back() {
     assert!(gate.wait(quiet(), true, draft) > Duration::from_secs(4), "after the person's draft ended");
     assert_eq!(gate.wait(Duration::ZERO, false, draft), Duration::ZERO, "a paste alone doesn't wait for it");
 }
+
+#[test]
+fn keys_held_behind_agent_input_count_once_they_reach_the_program() {
+    let mut gate = Gate::default();
+    gate.set_busy(true);
+    gate.pressed_keys();
+    assert_eq!(gate.last_keys, None, "held: the agent's input may end the program first");
+    gate.set_busy(false);
+    assert!(gate.last_keys.is_some());
+    gate.set_busy(true);
+    gate.pressed_keys();
+    assert!(gate.take_keys().is_some(), "its program ended");
+    gate.set_busy(false);
+    assert_eq!(gate.last_keys, None, "the held keys never reached it");
+}

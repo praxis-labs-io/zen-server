@@ -72,9 +72,14 @@ impl Display {
 }
 
 /// Moving the pointer is not typing: only mouse reports, each with the motion bit.
-fn mouse_motion_only(mut bytes: &[u8]) -> bool {
+fn mouse_motion_only(bytes: &[u8]) -> bool {
+    mouse_reports_only(bytes, |button| button & 32 != 0)
+}
+
+/// Whether `bytes` are only mouse reports, each with a button code `counts` accepts.
+fn mouse_reports_only(mut bytes: &[u8], counts: impl Fn(u32) -> bool) -> bool {
     while let Some((button, rest)) = mouse_report(bytes) {
-        if button & 32 == 0 {
+        if !counts(button) {
             return false;
         }
         if rest.is_empty() {
@@ -424,6 +429,9 @@ impl Core {
             self.typed(&mut st, conn, channel)
         };
         if let Some(id) = id {
+            if !automatic && !bytes.is_empty() && !mouse_reports_only(bytes, |_| true) {
+                st.gates.entry(id).or_default().pressed_keys();
+            }
             let (bytes, answered) = Self::viewer(&mut st, conn, channel).unwrap().1.answers.input(bytes, automatic);
             let mut now = Vec::new();
             let mut from = 0;
