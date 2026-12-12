@@ -1,6 +1,18 @@
 {
   "components": {
     "schemas": {
+      "AppCallResult": {
+        "properties": {
+          "reply": {
+            "description": "The host app's answer line, as it wrote it, without its newline.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reply"
+        ],
+        "type": "object"
+      },
       "AttachResult": {
         "properties": {
           "automatic_input": {
@@ -4792,6 +4804,139 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/WatchResult"
+        }
+      }
+    },
+    {
+      "description": "The host app says where it takes control calls: an absolute socket path, kept across restarts.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "io"
+          },
+          "message": "io"
+        }
+      ],
+      "name": "app.register",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "The absolute path of the socket the host app takes control calls on.",
+          "name": "socket",
+          "required": true,
+          "schema": {
+            "description": "The absolute path of the socket the host app takes control calls on.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/Empty"
+        }
+      }
+    },
+    {
+      "description": "Relay one request to the host app here, or on a machine or a core that dialed in (`on`), with its caller replaced by the terminal `caller` names. Answers the app's reply line as it wrote it. A call from a machine names its caller as that machine's terminal.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "timeout"
+          },
+          "message": "timeout"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "needs_update"
+          },
+          "message": "needs_update"
+        }
+      ],
+      "name": "app.call",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "The terminal the call comes from, as this core names it.",
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "description": "The terminal the call comes from, as this core names it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The core whose host app answers: a machine, or a core that dialed in; omitted for this core's.",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "The core whose host app answers: a machine, or a core that dialed in; omitted for this core's.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "One request in the host app's own protocol, as a JSON object. Its `caller` is replaced.",
+          "name": "request",
+          "required": true,
+          "schema": {
+            "description": "One request in the host app's own protocol, as a JSON object. Its `caller` is replaced."
+          }
+        },
+        {
+          "description": "Seconds the host app may take to answer, 120 at most. Default 30.",
+          "name": "timeout",
+          "required": false,
+          "schema": {
+            "description": "Seconds the host app may take to answer, 120 at most. Default 30.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AppCallResult"
         }
       }
     },

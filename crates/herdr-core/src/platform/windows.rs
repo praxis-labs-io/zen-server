@@ -170,6 +170,11 @@ impl Write for &Stream {
     }
 }
 
+/// No host app takes calls on Windows.
+pub fn call_app(_socket: &Path, _line: &str, _timeout: std::time::Duration) -> io::Result<String> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "no app takes calls on Windows"))
+}
+
 pub fn connect(path: &Path) -> io::Result<Stream> {
     let name = wide(path.as_os_str());
     for _ in 0..50 {

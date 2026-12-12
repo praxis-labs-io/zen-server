@@ -43,6 +43,34 @@ pub fn connect(path: &Path) -> io::Result<Stream> {
     Stream::connect(path)
 }
 
+/// One line to the host app's socket and its one line back, without the newline.
+pub fn call_app(socket: &Path, line: &str, timeout: std::time::Duration) -> io::Result<String> {
+    let mut stream = Stream::connect(socket)?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.write_all(line.as_bytes())?;
+    stream.write_all(b"\n")?;
+    let mut reply = Vec::new();
+    let mut chunk = [0u8; 64 * 1024];
+    loop {
+        let n = stream.read(&mut chunk)?;
+        if n == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "the app closed the connection without answering",
+            ));
+        }
+        reply.extend_from_slice(&chunk[..n]);
+        if let Some(end) = reply.iter().position(|b| *b == b'\n') {
+            reply.truncate(end);
+            return String::from_utf8(reply)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "the app's answer is not UTF-8"));
+        }
+        if reply.len() > crate::wire::MAX_PAYLOAD {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "the app's answer is too long"));
+        }
+    }
+}
+
 pub fn may_autostart(_explicit: bool) -> Result<(), crate::rpc::RpcError> {
     Ok(())
 }

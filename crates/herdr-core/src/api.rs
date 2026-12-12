@@ -36,6 +36,7 @@ pub const FINISHED_LINES: usize = 1000;
 /// Terminal identity variables replaced by the core's defaults unless explicitly overridden.
 pub const IDENTITY_VARS: &[&str] = &["TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "COLORTERM"];
 
+mod app;
 mod awake;
 mod doc;
 mod forward;
@@ -43,6 +44,8 @@ mod put;
 mod run;
 mod serve;
 mod types;
+pub use app::{APP_CALL_TIMEOUT, AppCallParams, AppCallResult, AppRegisterParams, app_call_timeout, app_request};
+use app::{app_call, app_register};
 use awake::*;
 use doc::*;
 use forward::*;
@@ -174,6 +177,12 @@ methods! { Ctx<'_>;
     "folder.watch" => folder_watch, WatchParams => WatchResult,
         "Wait for a served folder's files to change, here or on a machine (`on`): answers the folder's stamp, at once without `since`, else once the files differ from that stamp and a burst of writes has settled, or unchanged at `timeout`. Polls every 200 ms; hidden entries and those past the first 5,000 are not watched. A folder stopped meanwhile answers not_found.",
         errors ["invalid_params", "not_found", "io", "machine_unknown", "unavailable", "needs_update"];
+    "app.register" => app_register, AppRegisterParams => Empty,
+        "The host app says where it takes control calls: an absolute socket path, kept across restarts.",
+        errors ["invalid_params", "io"];
+    "app.call" => app_call, AppCallParams => AppCallResult,
+        "Relay one request to the host app here, or on a machine or a core that dialed in (`on`), with its caller replaced by the terminal `caller` names. Answers the app's reply line as it wrote it. A call from a machine names its caller as that machine's terminal.",
+        errors ["invalid_params", "unavailable", "timeout", "machine_unknown", "needs_update"];
     "doc.get" => doc_get, DocGetParams => DocGetResult,
         "Read an opaque JSON document and its version (zero when never written). Optional on selects another machine.",
         errors ["invalid_params", "machine_unknown", "unavailable", "needs_update"];

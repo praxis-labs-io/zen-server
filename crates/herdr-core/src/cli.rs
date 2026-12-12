@@ -770,9 +770,11 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("machine rm", "machine.rm"),
 ];
 /// Methods without a command: handshake, opaque document storage, serving a
-/// folder to a web view, and the pieces of a put between cores.
+/// folder to a web view, relaying to the host app, and the pieces of a put between cores.
 pub const API_ONLY: &[&str] = &[
     "hello",
+    "app.register",
+    "app.call",
     "doc.get",
     "doc.set",
     "awake.on",

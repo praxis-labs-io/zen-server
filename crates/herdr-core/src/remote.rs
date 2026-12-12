@@ -555,6 +555,13 @@ async fn from_machine(core: Arc<Core>, m: Machine, line: Arc<Line>, message: Val
         let id = st.reg.resolve(crate::addr::local(t, &core.info.id, &core.info.name).ok()?).ok()?;
         st.reg.terminals.get(&id).filter(|t| t.afar.contains(&m.id)).map(|_| id)
     });
+    if method == "app.call" {
+        let result = app_call_from(&core, &m, params).await;
+        if let Some(id) = message.get("id") {
+            line.message(&crate::rpc::response(id.clone(), result));
+        }
+        return;
+    }
     if method == "notes" {
         if let (Some(id), Some(text)) = (parent, params["text"].as_str()) {
             core.lock().afar_notes.entry(id).or_default().push(text.into());
@@ -580,6 +587,21 @@ async fn from_machine(core: Arc<Core>, m: Machine, line: Arc<Line>, message: Val
     if let Some(id) = message.get("id") {
         line.message(&crate::rpc::response(id.clone(), result));
     }
+}
+
+/// A machine's terminal calls the app here, which decides what that terminal may reach.
+async fn app_call_from(core: &Arc<Core>, m: &Machine, mut params: Value) -> Result<Value, RpcError> {
+    let Some(caller) = params["caller"].as_str().filter(|c| !c.contains('/')) else {
+        return Err(RpcError::new(
+            "denied",
+            format!("{} may call the app here only from one of its terminals", m.name),
+            "",
+        ));
+    };
+    params["caller"] = format!("{}/{caller}", m.name).into();
+    params.as_object_mut().map(|p| p.remove("on"));
+    let call = crate::api::Call { core, conn: None, plain: None };
+    crate::api::dispatch(&call, "app.call", params).await
 }
 
 pub fn conn_key(conn: &Arc<Conn>) -> usize {
@@ -639,6 +661,10 @@ fn deadline_for(core: &Core, method: &str, params: &Value) -> Duration {
         // Its own timeout, then the time to end everything it started.
         let secs = params["timeout"].as_f64().unwrap_or(crate::exec::DEFAULT_TIMEOUT).clamp(0.0, 600.0);
         return config.machine_timeout() + Duration::from_secs_f64(secs) + Duration::from_secs(5);
+    }
+    if method == "app.call" {
+        return config.machine_timeout()
+            + Duration::from_secs_f64(crate::api::app_call_timeout(params["timeout"].as_f64()));
     }
     if method == "folder.watch" {
         let secs = params["timeout"].as_f64().unwrap_or(crate::api::WATCH_TIMEOUT).clamp(0.0, 300.0);

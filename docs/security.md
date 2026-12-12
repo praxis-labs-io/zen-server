@@ -54,6 +54,9 @@ Adding a machine gives local clients access to its hc account's commands, files,
 Trust the destination, the SSH target, and any custom connection command.
 Machine installation or update copies executable code there and restarts that session's core.
 Forgetting a machine removes the connection here, not its remote programs or state.
+A machine you added reaches back only to the terminals here that started its own, to send, read, get and wait.
+It may also relay `app.call` to the host app that registered a socket here, as one of its own terminals.
+The host app decides what that terminal may reach.
 See [machines](machines.md).
 
 ## State and endpoints
