@@ -1417,6 +1417,18 @@
         ],
         "type": "object"
       },
+      "ServeResult": {
+        "properties": {
+          "url": {
+            "description": "Where the folder's files load: `http://127.0.0.1:<port>/<token>/`, reachable only on that machine.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "type": "object"
+      },
       "Since": {
         "enum": [
           "task"
@@ -1614,6 +1626,18 @@
       "StopResult": {
         "properties": {
           "stopped": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "stopped"
+        ],
+        "type": "object"
+      },
+      "StopServingResult": {
+        "properties": {
+          "stopped": {
+            "description": "False when the folder was not served.",
             "type": "boolean"
           }
         },
@@ -4472,6 +4496,155 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/FileResult"
+        }
+      }
+    },
+    {
+      "description": "Serve a folder's files over http on 127.0.0.1 here or on a machine (`on`), so a page opened from a file has a real origin. A request must name the URL's token and a loopback Host, and reaches nothing above the folder, symlinks included; any other answers 404. Serving a folder already served answers its URL again.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "io"
+          },
+          "message": "io"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "needs_update"
+          },
+          "message": "needs_update"
+        }
+      ],
+      "name": "folder.serve",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "An absolute folder, on this core's machine or the one `on` names.",
+          "name": "folder",
+          "required": true,
+          "schema": {
+            "description": "An absolute folder, on this core's machine or the one `on` names.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "Another machine; omitted for this core.",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Another machine; omitted for this core.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ServeResult"
+        }
+      }
+    },
+    {
+      "description": "Stop serving a folder here or on a machine (`on`), closing its port.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "needs_update"
+          },
+          "message": "needs_update"
+        }
+      ],
+      "name": "folder.stop",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "An absolute folder, on this core's machine or the one `on` names.",
+          "name": "folder",
+          "required": true,
+          "schema": {
+            "description": "An absolute folder, on this core's machine or the one `on` names.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "Another machine; omitted for this core.",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Another machine; omitted for this core.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/StopServingResult"
         }
       }
     },

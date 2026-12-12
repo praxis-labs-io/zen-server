@@ -33,6 +33,7 @@ mod restart;
 mod resume;
 pub mod rpc;
 pub mod runtime;
+pub mod serve;
 pub mod server;
 pub mod status;
 pub mod stitch;

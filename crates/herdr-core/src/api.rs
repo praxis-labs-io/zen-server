@@ -40,6 +40,7 @@ mod awake;
 mod doc;
 mod put;
 mod run;
+mod serve;
 mod types;
 use awake::*;
 use doc::*;
@@ -47,6 +48,8 @@ use input::*;
 use machine::*;
 use put::*;
 pub use put::{begin_read, forget_puts};
+pub use serve::{FolderParams, ServeResult, StopServingResult};
+use serve::{folder_serve, folder_stop};
 mod input;
 mod machine;
 mod waiting;
@@ -160,6 +163,12 @@ methods! { Ctx<'_>;
     "file.edit" => file_edit, FileEditParams => FileResult,
         "Edit a text file here or on a machine (`on`): each `old` must be found exactly once in the file as it was, edits must not overlap; all are made or none. Written like file.write.",
         errors ["invalid_params", "edit_failed", "not_found", "not_text", "io", "machine_unknown", "unavailable", "needs_update"];
+    "folder.serve" => folder_serve, FolderParams => ServeResult,
+        "Serve a folder's files over http on 127.0.0.1 here or on a machine (`on`), so a page opened from a file has a real origin. A request must name the URL's token and a loopback Host, and reaches nothing above the folder, symlinks included; any other answers 404. Serving a folder already served answers its URL again.",
+        errors ["invalid_params", "not_found", "io", "machine_unknown", "unavailable", "needs_update"];
+    "folder.stop" => folder_stop, FolderParams => StopServingResult,
+        "Stop serving a folder here or on a machine (`on`), closing its port.",
+        errors ["invalid_params", "not_found", "machine_unknown", "unavailable", "needs_update"];
     "doc.get" => doc_get, DocGetParams => DocGetResult,
         "Read an opaque JSON document and its version (zero when never written). Optional on selects another machine.",
         errors ["invalid_params", "machine_unknown", "unavailable", "needs_update"];

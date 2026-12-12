@@ -1,0 +1,71 @@
+#![cfg(unix)]
+
+mod common;
+
+use common::*;
+use serde_json::json;
+use std::io::{Read, Write};
+
+fn fetch(port: u16, target: &str, host: &str) -> (u16, String) {
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(stream, "GET {target} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    let status = answer[9..12].parse().unwrap();
+    (status, answer)
+}
+
+#[test]
+fn a_served_folder_answers_through_its_token_until_stopped() {
+    let s = Session::new();
+    let dir = test_tmp().join(format!("hc-serve-{}", std::process::id()));
+    let site = dir.join("site");
+    std::fs::create_dir_all(site.join("data")).unwrap();
+    std::fs::write(site.join("index.html"), "<h1>hi</h1>").unwrap();
+    std::fs::write(site.join("data/a.json"), r#"{"a":1}"#).unwrap();
+    std::fs::write(dir.join("secret.txt"), "secret").unwrap();
+    let folder = site.to_str().unwrap();
+
+    s.json(&["server", "status"]);
+    let mut c = s.connect();
+    let url = c.call(1, "folder.serve", json!({"folder": folder}))["result"]["url"].as_str().unwrap().to_string();
+    assert_eq!(c.call(2, "folder.serve", json!({"folder": folder}))["result"]["url"], url, "served once");
+    let rest = url.strip_prefix("http://127.0.0.1:").unwrap();
+    let (port, token) = rest.trim_end_matches('/').split_once('/').unwrap();
+    let port: u16 = port.parse().unwrap();
+    let host = format!("127.0.0.1:{port}");
+
+    let (status, answer) = fetch(port, &format!("/{token}/data/a.json"), &host);
+    assert_eq!(status, 200, "{answer}");
+    assert!(answer.contains("Content-Type: application/json") && answer.ends_with(r#"{"a":1}"#), "{answer}");
+    let (status, answer) = fetch(port, &format!("/{token}/"), &format!("localhost:{port}"));
+    assert!(status == 200 && answer.contains("text/html") && answer.ends_with("<h1>hi</h1>"), "{answer}");
+    assert_eq!(fetch(port, "/data/a.json", &host).0, 404, "no token");
+    assert_eq!(fetch(port, &format!("/{token}/data/a.json"), &format!("rebound.example:{port}")).0, 404);
+    assert_eq!(fetch(port, &format!("/{token}/../secret.txt"), &host).0, 404, "above the folder");
+    assert_eq!(fetch(port, &format!("/{token}/%2e%2e/secret.txt"), &host).0, 404, "above the folder, encoded");
+
+    let stopped = c.call(3, "folder.stop", json!({"folder": folder}));
+    assert_eq!(stopped["result"]["stopped"], true);
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err(), "its port closed");
+    assert_eq!(c.call(4, "folder.stop", json!({"folder": folder}))["result"]["stopped"], false);
+    let missing = c.call(5, "folder.serve", json!({"folder": dir.join("nope").to_str().unwrap()}));
+    assert_eq!(missing["error"]["data"]["kind"], "not_found");
+    assert_eq!(c.call(6, "folder.serve", json!({"folder": "site"}))["error"]["data"]["kind"], "invalid_params");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_machine_serves_its_own_folder() {
+    let remote = Session::new();
+    let mut s = Session::new();
+    s.env.push(fake_ssh(&s, &[("rohan", &remote)]));
+    s.json(&["machine", "add", "rohan"]);
+    wait_until("connected", || s.json(&["machine", "ls"])["machines"][0]["state"] == "connected");
+    let folder = remote.root.to_str().unwrap();
+    let mut c = s.connect();
+    let url = c.call(1, "folder.serve", json!({"on": "rohan", "folder": folder}))["result"]["url"].clone();
+    assert_eq!(remote.connect().call(1, "folder.serve", json!({"folder": folder}))["result"]["url"], url);
+    assert_eq!(c.call(2, "folder.stop", json!({"folder": folder}))["result"]["stopped"], false, "not served here");
+    assert_eq!(c.call(3, "folder.stop", json!({"on": "rohan", "folder": folder}))["result"]["stopped"], true);
+}

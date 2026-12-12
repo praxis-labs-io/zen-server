@@ -60,6 +60,8 @@ pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Va
             | "doc.get"
             | "doc.set"
             | "awake.status"
+            | "folder.serve"
+            | "folder.stop"
     ) || (method == "awake.off" && params["terminal"].is_null())
     {
         let Some(on) = params["on"].as_str().map(String::from) else { return Ok(None) };
