@@ -429,8 +429,8 @@ impl Core {
             self.typed(&mut st, conn, channel)
         };
         if let Some(id) = id {
-            if !automatic && !mouse_reports_only(bytes, |_| true) {
-                st.gates.entry(id).or_default().last_keys = Some(Instant::now());
+            if !automatic && !bytes.is_empty() && !mouse_reports_only(bytes, |_| true) {
+                st.gates.entry(id).or_default().pressed_keys();
             }
             let (bytes, answered) = Self::viewer(&mut st, conn, channel).unwrap().1.answers.input(bytes, automatic);
             let mut now = Vec::new();

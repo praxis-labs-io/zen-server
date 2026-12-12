@@ -37,7 +37,7 @@ impl Core {
             self.status_changed(st, id, change);
         }
         let pending_end = st.ending_by_user.remove(&id).map(|(end, at)| (end, at.elapsed()));
-        let since_keys = st.gates.get_mut(&id).and_then(|g| g.last_keys.take()).map(|at| at.elapsed());
+        let since_keys = st.gates.get_mut(&id).and_then(|g| g.take_keys()).map(|at| at.elapsed());
         let user_end = crate::terminals::user_end(pending_end, since_keys, reason);
         st.reg.finish(id, exit.code, exit.signal, reason, now_ms());
         crate::log::line(format_args!(
