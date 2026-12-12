@@ -294,6 +294,101 @@ async fn a_close_wins_over_a_quit_and_a_restart_forgets_a_quit() {
     crate::runtime::tests::remove_root(&root);
 }
 
+fn viewer(core: &std::sync::Arc<Core>, id: u32) -> (std::sync::Arc<crate::wire::Conn>, u32) {
+    let conn = std::sync::Arc::new(crate::wire::Conn::default());
+    let request = crate::viewers::AttachRequest {
+        observe: false,
+        resize_notifications: false,
+        size_owner: false,
+        origin: None,
+        history: 0,
+        size: (80, 24),
+        display: Default::default(),
+        resumed: false,
+        typed_ms_ago: None,
+        shown: true,
+    };
+    let channel = core.attach(&conn, id, request).unwrap().channel;
+    (conn, channel)
+}
+
+fn keys_ago(core: &Core, id: u32, ago: Duration) {
+    let mut st = core.lock();
+    let gate = st.gates.get_mut(&id).unwrap();
+    gate.last_human = Some(gate.last_human.unwrap() - ago);
+}
+
+async fn ctrl_c_exit() -> Exit {
+    Exit { code: Some(130), signal: None }
+}
+
+#[tokio::test]
+async fn an_exit_within_two_seconds_of_a_persons_keys_says_the_user_pressed_keys() {
+    let (core, root, child) = parent_and_child();
+    let (conn, channel) = viewer(&core, child);
+    core.viewer_input(&conn, channel, b"\x03", false);
+    keys_ago(&core, child, Duration::from_secs(1));
+    let t = end(&core, child, "terminal.get", json!({}), ctrl_c_exit()).await;
+    assert_eq!(t.ended_by_user, Some(UserEnd::Keys));
+    assert!(t.seen < t.news, "news to its parent");
+    let zen = note(Cli::Zen, &t, "t2", &[]);
+    assert!(zen.ends_with("exited with code 130 after the user pressed keys in it</zen>"), "{zen}");
+    let hc = note(Cli::Hc, &t, "t2", &[]);
+    assert!(hc.contains("exited (exit 130, after the user pressed keys)"), "{hc}");
+    assert_eq!(core.wait_result(child, true, "exit", None).ended_by_user, Some(UserEnd::Keys));
+    drop(core);
+    crate::runtime::tests::remove_root(&root);
+
+    let (core, root, child) = parent_and_child();
+    let (conn, channel) = viewer(&core, child);
+    core.viewer_input(&conn, channel, b"\x03", false);
+    keys_ago(&core, child, Duration::from_secs(3));
+    let t = end(&core, child, "terminal.get", json!({}), ctrl_c_exit()).await;
+    assert_eq!(t.ended_by_user, None, "the keys were three seconds before");
+    assert!(note(Cli::Zen, &t, "t2", &[]).ends_with("exited with code 130</zen>"));
+    drop(core);
+    crate::runtime::tests::remove_root(&root);
+}
+
+#[tokio::test]
+async fn automatic_input_focus_reports_and_an_agents_keys_or_interrupt_are_not_a_persons_keys() {
+    for how in ["automatic", "focus", "terminal.keys", "terminal.interrupt"] {
+        let (core, root, child) = parent_and_child();
+        let (conn, channel) = viewer(&core, child);
+        let address = crate::terminals::address(child);
+        match how {
+            "automatic" => core.viewer_input(&conn, channel, b"\x1b[0n", true),
+            "focus" => {
+                core.lock().screens.get_mut(&child).unwrap().write(b"\x1b[?1004h");
+                core.viewer_focus(&conn, channel, true);
+                core.viewer_focus(&conn, channel, false);
+            }
+            "terminal.keys" => drop(call(&core, how, json!({"terminal": address, "keys": ["ctrl+c"]})).await),
+            _ => drop(call(&core, how, json!({"terminal": address, "timeout": 0})).await),
+        }
+        let t = end(&core, child, "terminal.get", json!({}), ctrl_c_exit()).await;
+        assert_eq!(t.ended_by_user, None, "{how}");
+        drop(core);
+        crate::runtime::tests::remove_root(&root);
+    }
+}
+
+#[tokio::test]
+async fn a_close_or_a_quit_wins_over_a_persons_keys() {
+    for (method, params, exit, by) in [
+        ("terminal.kill", json!({"by_user": true}), Exit { code: None, signal: Some(1) }, UserEnd::Close),
+        ("terminal.user_quit", json!({}), Exit { code: Some(0), signal: None }, UserEnd::Quit),
+    ] {
+        let (core, root, child) = parent_and_child();
+        let (conn, channel) = viewer(&core, child);
+        core.viewer_input(&conn, channel, b"q", false);
+        let t = end(&core, child, method, params, async { exit }).await;
+        assert_eq!(t.ended_by_user, Some(by), "{method}");
+        drop(core);
+        crate::runtime::tests::remove_root(&root);
+    }
+}
+
 #[test]
 fn this_builds_tags_name_the_agent_cli_it_was_built_for() {
     let tag = crate::brand::AGENT_CLI;

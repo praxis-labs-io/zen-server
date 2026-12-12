@@ -227,7 +227,9 @@ the claim and retries if kept, or finishes if keep was disabled.
 also have `reason: "signaled"` while waiting for a new shell. `ended_by_user` on a finished terminal says the user ended
 it: `close` when a `terminal.kill` with `by_user` ended it (a person closed
 its pane), `quit` when it ended within 10 seconds of a `terminal.user_quit`
-(a person quit the app it launched). Absent otherwise. `seq` rises by one per event, in order. A `heartbeat`
+(a person quit the app it launched), `keys` when it exited within 2 seconds of a person's input in a
+viewer (not automatic input, focus reports, `terminal.keys`, `terminal.send` or `terminal.interrupt`). A close or quit
+wins over keys. Absent otherwise. `seq` rises by one per event, in order. A `heartbeat`
 arrives every 15 s with the current `seq` (when no events are queued for you). A subscriber that falls behind
 gets `missed` with a fresh snapshot: drop events whose `seq` is not above
 it. `seq` restarts with each core process; take a fresh snapshot after

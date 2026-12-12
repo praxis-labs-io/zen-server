@@ -38,7 +38,7 @@ struct ReplyStart {
 /// A person's typing, as it affects agent input to one terminal.
 #[derive(Default)]
 pub struct Gate {
-    last_human: Option<Instant>,
+    pub(crate) last_human: Option<Instant>,
     /// An agent's input is going in right now: viewer input waits.
     busy: bool,
     held: Vec<u8>,
