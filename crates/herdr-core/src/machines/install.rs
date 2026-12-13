@@ -189,7 +189,7 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
 const TERMINFO_SOURCE: &str = "terminfo/xterm-ghostty.terminfo";
 
 /// The folder `zen setup` reads the agents' skill and hooks from, beside `zen`.
-const AGENT_SETUP: &str = "ZenTerm_AgentSetup.resources";
+const AGENT_SETUP: &str = "ZenTerm_AgentSetup.bundle";
 
 fn internal(e: std::io::Error) -> RpcError {
     RpcError::internal(e.to_string())

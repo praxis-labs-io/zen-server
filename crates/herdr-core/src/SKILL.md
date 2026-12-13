@@ -237,7 +237,7 @@ null; terminals still get `TERM=xterm-256color`.
 A server inside a Mac app installs a Linux machine from the app's
 `Contents/Resources/linux/<arch>/`, or the app's dev build from `linux/<arch>/`
 beside its server's bundle, with no download: the server and, when
-the app carries them, `zen` and `ZenTerm_AgentSetup.resources/` go to
+the app carries them, `zen` and `ZenTerm_AgentSetup.bundle/` go to
 ~/.local/bin, ghostty's `shell-integration/` to the data folder, and its
 terminfo is compiled with `tic -x -o ~/.terminfo` when tic is there. An app
 with no folder for that CPU fails with `install_failed` naming the platform.

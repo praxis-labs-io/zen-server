@@ -540,7 +540,7 @@ fn a_linux_box_gets_the_payload_from_beside_the_app_server_with_no_download() {
     std::fs::create_dir_all(&payload).unwrap();
     std::fs::copy(BIN, payload.join(EXECUTABLE)).unwrap();
     write(&payload.join(AGENT_CLI), "#!/bin/sh\necho linux zen\n", 0o644);
-    write(&payload.join("ZenTerm_AgentSetup.resources/skill/SKILL.md"), "skill", 0o644);
+    write(&payload.join("ZenTerm_AgentSetup.bundle/skill/SKILL.md"), "skill", 0o644);
     write(&payload.join("terminfo/xterm-ghostty.terminfo"), "xterm-ghostty|test,\n\tcolors#256,\n", 0o644);
     write(&payload.join("shell-integration/bash/ghostty.bash"), "# marks", 0o644);
 
@@ -559,7 +559,7 @@ fn a_linux_box_gets_the_payload_from_beside_the_app_server_with_no_download() {
     let local = bare.root.join(".local");
     assert!(bare.bin.exists(), "the payload's server is installed");
     assert_eq!(std::fs::read_to_string(local.join("bin").join(AGENT_CLI)).unwrap(), "#!/bin/sh\necho linux zen\n");
-    assert!(local.join("bin/ZenTerm_AgentSetup.resources/skill/SKILL.md").is_file(), "its agent setup beside it");
+    assert!(local.join("bin/ZenTerm_AgentSetup.bundle/skill/SKILL.md").is_file(), "its agent setup beside it");
     let data = local.join("share").join(DATA_DIR);
     assert!(data.join("shell-integration/bash/ghostty.bash").is_file());
     let tic_args = std::fs::read_to_string(bare.root.join("tic-args")).unwrap();
