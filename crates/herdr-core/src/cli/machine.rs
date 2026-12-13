@@ -73,7 +73,7 @@ pub(super) fn machine(
                             return Err(e);
                         }
                     }
-                    let version = crate::machines::install(paths, reach, p.session.as_deref())?;
+                    let version = crate::machines::install::install(paths, reach, p.session.as_deref())?;
                     eprintln!("{target} now has {version}");
                     call("machine.add", to(&p))?
                 }
@@ -143,7 +143,7 @@ pub(super) fn machine(
                     "see `hc machine ls`",
                 ));
             };
-            let version = crate::machines::install(paths, reach_of(&m), m["session"].as_str())?;
+            let version = crate::machines::install::install(paths, reach_of(&m), m["session"].as_str())?;
             let human = format!("{} now runs {version}; its terminals kept running", p.machine);
             Out { json: json!({"machine": p.machine, "version": version}), human }
         }
