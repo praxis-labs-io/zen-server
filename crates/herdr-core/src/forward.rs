@@ -99,13 +99,10 @@ pub fn remove(core: &Core, m: &Machine, host: &str, port: u16) -> Result<bool, R
     };
     let master = cancel(paths, m, &forwards[i])?;
     let removed = forwards.remove(i);
-    if host == "127.0.0.1"
-        && removed.local != port
-        && let Some(line) = crate::remote::folder_forward_line(core, m)
-    {
-        set_folder_ports(m, &line, &forwards, master)?;
-    }
     save_forwards(paths, &forwards)?;
+    if host == "127.0.0.1" && removed.local != port {
+        update_folder_ports(core, m, &forwards, master);
+    }
     Ok(true)
 }
 
