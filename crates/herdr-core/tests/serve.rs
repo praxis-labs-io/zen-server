@@ -7,8 +7,12 @@ use serde_json::json;
 use std::io::{Read, Write};
 
 fn fetch(port: u16, target: &str, host: &str) -> (u16, String) {
+    request("GET", port, target, host)
+}
+
+fn request(method: &str, port: u16, target: &str, host: &str) -> (u16, String) {
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    write!(stream, "GET {target} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+    write!(stream, "{method} {target} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
     let mut answer = String::new();
     stream.read_to_string(&mut answer).unwrap();
     let status = answer[9..12].parse().unwrap();
@@ -39,6 +43,9 @@ fn a_served_folder_answers_through_its_token_until_stopped() {
     let (status, answer) = fetch(port, &format!("/{token}/data/a.json"), &host);
     assert_eq!(status, 200, "{answer}");
     assert!(answer.contains("Content-Type: application/json") && answer.ends_with(r#"{"a":1}"#), "{answer}");
+    let (status, answer) = request("HEAD", port, &format!("/{token}/data/a.json"), &host);
+    assert_eq!(status, 200, "{answer}");
+    assert!(answer.contains("Content-Length: 7\r\n") && answer.ends_with("\r\n\r\n"), "{answer}");
     let (status, answer) = fetch(port, &format!("/{token}/"), &format!("localhost:{port}"));
     assert!(status == 200 && answer.contains("text/html") && answer.ends_with("<h1>hi</h1>"), "{answer}");
     let (status, answer) = fetch(port, &format!("/{token}/meeting%20notes"), &host);

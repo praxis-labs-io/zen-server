@@ -3,7 +3,6 @@
 use crate::rpc::RpcError;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -14,6 +13,7 @@ use tokio::net::TcpStream;
 const MAX_HEAD: usize = 16 << 10;
 /// A connection that has not sent its whole head by then is closed.
 const HEAD_DEADLINE: Duration = Duration::from_secs(10);
+const RESPONSE_DEADLINE: Duration = Duration::from_secs(60);
 /// How often a watch reads its folder. Polling needs no watcher of each platform's own.
 const WATCH_EVERY: Duration = Duration::from_millis(200);
 /// A watch reads at most this many entries, so a folder holding a whole tree stays cheap to poll.
@@ -315,9 +315,9 @@ async fn answer(mut stream: TcpStream, root: Arc<Root>) {
             let slash = path.ends_with('/');
             let found = tokio::task::spawn_blocking(move || match find(&site, &segments) {
                 Found::Folder(_) if !slash => Some(None),
-                Found::File(mut file, kind) | Found::Folder(Some((mut file, kind))) => {
-                    let mut body = Vec::new();
-                    file.read_to_end(&mut body).ok().map(|_| Some((kind, body)))
+                Found::File(file, kind) | Found::Folder(Some((file, kind))) => {
+                    let len = file.metadata().ok()?.len();
+                    Some(Some((file, kind, len)))
                 }
                 Found::Folder(None) | Found::Missing => None,
             })
@@ -325,7 +325,18 @@ async fn answer(mut stream: TcpStream, root: Arc<Root>) {
             .ok()
             .flatten();
             match found {
-                Some(Some((kind, body))) => reply(200, kind, &body, head, &[]),
+                Some(Some((file, kind, len))) => {
+                    let _ = tokio::time::timeout(RESPONSE_DEADLINE, async {
+                        stream.write_all(header(200, kind, len, &[]).as_bytes()).await?;
+                        if !head {
+                            let mut file = tokio::fs::File::from_std(file).take(len);
+                            tokio::io::copy(&mut file, &mut stream).await?;
+                        }
+                        stream.shutdown().await
+                    })
+                    .await;
+                    return;
+                }
                 Some(None) => {
                     let to = format!("{path}/");
                     reply(301, "text/plain", b"moved\n", head, &[("Location", &to)])
@@ -356,6 +367,14 @@ async fn read_head(stream: &mut TcpStream) -> Option<String> {
 }
 
 fn reply(status: u16, kind: &str, body: &[u8], head: bool, extra: &[(&str, &str)]) -> Vec<u8> {
+    let mut out = header(status, kind, body.len() as u64, extra).into_bytes();
+    if !head {
+        out.extend_from_slice(body);
+    }
+    out
+}
+
+fn header(status: u16, kind: &str, length: u64, extra: &[(&str, &str)]) -> String {
     let reason = match status {
         200 => "OK",
         301 => "Moved Permanently",
@@ -364,18 +383,13 @@ fn reply(status: u16, kind: &str, body: &[u8], head: bool, extra: &[(&str, &str)
         _ => "Bad Request",
     };
     let mut out = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n\
-         X-Content-Type-Options: nosniff\r\nConnection: close\r\n",
-        body.len()
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {kind}\r\nContent-Length: {length}\r\nCache-Control: no-store\r\n\
+         X-Content-Type-Options: nosniff\r\nConnection: close\r\n"
     );
     for (name, value) in extra {
         out.push_str(&format!("{name}: {value}\r\n"));
     }
     out.push_str("\r\n");
-    let mut out = out.into_bytes();
-    if !head {
-        out.extend_from_slice(body);
-    }
     out
 }
 
