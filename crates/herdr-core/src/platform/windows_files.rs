@@ -20,12 +20,15 @@ pub fn open_folder(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-pub fn folder_id(folder: &File) -> io::Result<(u64, u64)> {
+pub(crate) fn folder_identity(folder: File) -> io::Result<super::FolderIdentity> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     if unsafe { GetFileInformationByHandle(folder.as_raw_handle(), &mut info) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok((info.dwVolumeSerialNumber.into(), (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow)))
+    let join = |high, low| (u64::from(high) << 32) | u64::from(low);
+    let file = join(info.nFileIndexHigh, info.nFileIndexLow);
+    let created = join(info.ftCreationTime.dwHighDateTime, info.ftCreationTime.dwLowDateTime);
+    Ok(super::FolderIdentity { id: [info.dwVolumeSerialNumber.into(), file, created], _directory: None })
 }
 
 fn final_path(file: &File) -> io::Result<PathBuf> {

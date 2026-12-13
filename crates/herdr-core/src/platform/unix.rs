@@ -54,10 +54,10 @@ pub fn open_folder(path: &Path) -> io::Result<File> {
     Ok(folder)
 }
 
-pub fn folder_id(folder: &File) -> io::Result<(u64, u64)> {
+pub(crate) fn folder_identity(folder: File) -> io::Result<super::FolderIdentity> {
     use std::os::unix::fs::MetadataExt;
     let metadata = folder.metadata()?;
-    Ok((metadata.dev(), metadata.ino()))
+    Ok(super::FolderIdentity { id: [metadata.dev(), metadata.ino(), 0], _directory: Some(folder) })
 }
 
 #[cfg(target_os = "macos")]

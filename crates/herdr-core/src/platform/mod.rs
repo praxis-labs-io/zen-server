@@ -32,6 +32,12 @@ pub(crate) enum ProcessState {
     Unknown,
 }
 
+pub(crate) struct FolderIdentity {
+    pub id: [u64; 3],
+    // Holding the Unix handle keeps its inode allocated between watch polls.
+    _directory: Option<std::fs::File>,
+}
+
 pub(crate) fn resume_env(key: &std::ffi::OsStr) -> bool {
     environment_key_eq(key, crate::resume::TOKEN)
 }

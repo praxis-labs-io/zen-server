@@ -5,7 +5,7 @@ use crate::wire::Conn;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -42,6 +42,7 @@ impl Served {
 
 struct Site {
     url: String,
+    root: Arc<Root>,
     listener: tokio::task::JoinHandle<()>,
     stop: tokio::sync::oneshot::Sender<()>,
     leases: HashSet<Option<usize>>,
@@ -59,6 +60,13 @@ struct Root {
     folder: PathBuf,
     token: String,
     port: u16,
+    observation: Mutex<FolderObservation>,
+}
+
+#[derive(Default)]
+struct FolderObservation {
+    last: Option<crate::platform::FolderIdentity>,
+    replacements: u64,
 }
 
 impl Sites {
@@ -100,9 +108,10 @@ impl Sites {
         };
         let port = bound.local_addr().map_err(|e| RpcError::new("io", e.to_string(), ""))?.port();
         served.addresses.insert(folder.clone(), (port, token.clone()));
-        let root = Arc::new(Root { folder: folder.clone(), token, port });
+        let root = Arc::new(Root { folder: folder.clone(), token, port, observation: Mutex::default() });
         let url = format!("http://127.0.0.1:{port}/{}/", root.token);
         let (stop, mut stopped) = tokio::sync::oneshot::channel();
+        let listener_root = root.clone();
         let listener = tokio::spawn(async move {
             let mut connections = tokio::task::JoinSet::new();
             loop {
@@ -111,7 +120,7 @@ impl Sites {
                     _ = &mut stopped => break,
                     _ = connections.join_next(), if !connections.is_empty() => {},
                     accepted = bound.accept() => match accepted {
-                        Ok((stream, _)) => { connections.spawn(answer(stream, root.clone())); }
+                        Ok((stream, _)) => { connections.spawn(answer(stream, listener_root.clone())); }
                         Err(_) => break,
                     },
                 }
@@ -120,7 +129,7 @@ impl Sites {
             connections.shutdown().await;
         });
         served.aliases.insert(requested, folder.clone());
-        served.sites.insert(folder, Site { url: url.clone(), listener, stop, leases: HashSet::from([lease]) });
+        served.sites.insert(folder, Site { url: url.clone(), root, listener, stop, leases: HashSet::from([lease]) });
         Ok(url)
     }
 
@@ -153,16 +162,23 @@ impl Sites {
             Ok(folder) => folder,
             Err(error) => self.0.lock().await.registered_folder(Path::new(folder)).cloned().ok_or(error)?,
         };
-        let registration = || async { self.0.lock().await.sites.get(&folder).map(|site| site.listener.id()) };
         let not_served = || RpcError::new("not_found", format!("{} is not served", folder.display()), "");
-        let id = registration().await.ok_or_else(not_served)?;
+        let (id, root) = self
+            .0
+            .lock()
+            .await
+            .sites
+            .get(&folder)
+            .map(|site| (site.listener.id(), site.root.clone()))
+            .ok_or_else(not_served)?;
         let read = || {
-            let folder = folder.clone();
+            let root = root.clone();
+            let folder = &folder;
             async move {
-                let stamp = tokio::task::spawn_blocking(move || stamp(&folder))
+                let stamp = tokio::task::spawn_blocking(move || stamp(&root.folder, &root.observation))
                     .await
                     .map_err(|e| RpcError::new("io", e.to_string(), ""))?;
-                if registration().await != Some(id) {
+                if self.0.lock().await.sites.get(folder).map(|site| site.listener.id()) != Some(id) {
                     return Err(not_served());
                 }
                 Ok(stamp)
@@ -238,12 +254,13 @@ fn real_folder(folder: &str) -> Result<PathBuf, RpcError> {
 
 /// A hash of each entry below `folder`: its path, size and modified time. Hidden entries are skipped, since a
 /// repository's own folder changes on every git command, and so is everything past `MAX_WATCHED`.
-fn stamp(folder: &Path) -> Option<String> {
+fn stamp(folder: &Path, observation: &Mutex<FolderObservation>) -> Option<String> {
     use std::hash::{Hash, Hasher};
-    let directory = crate::platform::open_folder(folder).ok()?;
-    let identity = crate::platform::folder_id(&directory).ok()?;
+    let identity = || crate::platform::folder_identity(crate::platform::open_folder(folder).ok()?).ok();
+    let mut observation = observation.lock().unwrap_or_else(|e| e.into_inner());
+    let directory = identity()?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    identity.hash(&mut hasher);
+    directory.id.hash(&mut hasher);
     let mut pending = vec![folder.to_path_buf()];
     let mut seen = 0;
     'scan: while let Some(dir) = pending.pop() {
@@ -268,8 +285,15 @@ fn stamp(folder: &Path) -> Option<String> {
             }
         }
     }
-    let current = crate::platform::open_folder(folder).ok()?;
-    (crate::platform::folder_id(&current).ok()? == identity).then(|| format!("{:016x}", hasher.finish()))
+    if identity()?.id != directory.id {
+        return None;
+    }
+    if observation.last.as_ref().is_some_and(|last| last.id != directory.id) {
+        observation.replacements += 1;
+    }
+    observation.last = Some(directory);
+    observation.replacements.hash(&mut hasher);
+    Some(format!("{:016x}", hasher.finish()))
 }
 
 /// What a request asks of a served folder, decided from its head alone.
@@ -556,16 +580,34 @@ mod tests {
         std::fs::create_dir_all(dir.join(".git")).unwrap();
         let dir = std::fs::canonicalize(dir).unwrap();
         std::fs::write(dir.join("sub/a.css"), "a").unwrap();
-        let first = stamp(&dir);
-        assert_eq!(stamp(&dir), first, "unchanged");
+        let observation = Mutex::default();
+        let read = || stamp(&dir, &observation);
+        let first = read();
+        assert_eq!(read(), first, "unchanged");
         std::fs::write(dir.join(".git/index"), "x").unwrap();
-        assert_eq!(stamp(&dir), first, "a hidden folder");
+        assert_eq!(read(), first, "a hidden folder");
         std::fs::write(dir.join("sub/a.css"), "ab").unwrap();
-        let grown = stamp(&dir);
+        let grown = read();
         assert_ne!(grown, first, "a nested file's size");
         std::fs::write(dir.join("b.html"), "").unwrap();
-        assert_ne!(stamp(&dir), grown, "a new file");
+        assert_ne!(read(), grown, "a new file");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_stamp_changes_when_an_empty_folder_is_replaced() {
+        let dir = crate::test_tmp().join(format!("hc-replace-{}", crate::platform::random_hex()));
+        std::fs::create_dir(&dir).unwrap();
+        let dir = std::fs::canonicalize(dir).unwrap();
+        let observation = Mutex::default();
+        let first = stamp(&dir, &observation).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+        assert_eq!(stamp(&dir, &observation), None);
+        std::fs::create_dir(&dir).unwrap();
+        let next = stamp(&dir, &observation).unwrap();
+        assert_ne!(next, first);
+        assert_eq!(stamp(&dir, &observation), Some(next));
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     #[cfg(unix)]
@@ -579,7 +621,7 @@ mod tests {
         std::os::unix::fs::symlink(dir.join("secret.txt"), site.join("link.txt")).unwrap();
         std::os::unix::fs::symlink("sub/index.html", site.join("inside.html")).unwrap();
         let site = std::fs::canonicalize(&site).unwrap();
-        let root = Root { folder: site, token: String::new(), port: 0 };
+        let root = Root { folder: site, token: String::new(), port: 0, observation: Mutex::default() };
         let at = |s: &[&str]| find(&root, &s.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert!(matches!(at(&["link.txt"]), Found::Missing), "a symlink out");
         assert!(matches!(at(&["inside.html"]), Found::File(_, "text/html; charset=utf-8")));
