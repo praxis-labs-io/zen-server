@@ -455,6 +455,20 @@ pub async fn program_env() -> std::collections::BTreeMap<String, String> {
     env
 }
 
+pub(crate) fn apply_terminal_terminfo(env: &mut std::collections::BTreeMap<String, String>) {
+    #[cfg(target_os = "linux")]
+    {
+        let home = ["HOME", "USERPROFILE"].into_iter().find_map(|name| env.get(name).filter(|home| !home.is_empty()));
+        let installed = home.and_then(|home| crate::machines::terminfo(home));
+        env.remove("TERMINFO");
+        if let Some(path) = installed {
+            env.insert("TERMINFO".into(), path.display().to_string());
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = env;
+}
+
 /// 32 random hex digits (ids, socket and folder names).
 pub fn random_hex() -> String {
     let mut bytes = [0u8; 16];

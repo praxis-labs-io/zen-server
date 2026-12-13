@@ -272,3 +272,26 @@ fn a_server_outside_a_host_app_puts_its_own_folder_on_its_terminals_path_once_an
     assert_eq!(path_with("/usr/bin:/bin"), "/usr/bin:/bin:{own}", "a Linux pane finds the zen installed beside it");
     assert_eq!(path_with("/usr/bin:{own}:/bin"), "/usr/bin:{own}:/bin", "never twice, never reordered");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_terminals_use_machine_terminfo_when_the_caller_omits_it() {
+    use serde_json::json;
+    let mut s = Session::new();
+    s.env.push(("TERMINFO".into(), "/stale/terminfo".into()));
+    s.env.push(("HC_SOCKET".into(), s.socket().display().to_string()));
+    s.json(&["server", "start"]);
+    let mut conn = s.connect();
+    let mut terminfo = |id, env| {
+        let params = json!({"argv": ["sh", "-c", "printf '%s\\n' \"${TERMINFO-unset}\""], "env": env, "wait": true});
+        let reply = conn.call(id, "terminal.run", params);
+        reply["result"]["output"].as_str().unwrap().trim().to_string()
+    };
+    let absent = terminfo(1, json!({}));
+    let compiled = s.root.join(".terminfo/x/xterm-ghostty");
+    std::fs::create_dir_all(compiled.parent().unwrap()).unwrap();
+    std::fs::write(compiled, []).unwrap();
+    let present = terminfo(2, json!({}));
+    assert_eq!(terminfo(3, json!({"TERMINFO": "/caller/terminfo"})), "/caller/terminfo");
+    assert_eq!((absent.as_str(), present.as_str()), ("unset", s.root.join(".terminfo").to_str().unwrap()));
+}

@@ -279,6 +279,7 @@ pub(crate) fn child_env(
     env.insert("TERM".into(), "xterm-256color".into());
     env.insert("COLORTERM".into(), "truecolor".into());
     env.insert("TERM_PROGRAM".into(), "ghostty".into());
+    crate::platform::apply_terminal_terminfo(&mut env);
     let extra = extra.into_iter().map(|(key, value)| (identity_key(&key).map_or(key, str::to_owned), value)).collect();
     crate::platform::merge_env(&mut env, extra);
     let path = env.iter_mut().find(|(key, path)| is_path(key) && !path.is_empty()).map(|(_, path)| path);

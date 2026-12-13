@@ -99,8 +99,8 @@ impl MachineFacts {
     }
 }
 
-/// `home`'s `.terminfo` when it holds `xterm-ghostty`, filed by first letter (ncurses on Linux) or its hex (macOS).
-fn terminfo(home: &str) -> Option<PathBuf> {
+/// `home`'s `.terminfo` when it holds `xterm-ghostty`, filed by first letter or its hex.
+pub(crate) fn terminfo(home: &str) -> Option<PathBuf> {
     let dir = Path::new(home).join(".terminfo");
     ["x", "78"].iter().any(|first| dir.join(first).join("xterm-ghostty").is_file()).then_some(dir)
 }

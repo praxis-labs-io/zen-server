@@ -235,7 +235,9 @@ executable's folder the same way, so a Linux machine's terminals find the
 Mac with `install_failed` when that check gives no clean answer, such as a
 dropped line, and change nothing there.
 `terminfo` is `~/.terminfo` once it holds a compiled `xterm-ghostty`, else
-null; terminals still get `TERM=xterm-256color`.
+null. Linux terminals use this path for `TERMINFO`, or leave `TERMINFO`
+unset when there is no path, unless the run sets `TERMINFO`. Terminals still
+get `TERM=xterm-256color`.
 A server inside a Mac app installs a Linux machine from the app's
 `Contents/Resources/linux/<arch>/`, or the app's dev build from `linux/<arch>/`
 beside its server's bundle, with no download. The installer copies the server to ~/.local/bin
