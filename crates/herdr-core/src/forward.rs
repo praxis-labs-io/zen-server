@@ -2,12 +2,15 @@
 //! Forwards: a port here carrying a loopback port on another machine, over that machine's shared ssh login.
 
 use crate::machines::{Machine, Reach};
+use crate::paths::Paths;
 use crate::rpc::RpcError;
+use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
 use std::sync::Mutex;
 use std::time::Duration;
 
 /// One forward this core added: the machine's `host:port`, carried by `local` here, on the login `master`.
+#[derive(Deserialize, Serialize)]
 struct Forward {
     machine: String,
     host: String,
@@ -16,14 +19,14 @@ struct Forward {
     master: u32,
 }
 
-/// The ssh master keeps the forwards; this remembers which it keeps, so a repeat answers the same port.
-static FORWARDS: Mutex<Vec<Forward>> = Mutex::new(Vec::new());
+static FORWARDS: Mutex<()> = Mutex::new(());
 
 /// This machine's port carrying `host:port` on machine `m`. Rides the shared login, or opens one that asks
 /// nothing (keys or an agent) when none is up. Keeps `port` when it is free here, else picks a free one.
-pub fn add(paths: &crate::paths::Paths, m: &Machine, host: &str, port: u16) -> Result<u16, RpcError> {
+pub fn add(paths: &Paths, m: &Machine, host: &str, port: u16) -> Result<u16, RpcError> {
     let host = check(m, host, port)?;
-    let mut forwards = FORWARDS.lock().unwrap_or_else(|p| p.into_inner());
+    let _lock = FORWARDS.lock().unwrap_or_else(|p| p.into_inner());
+    let mut forwards = load_forwards(paths)?;
     let master = match master_pid(paths, &m.target)? {
         Some(pid) => pid,
         None => {
@@ -33,42 +36,71 @@ pub fn add(paths: &crate::paths::Paths, m: &Machine, host: &str, port: u16) -> R
         }
     };
     let same = |f: &Forward| f.machine == m.id && f.host == host && f.port == port;
-    if let Some(f) = forwards.iter().find(|f| same(f) && f.master == master) {
-        return Ok(f.local);
-    }
-    forwards.retain(|f| !same(f));
-    let local = choose_port(port, is_free)
-        .ok_or_else(|| RpcError::new("forward_failed", "no free port here", "close something that listens here"))?;
+    let local = match forwards.iter().find(|f| same(f) && f.master == master) {
+        Some(f) => f.local,
+        None => {
+            let local = choose_port(port, is_free).ok_or_else(|| {
+                RpcError::new("forward_failed", "no free port here", "close something that listens here")
+            })?;
+            forwards.retain(|f| !same(f));
+            forwards.push(Forward { machine: m.id.clone(), host: host.into(), port, local, master });
+            save_forwards(paths, &forwards)?;
+            local
+        }
+    };
     let out = control(paths, &m.target, "forward", &spec(local, host, port))?;
     if !out.status.success() {
-        let why = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let why = String::from_utf8_lossy(&out.stderr);
+        if why.lines().any(|line| line.ends_with(": Port forwarding failed")) {
+            forwards.retain(|f| !same(f));
+            save_forwards(paths, &forwards)?;
+        }
         return Err(RpcError::new(
             "forward_failed",
-            format!("ssh did not forward {host}:{port} on {}: {why}", m.name),
+            format!("ssh did not forward {host}:{port} on {}: {}", m.name, why.trim()),
             "check that the shared login to it is up",
         ));
     }
-    forwards.push(Forward { machine: m.id.clone(), host: host.into(), port, local, master });
     Ok(local)
 }
 
 /// Ends the forward of `host:port` on machine `m`; returns whether there was one.
-pub fn remove(paths: &crate::paths::Paths, m: &Machine, host: &str, port: u16) -> Result<bool, RpcError> {
+pub fn remove(paths: &Paths, m: &Machine, host: &str, port: u16) -> Result<bool, RpcError> {
     let Some(host) = loopback_host(host) else { return Ok(false) };
-    let mut forwards = FORWARDS.lock().unwrap_or_else(|p| p.into_inner());
+    let _lock = FORWARDS.lock().unwrap_or_else(|p| p.into_inner());
+    let mut forwards = load_forwards(paths)?;
     let Some(i) = forwards.iter().position(|f| f.machine == m.id && f.host == host && f.port == port) else {
         return Ok(false);
     };
     let forward = &forwards[i];
     if master_pid(paths, &m.target)? == Some(forward.master) {
         let out = control(paths, &m.target, "cancel", &spec(forward.local, host, port))?;
-        if !out.status.success() && master_pid(paths, &m.target)? == Some(forward.master) {
-            let why = String::from_utf8_lossy(&out.stderr);
+        let why = String::from_utf8_lossy(&out.stderr);
+        let already_gone = why.lines().any(|line| line.ends_with(": port not forwarded"));
+        if !out.status.success() && !already_gone && master_pid(paths, &m.target)? == Some(forward.master) {
             return Err(RpcError::new("forward_failed", format!("ssh did not cancel the forward: {}", why.trim()), ""));
         }
     }
     forwards.remove(i);
+    save_forwards(paths, &forwards)?;
     Ok(true)
+}
+
+fn load_forwards(paths: &Paths) -> Result<Vec<Forward>, RpcError> {
+    match std::fs::read(paths.state.join("forwards.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|e| RpcError::new("forward_failed", format!("cannot decode saved forwards: {e}"), "")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(RpcError::new("forward_failed", format!("cannot read saved forwards: {e}"), "")),
+    }
+}
+
+fn save_forwards(paths: &Paths, forwards: &[Forward]) -> Result<(), RpcError> {
+    crate::paths::write_atomic(
+        &paths.state.join("forwards.json"),
+        &serde_json::to_vec(forwards).expect("forwards serialize"),
+    )
+    .map_err(|e| RpcError::new("forward_failed", format!("cannot save forwards: {e}"), ""))
 }
 
 /// A forward needs a shared login, which a command (`via`) and Windows' ssh lack, and reaches only loopback there.
@@ -130,13 +162,13 @@ fn is_free(port: u16) -> bool {
     v6 && TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
 }
 
-fn control(paths: &crate::paths::Paths, target: &str, op: &str, spec: &str) -> Result<std::process::Output, RpcError> {
+fn control(paths: &Paths, target: &str, op: &str, spec: &str) -> Result<std::process::Output, RpcError> {
     let mut cmd = crate::machines::ssh(paths, target, &[]);
-    cmd.args(["-O", op, "-L", spec, target]).stdin(std::process::Stdio::null());
+    cmd.args(["-O", op, "-L", spec, target]).env("LC_ALL", "C").stdin(std::process::Stdio::null());
     cmd.output().map_err(|e| RpcError::internal(format!("cannot run ssh: {e}")))
 }
 
-fn master_pid(paths: &crate::paths::Paths, target: &str) -> Result<Option<u32>, RpcError> {
+fn master_pid(paths: &Paths, target: &str) -> Result<Option<u32>, RpcError> {
     let mut cmd = crate::machines::ssh(paths, target, &[]);
     let out = cmd
         .args(["-O", "check", target])
