@@ -119,6 +119,11 @@ fn a_linux_box_gets_the_payload_from_beside_the_app_server_with_no_download() {
         m["state"] == "connected" && m["terminfo"].is_null() && m["integration"] == json!(data)
     });
 
+    write(&bare.root.join("fakebin/tic"), "#!/bin/sh\nexit 0\n", 0o755);
+    let out = s.hc(&["--json", "machine", "update", "bare"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("did not report the compiled terminfo"), "{out:?}");
+
     write(&bare.root.join("fakebin/uname"), "#!/bin/sh\necho Linux x86_64\n", 0o755);
     let (_, missing) = s.err(&["--json", "machine", "update", "bare"]);
     assert_eq!(missing["error"]["kind"], "install_failed", "{missing}");
@@ -186,6 +191,25 @@ fn linux_install_uses_the_running_servers_data_directory_and_checks_its_build() 
     let (_, err) = s.err(&["--json", "machine", "update", "bare"]);
     assert_eq!(err["error"]["kind"], "install_failed", "{err}");
     assert!(err["error"]["message"].as_str().unwrap().contains("running a different build"), "{err}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_linux_install_distinguishes_a_different_executable_from_an_unavailable_check() {
+    use herdr_core::brand::EXECUTABLE;
+    let (mut bare, s, _) = dev_linux_install();
+    let cmp = bare.root.join("fakebin/cmp");
+    write(&cmp, "#!/bin/sh\nexit 1\n", 0o755);
+    let (_, err) = s.err(&["--json", "machine", "add", "bare", "--install"]);
+    assert_eq!(err["error"]["kind"], "install_failed", "{err}");
+    assert!(err["error"]["message"].as_str().unwrap().contains("running a different executable"), "{err}");
+    bare.bin = bare.root.join(".local/bin").join(EXECUTABLE);
+
+    s.json(&["machine", "add", "bare"]);
+    write(&cmp, "#!/bin/sh\nexit 2\n", 0o755);
+    let out = s.hc(&["--json", "machine", "update", "bare"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("could not compare the running server"), "{out:?}");
 }
 
 #[test]

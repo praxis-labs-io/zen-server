@@ -140,7 +140,8 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
              mv -f \"$p/{cli}\" \"$d/\"; fi; \
              mv -f \"$p/{name}\" \"$d/\"; {alias}\
              {session}\"$d/{name}\" server restart > /dev/null; \
-             {session}\"$d/{name}\" exec --timeout 15 sh \"$p/{INSTALL_RESOURCES}\" \"$p\" \"$d/{name}\"; \
+             tic=$(command -v tic || :); \
+             {session}\"$d/{name}\" exec --timeout 15 sh \"$p/{INSTALL_RESOURCES}\" \"$p\" \"$d/{name}\" \"$tic\"; \
              {session}\"$d/{name}\" --json server status; \"$d/{name}\" --version"
         );
         let out = install_output(
@@ -150,8 +151,11 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
             &std::fs::read(&tar).map_err(internal)?,
             "check the files and server on the target before retrying",
         )?;
-        if String::from_utf8_lossy(&out.stderr).lines().any(|line| line == TIC_FAILED) {
-            eprintln!("warning: {TIC_FAILED} on {target}");
+        for warning in String::from_utf8_lossy(&out.stderr)
+            .lines()
+            .filter(|line| matches!(*line, TIC_FAILED | EXECUTABLE_CHECK_UNAVAILABLE))
+        {
+            eprintln!("warning: {warning} on {target}");
         }
         let stdout = String::from_utf8_lossy(&out.stdout);
         let mut parts = stdout.split('\0').skip(1);
@@ -174,7 +178,7 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
         if let Some(terminfo) = terminfo
             && status["terminfo"].as_str() != Some(terminfo)
         {
-            return Err(failure("the restarted server did not report the compiled terminfo"));
+            eprintln!("warning: the restarted server on {target} did not report the compiled terminfo at {terminfo}");
         }
         let version = last_line(&out.stdout);
         let running =
@@ -306,6 +310,7 @@ async fn setup_output(command: Command, limit: Duration) -> Result<Output, Strin
 /// Where a Linux payload keeps ghostty's `xterm-ghostty` terminfo source, `infocmp -x` text.
 const TERMINFO_SOURCE: &str = "terminfo/xterm-ghostty.terminfo";
 const TIC_FAILED: &str = "tic could not compile xterm-ghostty";
+const EXECUTABLE_CHECK_UNAVAILABLE: &str = "could not compare the running server's executable with the installed file";
 const INSTALL_RESOURCES: &str = "install-resources.sh";
 
 /// The folder `zen setup` reads the agents' skill and hooks from, beside `zen`.
@@ -340,9 +345,14 @@ fn pack_linux_payload(
     let data = crate::brand::DATA_DIR;
     let resources = format!(
         "set -e
-if [ -d /proc/self ] && ! cmp -s \"$2\" \"/proc/$PPID/exe\"; then
-    echo 'the restarted server is running a different executable from the installed file' >&2
-    exit 1
+if [ -d /proc/self ]; then
+    result=0
+    cmp -s \"$2\" \"/proc/$PPID/exe\" 2>/dev/null || result=$?
+    case $result in
+        0) ;;
+        1) echo 'the restarted server is running a different executable from the installed file' >&2; exit 1 ;;
+        *) echo \"{EXECUTABLE_CHECK_UNAVAILABLE}\" >&2 ;;
+    esac
 fi
 s=${{XDG_DATA_HOME:-$HOME/.local/share}}/{data}
 mkdir -p \"$s\"
@@ -353,8 +363,9 @@ cp -R \"$1/shell-integration\" \"$q/\"
 rm -rf \"$s/shell-integration\"
 mv \"$q/shell-integration\" \"$s/\"
 printf '\\000%s\\000' \"$s\"
-if command -v tic > /dev/null 2>&1; then
-    if tic -x -o \"$HOME/.terminfo\" \"$1/{TERMINFO_SOURCE}\" > /dev/null 2>&1; then
+tic=${{3:-tic}}
+if command -v \"$tic\" > /dev/null 2>&1; then
+    if \"$tic\" -x -o \"$HOME/.terminfo\" \"$1/{TERMINFO_SOURCE}\" > /dev/null 2>&1; then
         printf '%s' \"$HOME/.terminfo\"
     else
         echo '{TIC_FAILED}' >&2
