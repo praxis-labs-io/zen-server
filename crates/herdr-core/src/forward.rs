@@ -22,7 +22,7 @@ static FORWARDS: Mutex<Vec<Forward>> = Mutex::new(Vec::new());
 /// This machine's port carrying `host:port` on machine `m`. Rides the shared login, or opens one that asks
 /// nothing (keys or an agent) when none is up. Keeps `port` when it is free here, else picks a free one.
 pub fn add(paths: &crate::paths::Paths, m: &Machine, host: &str, port: u16) -> Result<u16, RpcError> {
-    check(m, host, port)?;
+    let host = check(m, host, port)?;
     let mut forwards = FORWARDS.lock().unwrap_or_else(|p| p.into_inner());
     let master = match master_pid(paths, &m.target) {
         Some(pid) => pid,
@@ -54,6 +54,7 @@ pub fn add(paths: &crate::paths::Paths, m: &Machine, host: &str, port: u16) -> R
 
 /// Ends the forward of `host:port` on machine `m`; returns whether there was one.
 pub fn remove(paths: &crate::paths::Paths, m: &Machine, host: &str, port: u16) -> bool {
+    let Some(host) = loopback_host(host) else { return false };
     let mut forwards = FORWARDS.lock().unwrap_or_else(|p| p.into_inner());
     let Some(i) = forwards.iter().position(|f| f.machine == m.id && f.host == host && f.port == port) else {
         return false;
@@ -66,7 +67,7 @@ pub fn remove(paths: &crate::paths::Paths, m: &Machine, host: &str, port: u16) -
 }
 
 /// A forward needs a shared login, which a command (`via`) and Windows' ssh lack, and reaches only loopback there.
-fn check(m: &Machine, host: &str, port: u16) -> Result<(), RpcError> {
+fn check(m: &Machine, host: &str, port: u16) -> Result<&'static str, RpcError> {
     if m.via || cfg!(windows) {
         let how = if m.via { "through a command" } else { "from Windows" };
         return Err(RpcError::new(
@@ -75,18 +76,22 @@ fn check(m: &Machine, host: &str, port: u16) -> Result<(), RpcError> {
             "add it over ssh to reach its ports",
         ));
     }
-    if !is_loopback(host) {
-        return Err(RpcError::invalid_params(format!("{host:?} is not a loopback host there")));
-    }
+    let host = loopback_host(host)
+        .ok_or_else(|| RpcError::invalid_params(format!("{host:?} is not a loopback host there")))?;
     if port == 0 {
         return Err(RpcError::invalid_params("port must be 1 to 65535"));
     }
-    Ok(())
+    Ok(host)
 }
 
-fn is_loopback(host: &str) -> bool {
+fn loopback_host(host: &str) -> Option<&'static str> {
     let host = host.to_ascii_lowercase();
-    host == "localhost" || host.ends_with(".localhost") || ["127.0.0.1", "::1", "[::1]", "0.0.0.0"].contains(&&*host)
+    match host.as_str() {
+        "::1" | "[::1]" => Some("::1"),
+        "127.0.0.1" | "localhost" => Some("127.0.0.1"),
+        name if name.ends_with(".localhost") => Some("127.0.0.1"),
+        _ => None,
+    }
 }
 
 /// ssh's `-L` argument: an IPv6 host goes in brackets.
@@ -224,10 +229,12 @@ mod tests {
             logout_linger_user: None,
             facts: Default::default(),
         };
-        let kind = |r: Result<(), RpcError>| r.unwrap_err().kind;
+        let kind = |r: Result<&str, RpcError>| r.unwrap_err().kind;
         assert_eq!(kind(check(&m(true), "localhost", 3000)), "no_login");
         assert_eq!(kind(check(&m(false), "example.com", 443)), "invalid_params");
         assert_eq!(kind(check(&m(false), "localhost", 0)), "invalid_params");
-        assert!(check(&m(false), "app.localhost", 5173).is_ok());
+        assert_eq!(kind(check(&m(false), "0.0.0.0", 5173)), "invalid_params");
+        assert_eq!(check(&m(false), "app.localhost", 5173).unwrap(), "127.0.0.1");
+        assert_eq!(check(&m(false), "[::1]", 5173).unwrap(), "::1");
     }
 }
