@@ -1,8 +1,21 @@
 #!/bin/sh
-# Builds ZenTerm Server: this core under ZenTerm's names, bundled and ad-hoc signed.
+# Builds ZenTerm Server: this core under ZenTerm's names, bundled and ad-hoc signed for macOS,
+# or with `--linux <aarch64|x86_64>-unknown-linux-musl <out>` one static Linux executable, <out>/zenterm-server.
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
-out=${1:-$root/target/zenterm-server}
+linux=
+case ${1:-} in
+--linux)
+    [ $# -eq 3 ] || { echo "usage: $0 --linux <aarch64|x86_64>-unknown-linux-musl <out>" >&2; exit 2; }
+    linux=$2
+    out=$3
+    case $linux in
+    aarch64-unknown-linux-musl | x86_64-unknown-linux-musl) ;;
+    *) echo "$0: $linux is not aarch64-unknown-linux-musl or x86_64-unknown-linux-musl" >&2; exit 2 ;;
+    esac
+    ;;
+*) out=${1:-$root/target/zenterm-server} ;;
+esac
 export HC_BUNDLE_ID=com.drucial.ZenTerm.Server
 export HC_BUNDLE_NAME="ZenTerm Server"
 export HC_EXECUTABLE=zenterm-server
@@ -22,6 +35,22 @@ export HC_ALIAS=
 export HC_AGENT_CLI=zen
 export HC_RELEASES_URL=
 cd "$root"
+if [ -n "$linux" ]; then
+    # Zig compiles, archives and links for musl. Its own start files: Rust's self-contained ones give a duplicate `_start`.
+    tools=$root/target/zig-tools/$linux
+    mkdir -p "$tools"
+    printf '#!/bin/sh\nexec zig cc -target %s "$@"\n' "${linux%%-*}-linux-musl" >"$tools/cc"
+    printf '#!/bin/sh\nexec zig ar "$@"\n' >"$tools/ar"
+    chmod 755 "$tools/cc" "$tools/ar"
+    lower=$(echo "$linux" | tr '-' '_')
+    upper=$(echo "$linux" | tr 'a-z-' 'A-Z_')
+    env "CC_$lower=$tools/cc" "AR_$lower=$tools/ar" "CARGO_TARGET_${upper}_LINKER=$tools/cc" \
+        "CARGO_TARGET_${upper}_RUSTFLAGS=-C link-self-contained=no" \
+        cargo build --release --locked -p herdr-core --target "$linux"
+    mkdir -p "$out"
+    cp "target/$linux/release/herdr-core" "$out/$HC_EXECUTABLE"
+    exit 0
+fi
 cargo build --release --locked -p herdr-core
 rm -rf "$out"
 mkdir -p "$out"
