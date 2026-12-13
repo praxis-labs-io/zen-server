@@ -5,7 +5,7 @@ use crate::wire::Conn;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -24,7 +24,7 @@ const SETTLE_AT_MOST: Duration = Duration::from_secs(1);
 
 /// The folders this core serves, each on a port of its own.
 #[derive(Default)]
-pub struct Sites(Mutex<Served>);
+pub struct Sites(tokio::sync::Mutex<Served>);
 
 #[derive(Default)]
 struct Served {
@@ -73,7 +73,7 @@ impl Sites {
             Ok((folder, opened))
         })
         .await?;
-        let mut served = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut served = self.0.lock().await;
         if owner.is_some_and(|conn| conn.gone.load(std::sync::atomic::Ordering::SeqCst)) {
             return Err(RpcError::new("unavailable", "the serving connection closed", ""));
         }
@@ -125,18 +125,15 @@ impl Sites {
     }
 
     pub(crate) async fn release(&self, owner: usize) {
-        let listeners: Vec<_> = {
-            let mut served = self.0.lock().unwrap_or_else(|e| e.into_inner());
-            let Served { sites, aliases, .. } = &mut *served;
-            let listeners: Vec<_> = sites
-                .extract_if(|_, site| site.leases.remove(&Some(owner)) && site.leases.is_empty())
-                .map(|(_, site)| site.close())
-                .collect();
-            if !listeners.is_empty() {
-                aliases.retain(|_, canonical| sites.contains_key(canonical));
-            }
-            listeners
-        };
+        let mut served = self.0.lock().await;
+        let Served { sites, aliases, .. } = &mut *served;
+        let listeners: Vec<_> = sites
+            .extract_if(|_, site| site.leases.remove(&Some(owner)) && site.leases.is_empty())
+            .map(|(_, site)| site.close())
+            .collect();
+        if !listeners.is_empty() {
+            aliases.retain(|_, canonical| sites.contains_key(canonical));
+        }
         for listener in listeners {
             let _ = listener.await;
         }
@@ -154,25 +151,18 @@ impl Sites {
         let path = folder.to_owned();
         let folder = match crate::api::blocking(move || real_folder(&path)).await {
             Ok(folder) => folder,
-            Err(error) => self
-                .0
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .registered_folder(Path::new(folder))
-                .cloned()
-                .ok_or(error)?,
+            Err(error) => self.0.lock().await.registered_folder(Path::new(folder)).cloned().ok_or(error)?,
         };
-        let registration =
-            || self.0.lock().unwrap_or_else(|e| e.into_inner()).sites.get(&folder).map(|site| site.listener.id());
+        let registration = || async { self.0.lock().await.sites.get(&folder).map(|site| site.listener.id()) };
         let not_served = || RpcError::new("not_found", format!("{} is not served", folder.display()), "");
-        let id = registration().ok_or_else(not_served)?;
+        let id = registration().await.ok_or_else(not_served)?;
         let read = || {
             let folder = folder.clone();
             async move {
                 let stamp = tokio::task::spawn_blocking(move || stamp(&folder))
                     .await
                     .map_err(|e| RpcError::new("io", e.to_string(), ""))?;
-                if registration() != Some(id) {
+                if registration().await != Some(id) {
                     return Err(not_served());
                 }
                 Ok(stamp)
@@ -212,30 +202,23 @@ impl Sites {
     /// Stops serving `folder`, closing its port. False when it was not served.
     pub async fn stop(&self, folder: &str) -> Result<bool, RpcError> {
         let requested = Path::new(folder);
-        let registered = {
-            let served = self.0.lock().unwrap_or_else(|e| e.into_inner());
-            served.registered_folder(requested).is_some()
-        };
+        let registered = self.0.lock().await.registered_folder(requested).is_some();
         let fallback = if registered {
             None
         } else {
             let path = folder.to_owned();
             Some(crate::api::blocking(move || real_folder(&path)).await)
         };
-        let site = {
-            let mut served = self.0.lock().unwrap_or_else(|e| e.into_inner());
-            let folder = match served.registered_folder(requested) {
-                Some(folder) => folder.clone(),
-                None => match fallback {
-                    Some(folder) => folder?,
-                    None => return Ok(false),
-                },
-            };
-            let site = served.sites.remove(&folder);
-            served.aliases.retain(|_, canonical| *canonical != folder);
-            site
+        let mut served = self.0.lock().await;
+        let folder = match served.registered_folder(requested) {
+            Some(folder) => folder.clone(),
+            None => match fallback {
+                Some(folder) => folder?,
+                None => return Ok(false),
+            },
         };
-        let Some(site) = site else { return Ok(false) };
+        let Some(site) = served.sites.remove(&folder) else { return Ok(false) };
+        served.aliases.retain(|_, canonical| *canonical != folder);
         let _ = site.close().await;
         Ok(true)
     }
