@@ -21,7 +21,14 @@ const SETTLE_AT_MOST: Duration = Duration::from_secs(1);
 
 /// The folders this core serves, each on a port of its own.
 #[derive(Default)]
-pub struct Sites(Mutex<HashMap<PathBuf, Site>>);
+pub struct Sites(Mutex<Served>);
+
+#[derive(Default)]
+struct Served {
+    sites: HashMap<PathBuf, Site>,
+    /// Where each folder served in this run was, so serving it again keeps its origin and a page's restored history.
+    addresses: HashMap<PathBuf, (u16, String)>,
+}
 
 struct Site {
     url: String,
@@ -37,26 +44,37 @@ struct Root {
 
 impl Sites {
     /// The URL that serves `folder`, ending in `/`: an absolute directory, served from its real path. Serving a
-    /// folder already served answers its URL again.
+    /// folder already served answers its URL again. A folder stopped earlier in this run is served at its old URL
+    /// again while its port is free.
     pub fn serve(&self, folder: &str) -> Result<String, RpcError> {
         let folder = real_folder(folder)?;
-        let mut sites = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(site) = sites.get(&folder) {
+        let mut served = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(site) = served.sites.get(&folder) {
             return Ok(site.url.clone());
         }
-        let bound = std::net::TcpListener::bind(("127.0.0.1", 0))
-            .and_then(|l| l.set_nonblocking(true).map(|()| l))
-            .and_then(tokio::net::TcpListener::from_std)
-            .map_err(|e| RpcError::new("io", format!("cannot listen on 127.0.0.1: {e}"), ""))?;
+        let listen = |port: u16| {
+            std::net::TcpListener::bind(("127.0.0.1", port))
+                .and_then(|l| l.set_nonblocking(true).map(|()| l))
+                .and_then(tokio::net::TcpListener::from_std)
+        };
+        let earlier = served.addresses.get(&folder).cloned();
+        let (bound, token) = match earlier.and_then(|(port, token)| listen(port).ok().map(|l| (l, token))) {
+            Some(found) => found,
+            None => (
+                listen(0).map_err(|e| RpcError::new("io", format!("cannot listen on 127.0.0.1: {e}"), ""))?,
+                crate::platform::random_hex(),
+            ),
+        };
         let port = bound.local_addr().map_err(|e| RpcError::new("io", e.to_string(), ""))?.port();
-        let root = Arc::new(Root { folder: folder.clone(), token: crate::platform::random_hex(), port });
+        served.addresses.insert(folder.clone(), (port, token.clone()));
+        let root = Arc::new(Root { folder: folder.clone(), token, port });
         let url = format!("http://127.0.0.1:{port}/{}/", root.token);
         let listener = tokio::spawn(async move {
             while let Ok((stream, _)) = bound.accept().await {
                 tokio::spawn(answer(stream, root.clone()));
             }
         });
-        sites.insert(folder, Site { url: url.clone(), listener });
+        served.sites.insert(folder, Site { url: url.clone(), listener });
         Ok(url)
     }
 
@@ -70,7 +88,7 @@ impl Sites {
         timeout: Duration,
     ) -> Result<(String, bool), RpcError> {
         let folder = real_folder(folder)?;
-        let served = || self.0.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&folder);
+        let served = || self.0.lock().unwrap_or_else(|e| e.into_inner()).sites.contains_key(&folder);
         let read = || {
             let folder = folder.clone();
             async move {
@@ -111,7 +129,7 @@ impl Sites {
     /// Stops serving `folder`, closing its port. False when it was not served.
     pub fn stop(&self, folder: &str) -> Result<bool, RpcError> {
         let folder = real_folder(folder)?;
-        let site = self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&folder);
+        let site = self.0.lock().unwrap_or_else(|e| e.into_inner()).sites.remove(&folder);
         Ok(site.map(|s| s.listener.abort()).is_some())
     }
 }

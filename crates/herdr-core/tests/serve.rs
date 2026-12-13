@@ -49,6 +49,10 @@ fn a_served_folder_answers_through_its_token_until_stopped() {
     assert_eq!(stopped["result"]["stopped"], true);
     assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err(), "its port closed");
     assert_eq!(c.call(4, "folder.stop", json!({"folder": folder}))["result"]["stopped"], false);
+    let again = c.call(7, "folder.serve", json!({"folder": folder}))["result"]["url"].clone();
+    assert_eq!(again, url, "served again at the origin and token it had, so a restored page's history still loads");
+    assert_eq!(fetch(port, &format!("/{token}/data/a.json"), &host).0, 200, "served again");
+    assert_eq!(c.call(8, "folder.stop", json!({"folder": folder}))["result"]["stopped"], true);
     let missing = c.call(5, "folder.serve", json!({"folder": dir.join("nope").to_str().unwrap()}));
     assert_eq!(missing["error"]["data"]["kind"], "not_found");
     assert_eq!(c.call(6, "folder.serve", json!({"folder": "site"}))["error"]["data"]["kind"], "invalid_params");
