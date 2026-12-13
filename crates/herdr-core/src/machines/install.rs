@@ -128,8 +128,6 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
         let (tar, n, has_cli) = pack_linux_payload(target, &there, &payload, &scratch.0)?;
         let setup = AGENT_SETUP;
         let cli = crate::brand::AGENT_CLI;
-        let data = crate::brand::DATA_DIR;
-        let tic_failed = "tic could not compile xterm-ghostty";
         let script = format!(
             "set -e; d=$HOME/.local/bin; mkdir -p \"$d\"; \
              t=$(mktemp -d \"$d/.install.XXXXXXXX\"); cleanup() {{ rm -rf \"$t\"; }}; trap cleanup EXIT; \
@@ -137,27 +135,12 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
              head -c {n} > \"$t/p.tar\"; [ $(($(wc -c < \"$t/p.tar\"))) -eq {n} ] || {{ echo \"the copy arrived incomplete\" >&2; exit 3; }}; \
              tar -xf \"$t/p.tar\" -C \"$p\"; chmod 755 \"$p/{name}\"; \
              \"$p/{name}\" --version > /dev/null || {{ echo \"this server does not run there\" >&2; exit 4; }}; \
-             if command -v tic > /dev/null 2>&1; then \
-             tic -x -o \"$HOME/.terminfo\" \"$p/{TERMINFO_SOURCE}\" > /dev/null 2>&1 || echo \"{tic_failed}\" >&2; fi; \
              if [ -f \"$p/{cli}\" ]; then chmod 755 \"$p/{cli}\"; \
              if [ -d \"$p/{setup}\" ]; then rm -rf \"$d/{setup}\"; mv \"$p/{setup}\" \"$d/\"; fi; \
              mv -f \"$p/{cli}\" \"$d/\"; fi; \
              mv -f \"$p/{name}\" \"$d/\"; {alias}\
              {session}\"$d/{name}\" server restart > /dev/null; \
-             integration=$(cat << \"INSTALL_INTEGRATION\"
-set -e
-s=${{XDG_DATA_HOME:-$HOME/.local/share}}/{data}
-mkdir -p \"$s\"
-q=$(mktemp -d \"$s/.install.XXXXXXXX\")
-cleanup() {{ rm -rf \"$q\"; }}
-trap cleanup EXIT
-cp -R \"$1\" \"$q/\"
-rm -rf \"$s/shell-integration\"
-mv \"$q/shell-integration\" \"$s/\"
-printf \"\\000%s\\000\" \"$s\"
-INSTALL_INTEGRATION
-             ); \
-             {session}\"$d/{name}\" exec --timeout 15 sh -c \"$integration\" sh \"$p/shell-integration\"; \
+             {session}\"$d/{name}\" exec --timeout 15 sh \"$p/{INSTALL_RESOURCES}\" \"$p\" \"$d/{name}\"; \
              {session}\"$d/{name}\" --json server status; \"$d/{name}\" --version"
         );
         let out = install_output(
@@ -167,12 +150,13 @@ INSTALL_INTEGRATION
             &std::fs::read(&tar).map_err(internal)?,
             "check the files and server on the target before retrying",
         )?;
-        if String::from_utf8_lossy(&out.stderr).lines().any(|line| line == tic_failed) {
-            eprintln!("warning: {tic_failed} on {target}");
+        if String::from_utf8_lossy(&out.stderr).lines().any(|line| line == TIC_FAILED) {
+            eprintln!("warning: {TIC_FAILED} on {target}");
         }
         let stdout = String::from_utf8_lossy(&out.stdout);
         let mut parts = stdout.split('\0').skip(1);
         let expected = parts.next();
+        let terminfo = parts.next().filter(|path| !path.is_empty());
         let status = parts.next().and_then(|rest| rest.lines().next());
         let failure = |why| {
             RpcError::new(
@@ -186,6 +170,11 @@ INSTALL_INTEGRATION
             .ok_or_else(|| failure("cannot read the restarted server's status"))?;
         if expected.is_none() || status["integration"].as_str() != expected {
             return Err(failure("the restarted server did not report the installed shell integration"));
+        }
+        if let Some(terminfo) = terminfo
+            && status["terminfo"].as_str() != Some(terminfo)
+        {
+            return Err(failure("the restarted server did not report the compiled terminfo"));
         }
         let version = last_line(&out.stdout);
         let running =
@@ -316,6 +305,8 @@ async fn setup_output(command: Command, limit: Duration) -> Result<Output, Strin
 
 /// Where a Linux payload keeps ghostty's `xterm-ghostty` terminfo source, `infocmp -x` text.
 const TERMINFO_SOURCE: &str = "terminfo/xterm-ghostty.terminfo";
+const TIC_FAILED: &str = "tic could not compile xterm-ghostty";
+const INSTALL_RESOURCES: &str = "install-resources.sh";
 
 /// The folder `zen setup` reads the agents' skill and hooks from, beside `zen`.
 const AGENT_SETUP: &str = "ZenTerm_AgentSetup.bundle";
@@ -346,6 +337,32 @@ fn pack_linux_payload(
     let tar = scratch.join("linux-payload.tar");
     let mut pack = std::process::Command::new("tar");
     pack.arg("-cf").arg(&tar).arg("-C").arg(payload).args(required).env("COPYFILE_DISABLE", "1");
+    let data = crate::brand::DATA_DIR;
+    let resources = format!(
+        "set -e
+if [ -d /proc/self ] && ! cmp -s \"$2\" \"/proc/$PPID/exe\"; then
+    echo 'the restarted server is running a different executable from the installed file' >&2
+    exit 1
+fi
+s=${{XDG_DATA_HOME:-$HOME/.local/share}}/{data}
+mkdir -p \"$s\"
+q=$(mktemp -d \"$s/.install.XXXXXXXX\")
+cleanup() {{ rm -rf \"$q\"; }}
+trap cleanup EXIT
+cp -R \"$1/shell-integration\" \"$q/\"
+rm -rf \"$s/shell-integration\"
+mv \"$q/shell-integration\" \"$s/\"
+printf '\\000%s\\000' \"$s\"
+if command -v tic > /dev/null 2>&1; then
+    if tic -x -o \"$HOME/.terminfo\" \"$1/{TERMINFO_SOURCE}\" > /dev/null 2>&1; then
+        printf '%s' \"$HOME/.terminfo\"
+    else
+        echo '{TIC_FAILED}' >&2
+    fi
+fi
+printf '\\000'"
+    );
+    std::fs::write(scratch.join(INSTALL_RESOURCES), resources).map_err(internal)?;
     let cli = crate::brand::AGENT_CLI;
     let compressed = payload.join(format!("{cli}.gz"));
     let expand_error = |why: &dyn std::fmt::Display| {
@@ -374,6 +391,7 @@ fn pack_linux_payload(
         }
         pack.arg("-C").arg(scratch).arg(cli);
     }
+    pack.arg("-C").arg(scratch).arg(INSTALL_RESOURCES);
     let packed = pack.status().map_err(internal)?;
     if !packed.success() {
         return Err(RpcError::internal(format!("cannot pack {}", payload.display())));

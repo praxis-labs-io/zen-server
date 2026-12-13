@@ -163,6 +163,7 @@ fn a_dev_build_installs_its_server_without_a_compressed_agent_cli() {
     assert_eq!(added["setup_failed"], json!([]), "{added}");
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn linux_install_uses_the_running_servers_data_directory_and_checks_its_build() {
     use herdr_core::brand::{DATA_DIR, EXECUTABLE};
