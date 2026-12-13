@@ -217,7 +217,7 @@ hello, server.status and each machine carry `build`: the commit the build
 was made from, or null when the build names none.
 Each machine also reports `home`, `shell` (its own shell's argv), `configured_shell`
 (its host app config's `shell` key followed by `shell-args`, or null), `os`,
-`arch`, `integration` and `bin`. `integration` is the core's data folder,
+`arch`, `integration`, `bin` and `terminfo`. `integration` is the core's data folder,
 `$XDG_DATA_HOME/herdr-core` or else `~/.local/share/herdr-core`, once
 ghostty's `shell-integration/` is installed in it, else null. hello and
 server.status report this machine's. machine ls refreshes a connected
@@ -227,11 +227,32 @@ integration folder, and is found there over ssh when none is on PATH or
 in ~/.local/bin. So is the app's dev build, `<name> Dev.app`: first for
 the `dev-app` session, after the app otherwise. Its `bin` is the app's
 executable folder, which it appends to the non-empty PATH of every
-terminal it starts unless the run sets PATH. A server outside such an app
-reports a null `bin`. install and update refuse such a Mac with
+terminal it starts unless the run sets PATH or PATH already holds it. A
+server outside such an app reports a null `bin` and appends its own
+executable's folder the same way, so a Linux machine's terminals find the
+`zen` installed beside it. install and update refuse such a Mac with
 `app_managed`: update the app on that machine instead. They also refuse a
 Mac with `install_failed` when that check gives no clean answer, such as a
 dropped line, and change nothing there.
+`terminfo` is `~/.terminfo` once it holds a compiled `xterm-ghostty`, else
+null. Linux terminals use this path for `TERMINFO`, or leave `TERMINFO`
+unset when there is no path, unless the run sets `TERMINFO`. Terminals still
+get `TERM=xterm-256color`.
+A server inside a Mac app installs a Linux machine from the app's
+`Contents/Resources/linux/<arch>/`, or the app's dev build from `linux/<arch>/`
+beside its server's bundle, with no download. The installer copies the server to ~/.local/bin
+and ghostty's `shell-integration/` to the running server's data folder. It compiles terminfo
+with `tic -x -o ~/.terminfo` when tic is there. An app with no payload for
+that CPU fails with `install_failed` naming the platform.
+When the payload carries `zen.gz`, the Mac expands it before sending the
+payload. A corrupt or truncated file fails with `install_failed` naming the
+file. The installer puts the executable `zen` and any
+`ZenTerm_AgentSetup.bundle/` in ~/.local/bin, then runs `zen setup claude --keep-edits`
+and `zen setup pi --keep-edits` there. Setup installs missing parts, refreshes
+outdated parts, and prints why it skips edited, newer, or current parts.
+The Linux server ends setup after 10 seconds per agent. The installer waits
+up to 15 seconds per agent for the result. A setup failure or timeout
+prints a warning and appears in the result's `setup_failed`. The install stands.
 
 `hc machine ls` lists configured machines; see
 `hc machine --help` to configure SSH or `--via <cmd>` connections.

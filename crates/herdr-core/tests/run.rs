@@ -252,3 +252,46 @@ fn a_server_inside_its_host_app_puts_the_apps_executable_folder_on_its_terminals
     assert!(inherited.ends_with(&format!(":{bin}")), "{inherited}");
     assert_eq!(path(2, json!({"PATH": "/usr/bin:/bin"})), "/usr/bin:/bin", "a run that sets PATH keeps it");
 }
+
+#[test]
+fn a_server_outside_a_host_app_puts_its_own_folder_on_its_terminals_path_once_and_in_place() {
+    use serde_json::json;
+    let path_with = |path: &str| {
+        let mut s = Session::new();
+        let exe = s.root.join("own/bin/herdr-core");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::copy(BIN, &exe).unwrap();
+        let own = exe.parent().unwrap().canonicalize().unwrap().display().to_string();
+        s.bin = exe;
+        s.env.push(("PATH".into(), path.replace("{own}", &own)));
+        assert_eq!(s.json(&["server", "status"])["bin"], json!(null), "no host app, no bin fact");
+        let params = json!({"argv": ["sh", "-c", "printf '%s\\n' \"$PATH\""], "wait": true});
+        let out = s.connect().call(1, "terminal.run", params)["result"]["output"].as_str().unwrap().trim().to_string();
+        out.replace(&own, "{own}")
+    };
+    assert_eq!(path_with("/usr/bin:/bin"), "/usr/bin:/bin:{own}", "a Linux pane finds the zen installed beside it");
+    assert_eq!(path_with("/usr/bin:{own}:/bin"), "/usr/bin:{own}:/bin", "never twice, never reordered");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_terminals_use_machine_terminfo_when_the_caller_omits_it() {
+    use serde_json::json;
+    let mut s = Session::new();
+    s.env.push(("TERMINFO".into(), "/stale/terminfo".into()));
+    s.env.push(("HC_SOCKET".into(), s.socket().display().to_string()));
+    s.json(&["server", "start"]);
+    let mut conn = s.connect();
+    let mut terminfo = |id, env| {
+        let params = json!({"argv": ["sh", "-c", "printf '%s\\n' \"${TERMINFO-unset}\""], "env": env, "wait": true});
+        let reply = conn.call(id, "terminal.run", params);
+        reply["result"]["output"].as_str().unwrap().trim().to_string()
+    };
+    let absent = terminfo(1, json!({}));
+    let compiled = s.root.join(".terminfo/x/xterm-ghostty");
+    std::fs::create_dir_all(compiled.parent().unwrap()).unwrap();
+    std::fs::write(compiled, []).unwrap();
+    let present = terminfo(2, json!({}));
+    assert_eq!(terminfo(3, json!({"TERMINFO": "/caller/terminfo"})), "/caller/terminfo");
+    assert_eq!((absent.as_str(), present.as_str()), ("unset", s.root.join(".terminfo").to_str().unwrap()));
+}

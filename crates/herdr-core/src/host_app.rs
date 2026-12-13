@@ -27,6 +27,22 @@ pub fn bin(exe: &Path) -> Option<PathBuf> {
     Some(app(exe)?.join("Contents/MacOS")).filter(|d| d.is_dir())
 }
 
+/// The folder a started terminal's PATH ends with: [`bin`], else `exe`'s own folder, where a
+/// Linux install puts `zen` beside the server.
+pub fn terminal_bin(exe: &Path) -> Option<PathBuf> {
+    bin(exe).or_else(|| exe.parent().map(Path::to_path_buf))
+}
+
+/// The Linux payload directory in the host app or beside its dev server bundle.
+pub fn linux_payloads(exe: &Path) -> Option<PathBuf> {
+    if let Some(app) = app(exe) {
+        return Some(app.join("Contents/Resources/linux"));
+    }
+    let bundle = Path::new(&crate::brand::bundled_executable()).components().count();
+    let beside = exe.ends_with(crate::brand::bundled_executable()).then(|| exe.ancestors().nth(bundle)).flatten()?;
+    Some(beside.join("linux")).filter(|d| d.is_dir())
+}
+
 /// This server's own executable, links resolved, as the walks above take it.
 pub fn exe() -> Option<PathBuf> {
     std::env::current_exe().and_then(|e| e.canonicalize()).ok()
