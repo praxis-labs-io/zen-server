@@ -4,6 +4,8 @@ use super::{Reach, WINDOWS, WINDOWS_HC, check_target, unreachable};
 use crate::addr::check_name;
 use crate::rpc::RpcError;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
 /// `uname -sm` as this binary names platforms: `linux x86_64`, `macos aarch64`.
 fn platform(uname: &str) -> String {
@@ -35,7 +37,7 @@ fn install_output(
     command: &str,
     input: &[u8],
     hint: &str,
-) -> Result<std::process::Output, RpcError> {
+) -> Result<Output, RpcError> {
     let out = run_raw(paths, to, command, input)?;
     if !out.status.success() {
         return Err(RpcError::new("install_failed", format!("on {}: {}", to.target, last_line(&out.stderr)), hint));
@@ -47,15 +49,10 @@ fn last_line(b: &[u8]) -> String {
     String::from_utf8_lossy(b).lines().rfind(|l| !l.trim().is_empty()).unwrap_or_default().trim().to_string()
 }
 
-fn run_raw(
-    paths: &crate::paths::Paths,
-    to: Reach,
-    command: &str,
-    input: &[u8],
-) -> Result<std::process::Output, RpcError> {
+fn run_raw(paths: &crate::paths::Paths, to: Reach, command: &str, input: &[u8]) -> Result<Output, RpcError> {
     use std::io::Write;
     let mut cmd = to.command(paths, &["BatchMode=yes", "ConnectTimeout=10"], command)?;
-    cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| unreachable(to, &format!("cannot run it: {e}")))?;
     let mut stdin = child.stdin.take().expect("piped");
     let input = input.to_vec();
@@ -235,30 +232,50 @@ impl From<String> for Installed {
     }
 }
 
-/// The agents `zen setup` teaches zen to on a Linux machine, in order.
 const SETUP_AGENTS: [&str; 2] = ["claude", "pi"];
+const SETUP_LIMIT: Duration = Duration::from_secs(15);
 
-/// Runs `zen setup claude`, then `zen setup pi`, with the `zen` the install put in ~/.local/bin
-/// there: the ones that failed. A failure leaves the install in place, since a broken
-/// ~/.claude/settings.json alone fails it.
 fn agent_setup(paths: &crate::paths::Paths, to: Reach) -> Vec<String> {
     let name = crate::brand::AGENT_CLI;
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
     SETUP_AGENTS
         .into_iter()
         .filter_map(|agent| {
-            let why = match run_raw(paths, to, &format!("sh -c '\"$HOME/.local/bin/{name}\" setup {agent}'"), b"") {
-                Ok(out) if out.status.success() => return None,
-                Ok(out) => match last_line(&out.stderr) {
-                    line if line.is_empty() => {
-                        format!("exit {}", out.status.code().map_or("?".into(), |c| c.to_string()))
+            let output = runtime.as_ref().map_err(ToString::to_string).and_then(|runtime| {
+                let command = format!("sh -c 'exec \"$HOME/.local/bin/{name}\" setup {agent} --keep-edits'");
+                let cmd =
+                    to.command(paths, &["BatchMode=yes", "ConnectTimeout=10"], &command).map_err(|e| e.message)?;
+                runtime.block_on(setup_output(cmd, SETUP_LIMIT))
+            });
+            let why = match output {
+                Ok(out) => {
+                    eprint!("{}", String::from_utf8_lossy(&out.stdout));
+                    if out.status.success() {
+                        return None;
                     }
-                    line => line,
-                },
-                Err(e) => e.message,
+                    let line = last_line(&out.stderr);
+                    if line.is_empty() { out.status.to_string() } else { line }
+                }
+                Err(e) => e,
             };
             Some(format!("{name} setup {agent} failed on {}: {why}", to.target))
         })
         .collect()
+}
+
+async fn setup_output(command: Command, limit: Duration) -> Result<Output, String> {
+    let mut cmd = tokio::process::Command::from(command);
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    crate::platform::exec_group(&mut cmd);
+    let child = cmd.spawn().map_err(|e| e.to_string())?;
+    let group = crate::platform::ExecGroup::new(&child).map_err(|e| e.to_string())?;
+    match tokio::time::timeout(limit, child.wait_with_output()).await {
+        Ok(out) => out.map_err(|e| e.to_string()),
+        Err(_) => {
+            group.kill();
+            Err("timed out".into())
+        }
+    }
 }
 
 /// Where a Linux payload keeps ghostty's `xterm-ghostty` terminfo source, `infocmp -x` text.
@@ -410,5 +427,14 @@ mod tests {
         assert_eq!(platform("Linux x86_64"), "linux x86_64");
         assert_eq!(platform("MINGW64_NT-10.0 x86_64"), "windows x86_64");
         assert_eq!(platform("MSYS_NT-10.0 x86_64"), "windows x86_64");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agent_setup_has_a_deadline() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "exec sleep 5"]);
+        let result = setup_output(command, Duration::from_millis(50)).await;
+        assert_eq!(result.unwrap_err(), "timed out");
     }
 }

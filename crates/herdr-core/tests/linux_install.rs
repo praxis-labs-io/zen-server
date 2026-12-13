@@ -36,6 +36,8 @@ fn a_linux_box_gets_the_payload_from_beside_the_app_server_with_no_download() {
     std::fs::copy(BIN, payload.join(EXECUTABLE)).unwrap();
     // zen's setup: logs each call there, and fails claude's while ~/broken-settings exists.
     let zen = "#!/bin/sh\necho \"$@\" >> \"$HOME/setup-log\"\n\
+               [ \"$3\" = --keep-edits ] || { echo 'expected --keep-edits' >&2; exit 1; }\n\
+               echo 'Skipped the skill: edited'\n\
                [ \"$2\" = claude ] && [ -e \"$HOME/broken-settings\" ] && { echo 'settings.json is not JSON' >&2; exit 1; }\nexit 0\n";
     let fixture = s.root.join(AGENT_CLI);
     write(&fixture, zen, 0o644);
@@ -56,7 +58,9 @@ fn a_linux_box_gets_the_payload_from_beside_the_app_server_with_no_download() {
     // Any download would fail.
     s.env.push(("HERDR_RELEASES_URL".into(), "http://127.0.0.1:9".into()));
 
-    let added = s.json(&["machine", "add", "bare", "--install"]);
+    let out = s.hc(&["--json", "machine", "add", "bare", "--install"]);
+    assert!(out.status.success(), "{out:?}");
+    let added: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     bare.bin = bare.root.join(".local/bin").join(EXECUTABLE);
     let local = bare.root.join(".local");
     assert!(bare.bin.exists(), "the payload's server is installed");
@@ -66,7 +70,9 @@ fn a_linux_box_gets_the_payload_from_beside_the_app_server_with_no_download() {
     assert_eq!(std::fs::metadata(&installed_zen).unwrap().permissions().mode() & 0o777, 0o755);
     assert!(!bare.root.join("remote-gzip").exists());
     let setup_log = || std::fs::read_to_string(bare.root.join("setup-log")).unwrap_or_default();
-    assert_eq!(setup_log(), "setup claude\nsetup pi\n", "once the server restarted, zen set up both agents");
+    let setup_calls = "setup claude --keep-edits\nsetup pi --keep-edits\n";
+    assert_eq!(setup_log(), setup_calls, "once the server restarted, zen set up both agents");
+    assert_eq!(String::from_utf8_lossy(&out.stderr).matches("Skipped the skill: edited").count(), 2, "{out:?}");
     assert_eq!(added["setup_failed"], json!([]), "{added}");
     assert!(local.join("bin/ZenTerm_AgentSetup.bundle/skill/SKILL.md").is_file(), "its agent setup beside it");
     let data = local.join("share").join(DATA_DIR);
@@ -85,7 +91,7 @@ fn a_linux_box_gets_the_payload_from_beside_the_app_server_with_no_download() {
     let failed = format!("{AGENT_CLI} setup claude failed on bare: settings.json is not JSON");
     assert_eq!(updated["setup_failed"], json!([failed]), "{updated}");
     assert!(String::from_utf8_lossy(&out.stderr).contains(&failed), "{out:?}");
-    assert_eq!(setup_log(), "setup claude\nsetup pi\n".repeat(2));
+    assert_eq!(setup_log(), setup_calls.repeat(2));
     std::fs::remove_file(bare.root.join("broken-settings")).unwrap();
 
     // A payload without zen leaves the one there and runs no setup; a machine whose tic fails reports no terminfo.
@@ -107,7 +113,7 @@ fn a_linux_box_gets_the_payload_from_beside_the_app_server_with_no_download() {
     assert!(warnings.contains("tic could not compile xterm-ghostty"), "{out:?}");
     assert!(!warnings.contains("did not report shell integration"), "{out:?}");
     assert!(local.join("bin").join(AGENT_CLI).is_file(), "zen stays");
-    assert_eq!(setup_log(), "setup claude\nsetup pi\n".repeat(2), "no zen in the payload, no setup");
+    assert_eq!(setup_log(), setup_calls.repeat(2), "no zen in the payload, no setup");
     wait_until("the update's facts", || {
         let m = &s.json(&["machine", "ls"])["machines"][0];
         m["state"] == "connected" && m["terminfo"].is_null() && m["integration"] == json!(data)
