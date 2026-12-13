@@ -51,16 +51,22 @@ impl Sites {
     /// The URL that serves `folder`, ending in `/`: an absolute directory, served from its real path. Serving a
     /// folder already served answers its URL again. A folder stopped earlier in this run is served at its old URL
     /// again while its port is free.
-    pub fn serve(&self, folder: &str) -> Result<String, RpcError> {
+    pub async fn serve(&self, folder: &str) -> Result<String, RpcError> {
         let requested = PathBuf::from(folder);
-        let folder = real_folder(folder)?;
+        let path = folder.to_owned();
+        let (folder, directory) = crate::api::blocking(move || {
+            let folder = real_folder(&path)?;
+            let directory = crate::platform::open_folder(&folder);
+            Ok((folder, directory))
+        })
+        .await?;
         let mut served = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(url) = served.sites.get(&folder).map(|site| site.url.clone()) {
             served.aliases.insert(requested, folder);
             return Ok(url);
         }
-        let directory = crate::platform::open_folder(&folder)
-            .map_err(|e| RpcError::new("io", format!("cannot open the folder to serve: {e}"), ""))?;
+        let directory =
+            directory.map_err(|e| RpcError::new("io", format!("cannot open the folder to serve: {e}"), ""))?;
         let listen = |port: u16| {
             std::net::TcpListener::bind(("127.0.0.1", port))
                 .and_then(|l| l.set_nonblocking(true).map(|()| l))
@@ -109,7 +115,8 @@ impl Sites {
         since: Option<&str>,
         timeout: Duration,
     ) -> Result<(String, bool), RpcError> {
-        let folder = real_folder(folder)?;
+        let path = folder.to_owned();
+        let folder = crate::api::blocking(move || real_folder(&path)).await?;
         let registration =
             || self.0.lock().unwrap_or_else(|e| e.into_inner()).sites.get(&folder).map(|site| site.listener.id());
         let not_served = || RpcError::new("not_found", format!("{} is not served", folder.display()), "");
@@ -151,13 +158,26 @@ impl Sites {
 
     /// Stops serving `folder`, closing its port. False when it was not served.
     pub async fn stop(&self, folder: &str) -> Result<bool, RpcError> {
+        let requested = Path::new(folder);
+        let registered = {
+            let served = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            served.aliases.contains_key(requested) || served.sites.contains_key(requested)
+        };
+        let fallback = if registered {
+            None
+        } else {
+            let path = folder.to_owned();
+            Some(crate::api::blocking(move || real_folder(&path)).await)
+        };
         let site = {
             let mut served = self.0.lock().unwrap_or_else(|e| e.into_inner());
-            let requested = Path::new(folder);
             let folder = match served.aliases.get(requested) {
                 Some(folder) => folder.clone(),
                 None if served.sites.contains_key(requested) => requested.to_path_buf(),
-                None => real_folder(folder)?,
+                None => match fallback {
+                    Some(folder) => folder?,
+                    None => return Ok(false),
+                },
             };
             let site = served.sites.remove(&folder);
             served.aliases.retain(|_, canonical| *canonical != folder);

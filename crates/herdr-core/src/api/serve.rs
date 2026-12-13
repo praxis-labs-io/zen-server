@@ -46,7 +46,7 @@ pub struct WatchResult {
 pub const WATCH_TIMEOUT: f64 = 30.0;
 
 pub(super) async fn folder_serve(core: Ctx<'_>, p: FolderParams) -> Result<ServeResult, RpcError> {
-    Ok(ServeResult { url: core.sites.serve(&p.folder)? })
+    Ok(ServeResult { url: core.sites.serve(&p.folder).await? })
 }
 
 pub(super) async fn folder_stop(core: Ctx<'_>, p: FolderParams) -> Result<StopServingResult, RpcError> {
