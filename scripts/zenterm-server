@@ -40,14 +40,14 @@ if [ -n "$linux" ]; then
     # Zig compiles, archives and links for musl. Its own start files: Rust's self-contained ones give a duplicate `_start`.
     tools=$root/target/zig-tools/$linux
     mkdir -p "$tools"
-    printf '#!/bin/sh\nexec zig cc -target %s "$@"\n' "${linux%%-*}-linux-musl" >"$tools/cc"
-    printf '#!/bin/sh\nexec zig ar "$@"\n' >"$tools/ar"
+    printf '#!/bin/sh\nexec "${ZIG:-zig}" cc -target %s "$@"\n' "${linux%%-*}-linux-musl" >"$tools/cc"
+    printf '#!/bin/sh\nexec "${ZIG:-zig}" ar "$@"\n' >"$tools/ar"
     chmod 755 "$tools/cc" "$tools/ar"
     lower=$(echo "$linux" | tr '-' '_')
     upper=$(echo "$linux" | tr 'a-z-' 'A-Z_')
     env "CC_$lower=$tools/cc" "AR_$lower=$tools/ar" "CARGO_TARGET_${upper}_LINKER=$tools/cc" \
-        "CARGO_TARGET_${upper}_RUSTFLAGS=-C link-self-contained=no -C link-arg=-Wl,--build-id=sha1" \
-        cargo build --release --locked -p herdr-core --target-dir "$target" --target "$linux"
+        cargo rustc --release --locked -p herdr-core --bin herdr-core --target-dir "$target" --target "$linux" \
+        -- -C link-self-contained=no -C link-arg=-Wl,--build-id=sha1
     mkdir -p "$out"
     cp "$target/$linux/release/herdr-core" "$out/$HC_EXECUTABLE"
     exit 0
