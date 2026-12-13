@@ -73,15 +73,13 @@ pub(super) async fn app_call(core: Ctx<'_>, p: AppCallParams) -> Result<AppCallR
     };
     let socket = std::fs::read_to_string(socket_file(core)).map_err(|_| unavailable())?;
     let timeout = Duration::from_secs_f64(app_call_timeout(p.timeout));
-    let answered = blocking(move || {
-        crate::platform::call_app(std::path::Path::new(&socket), &line, timeout).map_err(|e| match e.kind() {
+    let answered =
+        crate::platform::call_app(std::path::Path::new(&socket), &line, timeout).await.map_err(|e| match e.kind() {
             std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
                 RpcError::new("timeout", format!("the app did not answer within {} s", timeout.as_secs()), "")
             }
             _ => RpcError::new("unavailable", e.to_string(), ""),
-        })
-    })
-    .await;
+        });
     match answered {
         Err(e) if e.kind == "unavailable" => Err(unavailable()),
         other => other.map(|reply| AppCallResult { reply }),

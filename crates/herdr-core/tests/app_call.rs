@@ -58,3 +58,16 @@ fn a_core_with_no_app_answers_unavailable() {
     let answer = call_back(&rohan, &s, "t1", &request);
     assert_eq!(answer["error"]["data"]["kind"], "unavailable", "{answer}");
 }
+
+#[test]
+fn a_call_with_no_time_left_answers_timeout() {
+    let s = Session::new();
+    s.json(&["server", "status"]);
+    let path = s.root.join("app.sock");
+    let _listener = UnixListener::bind(&path).unwrap();
+    let mut c = s.connect();
+    let registered = c.call(1, "app.register", json!({"socket": path.display().to_string()}));
+    assert!(registered["error"].is_null(), "{registered}");
+    let answer = c.call(2, "app.call", json!({"request": {}, "timeout": 0}));
+    assert_eq!(answer["error"]["data"]["kind"], "timeout", "{answer}");
+}
