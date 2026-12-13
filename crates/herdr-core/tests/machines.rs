@@ -4,6 +4,7 @@ mod common;
 
 use common::*;
 use serde_json::json;
+use std::io::{Read, Write};
 
 fn with_forward_master() -> (Session, Session) {
     let rohan = Session::new();
@@ -25,6 +26,44 @@ fn with_forward_master() -> (Session, Session) {
     s.env.push(("HC_SSH".into(), control.display().to_string()));
     s.json(&["machine", "add", "rohan"]);
     (rohan, s)
+}
+
+#[test]
+fn a_served_folder_accepts_only_registered_forward_hosts() {
+    let (rohan, s) = with_forward_master();
+    let mut c = s.connect();
+    let served = c.call(1, "folder.serve", json!({"on": "rohan", "folder": rohan.root}));
+    let url = served["result"]["url"].as_str().unwrap();
+    let (port, token) = url.strip_prefix("http://127.0.0.1:").unwrap().split_once('/').unwrap();
+    let port: u16 = port.parse().unwrap();
+    std::fs::write(rohan.root.join("index.html"), "served on rohan").unwrap();
+    let fetch = |host: &str, path: &str| {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+        write!(stream, "GET /{path} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
+    };
+    let params = json!({"machine": "rohan", "host": "127.0.0.1", "port": port});
+    let added = c.call(2, "machine.forward", params.clone());
+    let local = added["result"]["port"].as_u64().unwrap();
+    assert_ne!(local, u64::from(port), "the listener occupies the requested port");
+    let host = format!("127.0.0.1:{local}");
+    assert!(fetch(&host, token).ends_with("served on rohan"));
+    assert!(fetch(&host, "wrong/").starts_with("HTTP/1.1 404"));
+    assert!(fetch(&format!("unregistered.example:{local}"), token).starts_with("HTTP/1.1 404"));
+    assert!(fetch("127.0.0.1:1", token).starts_with("HTTP/1.1 404"));
+
+    assert!(s.hc(&["server", "stop"]).status.success());
+    wait_until("the old relay releases its Host", || fetch(&host, token).starts_with("HTTP/1.1 404"));
+    s.json(&["server", "status"]);
+    wait_until("the new relay registers the forward again", || fetch(&host, token).ends_with("served on rohan"));
+
+    std::fs::write(s.root.join("allow-cancel"), "").unwrap();
+    assert_eq!(s.connect().call(1, "machine.unforward", params)["result"]["removed"], true);
+    assert!(fetch(&host, token).starts_with("HTTP/1.1 404"));
+    assert!(fetch(&format!("127.0.0.1:{port}"), token).ends_with("served on rohan"));
 }
 
 #[test]

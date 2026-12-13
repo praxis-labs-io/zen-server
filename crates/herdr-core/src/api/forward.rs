@@ -46,6 +46,6 @@ pub(super) async fn machine_forward(core: Ctx<'_>, p: ForwardParams) -> Result<F
 pub(super) async fn machine_unforward(core: Ctx<'_>, p: ForwardParams) -> Result<UnforwardResult, RpcError> {
     let m = machine(core, &p.machine)?;
     let core = Arc::clone(core.core);
-    let removed = blocking(move || crate::forward::remove(&core.paths, &m, &p.host, p.port)).await?;
+    let removed = blocking(move || crate::forward::remove(&core, &m, &p.host, p.port)).await?;
     Ok(UnforwardResult { removed })
 }

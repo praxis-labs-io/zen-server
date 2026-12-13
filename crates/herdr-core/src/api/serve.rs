@@ -42,6 +42,11 @@ pub struct WatchResult {
     pub changed: bool,
 }
 
+#[derive(Deserialize, JsonSchema)]
+pub(super) struct FolderForwardPortsParams {
+    pub ports: BTreeMap<u16, u16>,
+}
+
 /// How long a watch waits when it names no timeout.
 pub const WATCH_TIMEOUT: f64 = 30.0;
 
@@ -58,4 +63,13 @@ pub(super) async fn folder_watch(core: Ctx<'_>, p: WatchParams) -> Result<WatchR
     let timeout = std::time::Duration::from_secs_f64(p.timeout.unwrap_or(WATCH_TIMEOUT).clamp(0.0, 300.0));
     let (stamp, changed) = core.sites.watch(&p.folder, p.since.as_deref(), timeout).await?;
     Ok(WatchResult { stamp, changed })
+}
+
+pub(super) async fn folder_forward_ports(core: Ctx<'_>, p: FolderForwardPortsParams) -> Result<Empty, RpcError> {
+    let conn = core
+        .conn
+        .filter(|conn| crate::remote::is_peer(core, conn))
+        .ok_or_else(|| RpcError::new("denied", "only a connected peer can register forwarded folder ports", ""))?;
+    core.sites.set_forward_ports(conn, &p.ports).await?;
+    Ok(Empty {})
 }

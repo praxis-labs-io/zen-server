@@ -783,6 +783,7 @@ pub const API_ONLY: &[&str] = &[
     "folder.serve",
     "folder.stop",
     "folder.watch",
+    "folder.forward_ports",
     "machine.forward",
     "machine.unforward",
     "terminal.put_begin",

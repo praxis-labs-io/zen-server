@@ -118,6 +118,34 @@ fn a_replaced_peer_connection_still_serves_until_explicitly_stopped() {
 }
 
 #[test]
+fn only_the_relay_that_registered_a_host_may_remove_it() {
+    let s = Session::new();
+    std::fs::write(s.root.join("index.html"), "served").unwrap();
+    let mut peer = framed::Framed::open_with(&s, json!({"framed": true, "core": {"id": "peer", "name": "peer"}}));
+    let served = peer.call("folder.serve", json!({"folder": s.root}));
+    let url = served["result"]["url"].as_str().unwrap();
+    let (port, path) = url.strip_prefix("http://127.0.0.1:").unwrap().split_once('/').unwrap();
+    let port: u16 = port.parse().unwrap();
+    let path = format!("/{path}");
+    let local = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+    let host = format!("localhost:{local}");
+    let params = json!({"ports": {port.to_string(): local}});
+
+    let direct = framed::Framed::open(&s).call("folder.forward_ports", params.clone());
+    assert_eq!(direct["error"]["data"]["kind"], "denied");
+    assert_eq!(fetch(port, &path, &host).0, 404);
+    assert_eq!(peer.call("folder.forward_ports", params)["result"], json!({}));
+    assert_eq!(fetch(port, &path, &host).0, 200);
+
+    let mut other = framed::Framed::open_with(&s, json!({"framed": true, "core": {"id": "other", "name": "other"}}));
+    assert_eq!(other.call("folder.forward_ports", json!({"ports": {}}))["result"], json!({}));
+    assert_eq!(fetch(port, &path, &host).0, 200);
+    drop(peer);
+    wait_until("the relay's Host registration expires", || fetch(port, &path, &host).0 == 404);
+    assert_eq!(fetch(port, &path, &format!("127.0.0.1:{port}")).0, 200);
+}
+
+#[test]
 fn a_renamed_folder_can_be_stopped_by_its_registered_path() {
     let s = Session::new();
     s.json(&["server", "status"]);

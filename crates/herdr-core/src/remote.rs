@@ -75,6 +75,10 @@ pub struct Line {
 }
 
 impl Line {
+    fn supports_folder_forwards(&self) -> bool {
+        self.features.iter().any(|feature| feature == "folder_forward_ports")
+    }
+
     fn new(frames: mpsc::UnboundedSender<Vec<u8>>, hello: &Value) -> Arc<Line> {
         let features = hello["features"].as_array().into_iter().flatten();
         Arc::new(Line {
@@ -392,6 +396,17 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
             tokio::spawn(deliver_orphan_notices(core.clone(), m.id.clone(), line.clone()));
         }
     }
+    if !m.via && crate::platform::HAS_SHARED_SSH && line.supports_folder_forwards() {
+        let (core, m, line) = (core.clone(), m.clone(), line.clone());
+        tokio::task::spawn_blocking(move || {
+            if let Err(error) = crate::forward::restore_folder_ports(&core.paths, &m, &line) {
+                crate::log::line(format_args!(
+                    "core: could not restore folder forward ports for {}: {}",
+                    m.name, error.message
+                ));
+            }
+        });
+    }
     tokio::spawn(reattach(core.clone(), m.clone(), line.clone()));
     let refresh = refresh_status(core, m, &line);
     tokio::pin!(refresh);
@@ -500,6 +515,13 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
     // Killed, not waited for: a Mac core once never heard the old ssh had
     // died and stayed "connecting" for good. It is reaped in the background.
     let _ = d.child.start_kill();
+}
+
+pub(crate) fn folder_forward_line(core: &Core, m: &Machine) -> Option<Arc<Line>> {
+    match core.lock().lines.get(&m.id) {
+        Some(LineState::Connected(line)) if line.supports_folder_forwards() => Some(line.clone()),
+        _ => None,
+    }
 }
 
 /// Writes frames to the line until a write fails or `stop`. Then it closes the

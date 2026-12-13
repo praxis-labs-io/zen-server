@@ -3,8 +3,12 @@
 
 use crate::machines::{Machine, Reach};
 use crate::paths::Paths;
+use crate::remote::Line;
 use crate::rpc::RpcError;
+use crate::runtime::Core;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::BTreeMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
 use std::process::{Command, ExitStatus, Stdio};
@@ -70,21 +74,61 @@ pub fn add(core: &crate::runtime::Core, m: &Machine, host: &str, port: u16) -> R
             "check that the shared login to it is up",
         ));
     }
+    if host == "127.0.0.1"
+        && local != port
+        && let Some(line) = crate::remote::folder_forward_line(core, m)
+    {
+        set_folder_ports(m, &line, &forwards, Some(master))?;
+    }
     Ok(local)
 }
 
 /// Ends the forward of `host:port` on machine `m`; returns whether there was one.
-pub fn remove(paths: &Paths, m: &Machine, host: &str, port: u16) -> Result<bool, RpcError> {
+pub fn remove(core: &Core, m: &Machine, host: &str, port: u16) -> Result<bool, RpcError> {
     let Some(host) = loopback_host(host) else { return Ok(false) };
     let _lock = FORWARDS.lock().unwrap_or_else(|p| p.into_inner());
+    let paths = &core.paths;
     let mut forwards = load_forwards(paths)?;
     let Some(i) = forwards.iter().position(|f| f.machine == m.id && f.host == host && f.port == port) else {
         return Ok(false);
     };
-    cancel(paths, m, &forwards[i])?;
-    forwards.remove(i);
+    let master = cancel(paths, m, &forwards[i])?;
+    let removed = forwards.remove(i);
+    if host == "127.0.0.1"
+        && removed.local != port
+        && let Some(line) = crate::remote::folder_forward_line(core, m)
+    {
+        set_folder_ports(m, &line, &forwards, master)?;
+    }
     save_forwards(paths, &forwards)?;
     Ok(true)
+}
+
+pub(crate) fn restore_folder_ports(paths: &Paths, m: &Machine, line: &Line) -> Result<(), RpcError> {
+    let _lock = FORWARDS.lock().unwrap_or_else(|p| p.into_inner());
+    let forwards = load_forwards(paths)?;
+    if !forwards.iter().any(|f| f.machine == m.id && f.host == "127.0.0.1" && f.local != f.port) {
+        return Ok(());
+    }
+    set_folder_ports(m, line, &forwards, master_pid(paths, &m.target)?)
+}
+
+fn set_folder_ports(m: &Machine, line: &Line, forwards: &[Forward], master: Option<u32>) -> Result<(), RpcError> {
+    let ports: BTreeMap<_, _> = forwards
+        .iter()
+        .filter(|f| Some(f.master) == master && f.machine == m.id && f.host == "127.0.0.1" && f.local != f.port)
+        .map(|f| (f.port, f.local))
+        .collect();
+    tokio::runtime::Handle::current()
+        .block_on(line.call(&m.name, "folder.forward_ports", json!({"ports": ports}), Duration::from_secs(2)))
+        .map_err(|e| {
+            RpcError::new(
+                "forward_failed",
+                format!("could not register folder forward ports on {}: {}", m.name, e.message),
+                "",
+            )
+        })?;
+    Ok(())
 }
 
 pub fn with_cancelled_forwards<T>(
@@ -107,15 +151,16 @@ pub fn with_cancelled_forwards<T>(
     forget()
 }
 
-fn cancel(paths: &Paths, m: &Machine, forward: &Forward) -> Result<(), RpcError> {
-    if master_pid(paths, &m.target)? == Some(forward.master) {
+fn cancel(paths: &Paths, m: &Machine, forward: &Forward) -> Result<Option<u32>, RpcError> {
+    let master = master_pid(paths, &m.target)?;
+    if master == Some(forward.master) {
         let (status, why) = control(paths, &m.target, "cancel", &spec(forward.local, &forward.host, forward.port))?;
         let already_gone = why.lines().any(|line| line.ends_with(": port not forwarded"));
         if !status.success() && !already_gone && master_pid(paths, &m.target)? == Some(forward.master) {
             return Err(RpcError::new("forward_failed", format!("ssh did not cancel the forward: {}", why.trim()), ""));
         }
     }
-    Ok(())
+    Ok(master)
 }
 
 fn load_forwards(paths: &Paths) -> Result<Vec<Forward>, RpcError> {

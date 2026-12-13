@@ -31,6 +31,7 @@ pub const FEATURES: &[&str] = &[
     "run_output",
     "queue",
     "held_input",
+    "folder_forward_ports",
 ];
 pub const FINISHED_LINES: usize = 1000;
 /// Terminal identity variables replaced by the core's defaults unless explicitly overridden.
@@ -53,8 +54,8 @@ use input::*;
 use machine::*;
 use put::*;
 pub use put::{begin_read, forget_puts};
+use serve::{FolderForwardPortsParams, folder_forward_ports, folder_serve, folder_stop, folder_watch};
 pub use serve::{FolderParams, ServeResult, StopServingResult, WATCH_TIMEOUT, WatchParams, WatchResult};
-use serve::{folder_serve, folder_stop, folder_watch};
 mod input;
 mod machine;
 mod waiting;
@@ -180,6 +181,9 @@ methods! { Ctx<'_>;
     "folder.watch" => folder_watch, WatchParams => WatchResult,
         "Wait for a served folder's files to change, here or on a machine (`on`): answers the folder's stamp, at once without `since`, else once the files differ from that stamp and a burst of writes has settled, or unchanged at `timeout`. A replacement at the same path changes the stamp once the folder is available again. Polls every 200 ms; hidden entries and those past the first 5,000 are not watched. A folder stopped meanwhile answers not_found.",
         errors ["invalid_params", "not_found", "io", "machine_unknown", "unavailable", "needs_update"];
+    "folder.forward_ports" => folder_forward_ports, FolderForwardPortsParams => Empty,
+        "Between cores: replace this relay's registered Host ports for served folders until the relay closes.",
+        errors ["denied", "invalid_params", "unavailable"];
     "app.register" => app_register, AppRegisterParams => Empty,
         "The host app says where it takes control calls: an absolute socket path, kept across restarts.",
         errors ["invalid_params", "io"];
