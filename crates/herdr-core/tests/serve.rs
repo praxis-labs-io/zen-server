@@ -260,28 +260,6 @@ fn a_machine_watches_its_own_folder() {
 }
 
 #[test]
-fn stopping_a_folder_ends_a_watch_during_settling_even_if_served_again() {
-    let s = Session::new();
-    s.json(&["server", "status"]);
-    let site = s.root.join("site");
-    std::fs::create_dir(&site).unwrap();
-    let params = json!({"folder": site});
-    let mut c = s.connect();
-    c.call(1, "folder.serve", params.clone());
-    let stop = std::thread::spawn({
-        let mut other = s.connect();
-        move || {
-            std::thread::sleep(std::time::Duration::from_millis(80));
-            assert_eq!(other.call(1, "folder.stop", params.clone())["result"]["stopped"], true);
-            assert!(other.call(2, "folder.serve", params)["result"]["url"].is_string());
-        }
-    });
-    let ended = c.call(2, "folder.watch", json!({"folder": site, "since": "old stamp"}));
-    stop.join().unwrap();
-    assert_eq!(ended["error"]["data"]["kind"], "not_found", "{ended}");
-}
-
-#[test]
 fn killing_the_connection_owner_closes_its_folders() {
     use std::io::{BufRead, BufReader};
     use std::process::Stdio;

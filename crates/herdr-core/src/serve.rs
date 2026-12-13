@@ -629,6 +629,33 @@ mod tests {
         assert_eq!(ask("GET /tok/a\r\n\r\n", "tok", [4000]), Ask::Bad);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn stopping_a_folder_ends_a_watch_during_settling_even_if_served_again() {
+        let dir = crate::test_tmp().join(format!("hc-watch-{}", crate::platform::random_hex()));
+        std::fs::create_dir(&dir).unwrap();
+        let canonical = dir.canonicalize().unwrap();
+        let folder = canonical.to_str().unwrap();
+        let sites = Sites::default();
+        sites.serve(folder, None).await.unwrap();
+        let root = sites.0.lock().await.sites[&canonical].root.clone();
+
+        let watch = sites.watch(folder, Some("old stamp"), Duration::from_secs(5));
+        tokio::pin!(watch);
+        tokio::select! {
+            biased;
+            result = &mut watch => panic!("the watch answered while settling: {result:?}"),
+            _ = tokio::time::sleep(WATCH_EVERY / 2) => {}
+        }
+        assert!(root.observation.lock().unwrap().last.is_some());
+
+        assert!(sites.stop(folder).await.unwrap());
+        sites.serve(folder, None).await.unwrap();
+        assert_eq!(watch.await.unwrap_err().kind, "not_found");
+
+        assert!(sites.stop(folder).await.unwrap());
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
     #[test]
     fn a_stamp_changes_with_a_file_and_skips_hidden_entries() {
         let dir = crate::test_tmp().join(format!("hc-stamp-{}", crate::platform::random_hex()));
