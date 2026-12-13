@@ -35,6 +35,7 @@ export HC_ALIAS=
 export HC_AGENT_CLI=zen
 export HC_RELEASES_URL=
 cd "$root"
+target=${CARGO_TARGET_DIR:-$root/target}
 if [ -n "$linux" ]; then
     # Zig compiles, archives and links for musl. Its own start files: Rust's self-contained ones give a duplicate `_start`.
     tools=$root/target/zig-tools/$linux
@@ -46,14 +47,14 @@ if [ -n "$linux" ]; then
     upper=$(echo "$linux" | tr 'a-z-' 'A-Z_')
     env "CC_$lower=$tools/cc" "AR_$lower=$tools/ar" "CARGO_TARGET_${upper}_LINKER=$tools/cc" \
         "CARGO_TARGET_${upper}_RUSTFLAGS=-C link-self-contained=no" \
-        cargo build --release --locked -p herdr-core --target "$linux"
+        cargo build --release --locked -p herdr-core --target-dir "$target" --target "$linux"
     mkdir -p "$out"
-    cp "target/$linux/release/herdr-core" "$out/$HC_EXECUTABLE"
+    cp "$target/$linux/release/herdr-core" "$out/$HC_EXECUTABLE"
     exit 0
 fi
-cargo build --release --locked -p herdr-core
+cargo build --release --locked -p herdr-core --target-dir "$target"
 rm -rf "$out"
 mkdir -p "$out"
-sh scripts/mac-bundle target/release/herdr-core "$out/$HC_BUNDLE_NAME.app"
+sh scripts/mac-bundle "$target/release/herdr-core" "$out/$HC_BUNDLE_NAME.app"
 APPLE_CERTIFICATE_P12= APPLE_CERTIFICATE_PASSWORD= scripts/mac-sign "$out/$HC_BUNDLE_NAME.app"
 ln -sf "$HC_BUNDLE_NAME.app/Contents/MacOS/$HC_EXECUTABLE" "$out/$HC_EXECUTABLE"
