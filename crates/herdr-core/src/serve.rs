@@ -336,7 +336,7 @@ fn content_type(file: &Path) -> &'static str {
         "css" => "text/css; charset=utf-8",
         "js" | "mjs" => "text/javascript; charset=utf-8",
         "json" | "map" => "application/json",
-        "txt" | "md" => "text/plain; charset=utf-8",
+        "txt" | "md" | "markdown" => "text/plain; charset=utf-8",
         "csv" => "text/csv; charset=utf-8",
         "xml" => "application/xml",
         "svg" => "image/svg+xml",
@@ -385,6 +385,13 @@ mod tests {
         assert_eq!(ask("GET /tok/a.json HTTP/1.1\r\n\r\n", "tok", 4000), Ask::NotFound, "no host");
         let two = "GET /tok/ HTTP/1.1\r\nHost: 127.0.0.1:4000\r\nHost: evil.example\r\n\r\n";
         assert_eq!(ask(two, "tok", 4000), Ask::NotFound, "two hosts");
+    }
+
+    #[test]
+    fn markdown_is_sent_as_text_in_either_extension() {
+        for name in ["notes.md", "notes.markdown", "NOTES.MARKDOWN"] {
+            assert_eq!(content_type(Path::new(name)), "text/plain; charset=utf-8", "{name}");
+        }
     }
 
     #[test]
