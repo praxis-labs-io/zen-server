@@ -97,19 +97,22 @@ impl Sites {
         timeout: Duration,
     ) -> Result<(String, bool), RpcError> {
         let folder = real_folder(folder)?;
-        let served = || self.0.lock().unwrap_or_else(|e| e.into_inner()).sites.contains_key(&folder);
+        let registration =
+            || self.0.lock().unwrap_or_else(|e| e.into_inner()).sites.get(&folder).map(|site| site.listener.id());
+        let not_served = || RpcError::new("not_found", format!("{} is not served", folder.display()), "");
+        let id = registration().ok_or_else(not_served)?;
         let read = || {
             let folder = folder.clone();
             async move {
-                tokio::task::spawn_blocking(move || stamp(&folder))
+                let stamp = tokio::task::spawn_blocking(move || stamp(&folder))
                     .await
-                    .map_err(|e| RpcError::new("io", e.to_string(), ""))
+                    .map_err(|e| RpcError::new("io", e.to_string(), ""))?;
+                if registration() != Some(id) {
+                    return Err(not_served());
+                }
+                Ok(stamp)
             }
         };
-        let not_served = || RpcError::new("not_found", format!("{} is not served", folder.display()), "");
-        if !served() {
-            return Err(not_served());
-        }
         let mut now = read().await?;
         let Some(since) = since else { return Ok((now, false)) };
         let deadline = tokio::time::Instant::now() + timeout;
@@ -118,9 +121,6 @@ impl Sites {
                 return Ok((now, false));
             }
             tokio::time::sleep(WATCH_EVERY).await;
-            if !served() {
-                return Err(not_served());
-            }
             now = read().await?;
         }
         let settled_by = tokio::time::Instant::now() + SETTLE_AT_MOST;
