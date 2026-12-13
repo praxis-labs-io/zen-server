@@ -74,13 +74,18 @@ pub fn add(core: &crate::runtime::Core, m: &Machine, host: &str, port: u16) -> R
             "check that the shared login to it is up",
         ));
     }
-    if host == "127.0.0.1"
-        && local != port
-        && let Some(line) = crate::remote::folder_forward_line(core, m)
-    {
-        set_folder_ports(m, &line, &forwards, Some(master))?;
+    if host == "127.0.0.1" && local != port {
+        update_folder_ports(core, m, &forwards, Some(master));
     }
     Ok(local)
+}
+
+fn update_folder_ports(core: &Core, m: &Machine, forwards: &[Forward], master: Option<u32>) {
+    if let Some(line) = crate::remote::folder_forward_line(core, m)
+        && let Err(error) = set_folder_ports(m, &line, forwards, master)
+    {
+        crate::log::line(format_args!("core: {}", error.message));
+    }
 }
 
 /// Ends the forward of `host:port` on machine `m`; returns whether there was one.
