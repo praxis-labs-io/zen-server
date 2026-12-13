@@ -75,6 +75,23 @@ fn a_machine_serves_its_own_folder() {
 }
 
 #[test]
+fn a_renamed_folder_can_be_stopped_by_its_registered_path() {
+    let s = Session::new();
+    s.json(&["server", "status"]);
+    let site = s.root.join("site");
+    std::fs::create_dir(&site).unwrap();
+    let params = json!({"folder": site});
+    let mut c = s.connect();
+    let answer = c.call(1, "folder.serve", params.clone());
+    let url = answer["result"]["url"].as_str().unwrap();
+    let authority = url.split('/').nth(2).unwrap();
+    std::fs::rename(site, s.root.join("moved")).unwrap();
+    let stopped = c.call(2, "folder.stop", params);
+    assert_eq!(stopped["result"]["stopped"], true, "{stopped}");
+    assert!(std::net::TcpStream::connect(authority).is_err());
+}
+
+#[test]
 fn a_watch_answers_once_a_burst_of_writes_settles_and_ends_with_its_folder() {
     let s = Session::new();
     let site = test_tmp().join(format!("hc-watch-{}", std::process::id()));

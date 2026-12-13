@@ -28,6 +28,7 @@ pub struct Sites(Mutex<Served>);
 #[derive(Default)]
 struct Served {
     sites: HashMap<PathBuf, Site>,
+    aliases: HashMap<PathBuf, PathBuf>,
     /// Where each folder served in this run was, so serving it again keeps its origin and a page's restored history.
     addresses: HashMap<PathBuf, (u16, String)>,
 }
@@ -50,10 +51,12 @@ impl Sites {
     /// folder already served answers its URL again. A folder stopped earlier in this run is served at its old URL
     /// again while its port is free.
     pub fn serve(&self, folder: &str) -> Result<String, RpcError> {
+        let requested = PathBuf::from(folder);
         let folder = real_folder(folder)?;
         let mut served = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(site) = served.sites.get(&folder) {
-            return Ok(site.url.clone());
+        if let Some(url) = served.sites.get(&folder).map(|site| site.url.clone()) {
+            served.aliases.insert(requested, folder);
+            return Ok(url);
         }
         let directory = crate::platform::open_folder(&folder)
             .map_err(|e| RpcError::new("io", format!("cannot open the folder to serve: {e}"), ""))?;
@@ -79,6 +82,7 @@ impl Sites {
                 tokio::spawn(answer(stream, root.clone()));
             }
         });
+        served.aliases.insert(requested, folder.clone());
         served.sites.insert(folder, Site { url: url.clone(), listener });
         Ok(url)
     }
@@ -132,10 +136,23 @@ impl Sites {
     }
 
     /// Stops serving `folder`, closing its port. False when it was not served.
-    pub fn stop(&self, folder: &str) -> Result<bool, RpcError> {
-        let folder = real_folder(folder)?;
-        let site = self.0.lock().unwrap_or_else(|e| e.into_inner()).sites.remove(&folder);
-        Ok(site.map(|s| s.listener.abort()).is_some())
+    pub async fn stop(&self, folder: &str) -> Result<bool, RpcError> {
+        let site = {
+            let mut served = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            let requested = Path::new(folder);
+            let folder = match served.aliases.get(requested) {
+                Some(folder) => folder.clone(),
+                None if served.sites.contains_key(requested) => requested.to_path_buf(),
+                None => real_folder(folder)?,
+            };
+            let site = served.sites.remove(&folder);
+            served.aliases.retain(|_, canonical| *canonical != folder);
+            site
+        };
+        let Some(site) = site else { return Ok(false) };
+        site.listener.abort();
+        let _ = site.listener.await;
+        Ok(true)
     }
 }
 

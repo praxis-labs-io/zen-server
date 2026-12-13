@@ -50,7 +50,7 @@ pub(super) async fn folder_serve(core: Ctx<'_>, p: FolderParams) -> Result<Serve
 }
 
 pub(super) async fn folder_stop(core: Ctx<'_>, p: FolderParams) -> Result<StopServingResult, RpcError> {
-    Ok(StopServingResult { stopped: core.sites.stop(&p.folder)? })
+    Ok(StopServingResult { stopped: core.sites.stop(&p.folder).await? })
 }
 
 pub(super) async fn folder_watch(core: Ctx<'_>, p: WatchParams) -> Result<WatchResult, RpcError> {
