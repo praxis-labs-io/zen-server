@@ -59,6 +59,14 @@ It may also relay `app.call` to the host app that registered a socket here, as o
 The host app decides what that terminal may reach.
 See [machines](machines.md).
 
+## Served folders
+
+`folder.serve` opens an HTTP listener on `127.0.0.1` with a random token in the first URL path segment.
+A request needs that token and a Host of `127.0.0.1` or `localhost` with the listener's port.
+It can read files within the served folder, including files reached by symlinks that stay inside it.
+Treat the URL as a read credential. Any local process with the URL can read the folder through the listener.
+`folder.stop` closes the listener and its connections.
+
 ## State and endpoints
 
 | Item | Default |
