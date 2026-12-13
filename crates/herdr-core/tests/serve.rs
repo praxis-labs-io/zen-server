@@ -353,10 +353,12 @@ fn replacing_a_served_folders_ancestor_with_a_symlink_keeps_the_other_tree_priva
     std::fs::create_dir_all(outside.join("site")).unwrap();
     std::fs::write(outside.join("site/index.html"), "private").unwrap();
     let mut c = s.connect();
-    let reply = c.call(1, "folder.serve", json!({"folder": site}));
+    let params = json!({"folder": std::fs::canonicalize(site).unwrap()});
+    let reply = c.call(1, "folder.serve", params.clone());
     let url = reply["result"]["url"].as_str().unwrap();
     let (host, token) = url.strip_prefix("http://").unwrap().split_once('/').unwrap();
     let port = host.split_once(':').unwrap().1.parse().unwrap();
+    let stamp = c.call(2, "folder.watch", params.clone())["result"]["stamp"].clone();
 
     let original = std::fs::metadata(&parent).unwrap().permissions();
     std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o111)).unwrap();
@@ -367,4 +369,7 @@ fn replacing_a_served_folders_ancestor_with_a_symlink_keeps_the_other_tree_priva
     std::fs::rename(&parent, s.root.join("moved")).unwrap();
     std::os::unix::fs::symlink(outside, parent).unwrap();
     assert_eq!(fetch(port, &format!("/{token}"), host).0, 404);
+    let watched = c.call(3, "folder.watch", json!({"folder": params["folder"], "since": stamp, "timeout": 0.25}));
+    assert_eq!(watched["result"], json!({"stamp": stamp, "changed": false}));
+    assert_eq!(c.call(4, "folder.serve", params)["result"]["url"], url);
 }

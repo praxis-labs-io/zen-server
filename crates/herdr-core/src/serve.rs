@@ -75,23 +75,32 @@ impl Sites {
     pub async fn serve(&self, folder: &str, owner: Option<&Arc<Conn>>) -> Result<String, RpcError> {
         let requested = PathBuf::from(folder);
         let path = folder.to_owned();
-        let (folder, directory) = crate::api::blocking(move || {
+        let resolved = crate::api::blocking(move || {
             let folder = real_folder(&path)?;
             let opened = crate::platform::open_folder(&folder);
             Ok((folder, opened))
         })
-        .await?;
+        .await;
         let mut served = self.0.lock().await;
         if owner.is_some_and(|conn| conn.gone.load(std::sync::atomic::Ordering::SeqCst)) {
             return Err(RpcError::new("unavailable", "the serving connection closed", ""));
         }
         let lease = owner.map(crate::remote::conn_key);
-        if let Some(site) = served.sites.get_mut(&folder) {
+        let registered = served
+            .sites
+            .contains_key(&requested)
+            .then_some(&requested)
+            .or_else(|| resolved.as_ref().ok().map(|(folder, _)| folder))
+            .cloned();
+        if let Some(folder) = registered
+            && let Some(site) = served.sites.get_mut(&folder)
+        {
             site.leases.insert(lease);
             let url = site.url.clone();
             served.aliases.insert(requested, folder);
             return Ok(url);
         }
+        let (folder, directory) = resolved?;
         directory.map_err(|e| RpcError::new("io", format!("cannot open the folder to serve: {e}"), ""))?;
         let listen = |port: u16| {
             std::net::TcpListener::bind(("127.0.0.1", port))
@@ -158,19 +167,18 @@ impl Sites {
         timeout: Duration,
     ) -> Result<(String, bool), RpcError> {
         let path = folder.to_owned();
-        let folder = match crate::api::blocking(move || real_folder(&path)).await {
+        let resolved = crate::api::blocking(move || real_folder(&path)).await;
+        let requested = Path::new(folder);
+        let served = self.0.lock().await;
+        let folder = match resolved {
+            _ if served.sites.contains_key(requested) => requested.to_path_buf(),
             Ok(folder) => folder,
-            Err(error) => self.0.lock().await.registered_folder(Path::new(folder)).cloned().ok_or(error)?,
+            Err(error) => served.registered_folder(requested).cloned().ok_or(error)?,
         };
         let not_served = || RpcError::new("not_found", format!("{} is not served", folder.display()), "");
-        let (id, root) = self
-            .0
-            .lock()
-            .await
-            .sites
-            .get(&folder)
-            .map(|site| (site.listener.id(), site.root.clone()))
-            .ok_or_else(not_served)?;
+        let (id, root) =
+            served.sites.get(&folder).map(|site| (site.listener.id(), site.root.clone())).ok_or_else(not_served)?;
+        drop(served);
         let read = || {
             let root = root.clone();
             let folder = &folder;
