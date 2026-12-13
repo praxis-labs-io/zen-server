@@ -96,6 +96,32 @@ pub fn response(id: Value, result: Result<Value, RpcError>) -> Value {
     }
 }
 
+pub fn app_response(id: Value, result: Result<Value, RpcError>) -> Value {
+    let answer = response(id.clone(), result);
+    if answer.to_string().len() <= crate::wire::MAX_PAYLOAD {
+        return answer;
+    }
+    let too_large = || Err(RpcError::new("unavailable", "the app's answer is too large to relay", ""));
+    let error = response(id, too_large());
+    if error.to_string().len() <= crate::wire::MAX_PAYLOAD { error } else { response(Value::Null, too_large()) }
+}
+
+#[cfg(test)]
+mod app_response_tests {
+    use super::*;
+
+    #[test]
+    fn app_replies_fit_in_a_frame_after_encoding() {
+        let id = json!(1);
+        let small = app_response(id.clone(), Ok(json!({"reply": "the app's answer"})));
+        assert_eq!(small["result"]["reply"], "the app's answer");
+        let text = "a line\n".repeat(crate::wire::MAX_PAYLOAD / 8 + 1);
+        let large = app_response(id.clone(), Ok(json!({"reply": text})));
+        assert_eq!(large["error"]["data"]["kind"], "unavailable");
+        assert_eq!(large["id"], id);
+    }
+}
+
 fn ref_name(schema: &Value) -> Option<&str> {
     schema.get("$ref")?.as_str()?.strip_prefix("#/$defs/")
 }

@@ -573,7 +573,9 @@ async fn handle(
     let framed = ok && method == "hello" && result.as_ref().is_ok_and(|r| r["framed"] == true);
     let stop = ok && (method == "server.stop" || method == "server.restart");
     // Requests without an id are notifications: no reply.
-    let reply = request.get("id").map(|id| rpc::response(id.clone(), result));
+    let reply = request.get("id").map(|id| {
+        if method == "app.call" { rpc::app_response(id.clone(), result) } else { rpc::response(id.clone(), result) }
+    });
     Handled { reply, framed, stop }
 }
 

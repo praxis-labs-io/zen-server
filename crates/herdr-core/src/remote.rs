@@ -558,7 +558,7 @@ async fn from_machine(core: Arc<Core>, m: Machine, line: Arc<Line>, message: Val
     if method == "app.call" {
         let result = app_call_from(&core, &m, params).await;
         if let Some(id) = message.get("id") {
-            line.message(&crate::rpc::response(id.clone(), result));
+            line.message(&crate::rpc::app_response(id.clone(), result));
         }
         return;
     }
