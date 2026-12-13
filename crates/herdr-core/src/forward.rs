@@ -92,7 +92,7 @@ fn is_loopback(host: &str) -> bool {
 /// ssh's `-L` argument: an IPv6 host goes in brackets.
 fn spec(local: u16, host: &str, port: u16) -> String {
     let host = if host.contains(':') && !host.starts_with('[') { format!("[{host}]") } else { host.into() };
-    format!("{local}:{host}:{port}")
+    format!("localhost:{local}:{host}:{port}")
 }
 
 /// `wanted` when free, else a free port the system picks.
@@ -197,9 +197,9 @@ mod tests {
 
     #[test]
     fn ssh_reads_an_ipv6_host_in_brackets() {
-        assert_eq!(spec(3000, "localhost", 3000), "3000:localhost:3000");
-        assert_eq!(spec(4100, "::1", 3000), "4100:[::1]:3000");
-        assert_eq!(spec(4100, "[::1]", 3000), "4100:[::1]:3000");
+        assert_eq!(spec(3000, "localhost", 3000), "localhost:3000:localhost:3000");
+        assert_eq!(spec(4100, "::1", 3000), "localhost:4100:[::1]:3000");
+        assert_eq!(spec(4100, "[::1]", 3000), "localhost:4100:[::1]:3000");
     }
 
     #[test]
