@@ -273,7 +273,11 @@ fn killing_the_connection_owner_closes_its_folders() {
     let (authority, mut stream) = held.expect("the owner reported a URL").expect("the port was open");
     wait_until("the owner's HTTP port closed", || std::net::TcpStream::connect(authority).is_err());
     stream.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
-    assert_eq!(stream.read(&mut [0]).unwrap(), 0, "an existing connection also closed");
+    match stream.read(&mut [0]) {
+        Ok(0) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+        other => panic!("an existing connection should close: {other:?}"),
+    }
 }
 
 #[test]
