@@ -5,9 +5,11 @@ use crate::machines::{Machine, Reach};
 use crate::paths::Paths;
 use crate::rpc::RpcError;
 use serde::{Deserialize, Serialize};
+use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// One forward this core added: the machine's `host:port`, carried by `local` here, on the login `master`.
 #[derive(Deserialize, Serialize)]
@@ -20,6 +22,7 @@ struct Forward {
 }
 
 static FORWARDS: Mutex<()> = Mutex::new(());
+const SSH_DEADLINE: Duration = Duration::from_secs(15);
 
 /// This machine's port carrying `host:port` on machine `m`. Rides the shared login, or opens one that asks
 /// nothing (keys or an agent) when none is up. Keeps `port` when it is free here, else picks a free one.
@@ -48,9 +51,8 @@ pub fn add(paths: &Paths, m: &Machine, host: &str, port: u16) -> Result<u16, Rpc
             local
         }
     };
-    let out = control(paths, &m.target, "forward", &spec(local, host, port))?;
-    if !out.status.success() {
-        let why = String::from_utf8_lossy(&out.stderr);
+    let (status, why) = control(paths, &m.target, "forward", &spec(local, host, port))?;
+    if !status.success() {
         if why.lines().any(|line| line.ends_with(": Port forwarding failed")) {
             forwards.retain(|f| !same(f));
             save_forwards(paths, &forwards)?;
@@ -74,10 +76,9 @@ pub fn remove(paths: &Paths, m: &Machine, host: &str, port: u16) -> Result<bool,
     };
     let forward = &forwards[i];
     if master_pid(paths, &m.target)? == Some(forward.master) {
-        let out = control(paths, &m.target, "cancel", &spec(forward.local, host, port))?;
-        let why = String::from_utf8_lossy(&out.stderr);
+        let (status, why) = control(paths, &m.target, "cancel", &spec(forward.local, host, port))?;
         let already_gone = why.lines().any(|line| line.ends_with(": port not forwarded"));
-        if !out.status.success() && !already_gone && master_pid(paths, &m.target)? == Some(forward.master) {
+        if !status.success() && !already_gone && master_pid(paths, &m.target)? == Some(forward.master) {
             return Err(RpcError::new("forward_failed", format!("ssh did not cancel the forward: {}", why.trim()), ""));
         }
     }
@@ -162,22 +163,19 @@ fn is_free(port: u16) -> bool {
     v6 && TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
 }
 
-fn control(paths: &Paths, target: &str, op: &str, spec: &str) -> Result<std::process::Output, RpcError> {
+fn control(paths: &Paths, target: &str, op: &str, spec: &str) -> Result<(ExitStatus, String), RpcError> {
     let mut cmd = crate::machines::ssh(paths, target, &[]);
-    cmd.args(["-O", op, "-L", spec, target]).env("LC_ALL", "C").stdin(std::process::Stdio::null());
-    cmd.output().map_err(|e| RpcError::internal(format!("cannot run ssh: {e}")))
+    cmd.args(["-O", op, "-L", spec, target]);
+    run_ssh(paths, &mut cmd, SSH_DEADLINE)
+        .map_err(|e| RpcError::new("forward_failed", format!("cannot run ssh {op}: {e}"), ""))
 }
 
 fn master_pid(paths: &Paths, target: &str) -> Result<Option<u32>, RpcError> {
     let mut cmd = crate::machines::ssh(paths, target, &[]);
-    let out = cmd
-        .args(["-O", "check", target])
-        .env("LC_ALL", "C")
-        .stdin(std::process::Stdio::null())
-        .output()
+    cmd.args(["-O", "check", target]);
+    let (status, said) = run_ssh(paths, &mut cmd, SSH_DEADLINE)
         .map_err(|e| RpcError::new("forward_failed", format!("cannot check the shared ssh login: {e}"), ""))?;
-    let said = String::from_utf8_lossy(&out.stderr);
-    if out.status.success() {
+    if status.success() {
         if let Some(pid) = pid_in(&said) {
             return Ok(Some(pid));
         }
@@ -197,19 +195,11 @@ fn pid_in(said: &str) -> Option<u32> {
 }
 
 /// A shared login with no prompt: keys or an agent. It outlives this ssh, as one from `machine login` does.
-fn open_login(paths: &crate::paths::Paths, to: Reach) -> Result<(), RpcError> {
+fn open_login(paths: &Paths, to: Reach) -> Result<(), RpcError> {
     let mut cmd = crate::machines::ssh(paths, to.target, &["BatchMode=yes", "ConnectTimeout=10", "ControlPersist=600"]);
     cmd.arg(to.target).arg("exit");
-    let said = paths.socket.with_file_name(format!("forward-{}.err", crate::platform::random_hex()));
-    let file = std::fs::File::create(&said).map_err(|e| RpcError::internal(e.to_string()))?;
-    let status = cmd
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(file)
-        .status()
+    let (status, err) = run_ssh(paths, &mut cmd, SSH_DEADLINE)
         .map_err(|e| crate::machines::unreachable(to, &format!("cannot run ssh: {e}")))?;
-    let err = std::fs::read_to_string(&said).unwrap_or_default();
-    let _ = std::fs::remove_file(&said);
     if status.success() {
         return Ok(());
     }
@@ -222,6 +212,30 @@ fn open_login(paths: &crate::paths::Paths, to: Reach) -> Result<(), RpcError> {
     }
     let why = err.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("ssh said nothing");
     Err(crate::machines::unreachable(to, why))
+}
+
+fn run_ssh(paths: &Paths, cmd: &mut Command, timeout: Duration) -> io::Result<(ExitStatus, String)> {
+    let log = paths.socket.with_file_name(format!("forward-{}.err", crate::platform::random_hex()));
+    let file = std::fs::File::options().write(true).create_new(true).open(&log)?;
+    let child = cmd.env("LC_ALL", "C").stdin(Stdio::null()).stdout(Stdio::null()).stderr(file).spawn();
+    cmd.stderr(Stdio::null());
+    let deadline = Instant::now() + timeout;
+    let status = child.and_then(|mut child| {
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Ok(status),
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                status => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(status.err().unwrap_or_else(|| io::ErrorKind::TimedOut.into()));
+                }
+            }
+        }
+    });
+    let said = std::fs::read(&log).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    let _ = std::fs::remove_file(log);
+    Ok((status?, said?))
 }
 
 #[cfg(test)]
@@ -264,6 +278,23 @@ mod tests {
     fn the_master_pid_comes_from_ssh_check() {
         assert_eq!(pid_in("Master running (pid=75139)\r\n"), Some(75139));
         assert_eq!(pid_in("Control socket connect(/x): No such file or directory"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unresponsive_ssh_command_times_out() {
+        let dir = crate::test_tmp().join(format!("hc-forward-{}", crate::platform::random_hex()));
+        std::fs::create_dir(&dir).unwrap();
+        let paths = Paths {
+            socket: dir.join("socket"),
+            holder_socket: dir.join("holder"),
+            state: dir.clone(),
+            config: dir.clone(),
+        };
+        let result = run_ssh(&paths, Command::new("sleep").arg("2"), Duration::from_millis(30));
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]
