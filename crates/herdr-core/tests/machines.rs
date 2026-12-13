@@ -529,6 +529,8 @@ fn a_linux_box_gets_the_payload_from_beside_the_app_server_with_no_download() {
         std::fs::write(path, text).unwrap();
         std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
     };
+    let mut bare = Session::new();
+    bare.bin = bare.root.join("bin/herdr-core");
     let mut s = Session::new();
     let app = s.root.join("Host.app");
     s.bin = app.join("Contents/Library/LoginItems").join(bundled_executable());
@@ -542,8 +544,6 @@ fn a_linux_box_gets_the_payload_from_beside_the_app_server_with_no_download() {
     write(&payload.join("terminfo/xterm-ghostty.terminfo"), "xterm-ghostty|test,\n\tcolors#256,\n", 0o644);
     write(&payload.join("shell-integration/bash/ghostty.bash"), "# marks", 0o644);
 
-    let mut bare = Session::new();
-    bare.bin = bare.root.join("bin/herdr-core");
     write(&bare.root.join("fakebin/uname"), "#!/bin/sh\necho Linux aarch64\n", 0o755);
     let tic = format!(
         "#!/bin/sh\necho \"$@\" > {0}/tic-args\nmkdir -p \"$3/x\"; touch \"$3/x/xterm-ghostty\"\n",
@@ -583,6 +583,31 @@ fn a_linux_box_gets_the_payload_from_beside_the_app_server_with_no_download() {
     let (_, missing) = s.err(&["--json", "machine", "update", "bare"]);
     assert_eq!(missing["error"]["kind"], "install_failed", "{missing}");
     assert!(missing["error"]["message"].as_str().unwrap().contains("linux x86_64"), "{missing}");
+}
+
+#[test]
+fn a_dev_build_installs_a_linux_box_from_the_payload_beside_its_bundle() {
+    use herdr_core::brand::{EXECUTABLE, bundled_executable};
+    let mut bare = Session::new();
+    bare.bin = bare.root.join("bin/herdr-core");
+    let mut s = Session::new();
+    s.bin = s.root.join("Server").join(bundled_executable());
+    std::fs::create_dir_all(s.bin.parent().unwrap()).unwrap();
+    std::fs::copy(BIN, &s.bin).unwrap();
+    let payload = s.root.join("Server/linux/x86_64");
+    std::fs::create_dir_all(payload.join("shell-integration")).unwrap();
+    std::fs::create_dir_all(payload.join("terminfo")).unwrap();
+    std::fs::write(payload.join("terminfo/xterm-ghostty.terminfo"), "xterm-ghostty|test,\n").unwrap();
+    std::fs::copy(BIN, payload.join(EXECUTABLE)).unwrap();
+    std::fs::create_dir_all(bare.root.join("fakebin")).unwrap();
+    let uname = bare.root.join("fakebin/uname");
+    std::fs::write(&uname, "#!/bin/sh\necho Linux x86_64\n").unwrap();
+    std::fs::set_permissions(&uname, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    s.env.push(fake_ssh(&s, &[("bare", &bare)]));
+    s.env.push(("HERDR_RELEASES_URL".into(), "http://127.0.0.1:9".into()));
+    s.json(&["machine", "add", "bare", "--install"]);
+    bare.bin = bare.root.join(".local/bin").join(EXECUTABLE);
+    assert!(bare.bin.exists(), "installed from Server/linux/x86_64");
 }
 
 #[test]

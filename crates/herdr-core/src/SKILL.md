@@ -235,7 +235,8 @@ dropped line, and change nothing there.
 `terminfo` is `~/.terminfo` once it holds a compiled `xterm-ghostty`, else
 null; terminals still get `TERM=xterm-256color`.
 A server inside a Mac app installs a Linux machine from the app's
-`Contents/Resources/linux/<arch>/`, with no download: the server and, when
+`Contents/Resources/linux/<arch>/`, or the app's dev build from `linux/<arch>/`
+beside its server's bundle, with no download: the server and, when
 the app carries them, `zen` and `ZenTerm_AgentSetup.resources/` go to
 ~/.local/bin, ghostty's `shell-integration/` to the data folder, and its
 terminfo is compiled with `tic -x -o ~/.terminfo` when tic is there. An app
