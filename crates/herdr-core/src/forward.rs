@@ -23,6 +23,8 @@ struct Forward {
     port: u16,
     local: u16,
     master: u32,
+    #[serde(default)]
+    confirmed: bool,
 }
 
 static FORWARDS: Mutex<()> = Mutex::new(());
@@ -50,18 +52,19 @@ pub fn add(core: &crate::runtime::Core, m: &Machine, host: &str, port: u16) -> R
         }
     };
     let same = |f: &Forward| f.machine == m.id && f.host == host && f.port == port;
-    let local = match forwards.iter().find(|f| same(f) && f.master == master) {
-        Some(f) => f.local,
+    let index = match forwards.iter().position(|f| same(f) && f.master == master) {
+        Some(index) => index,
         None => {
             let local = choose_port(port, is_free).ok_or_else(|| {
                 RpcError::new("forward_failed", "no free port here", "close something that listens here")
             })?;
             forwards.retain(|f| !same(f));
-            forwards.push(Forward { machine: m.id.clone(), host: host.into(), port, local, master });
+            forwards.push(Forward { machine: m.id.clone(), host: host.into(), port, local, master, confirmed: false });
             save_forwards(paths, &forwards)?;
-            local
+            forwards.len() - 1
         }
     };
+    let local = forwards[index].local;
     let (status, why) = control(paths, &m.target, "forward", &spec(local, host, port))?;
     if !status.success() {
         if why.lines().any(|line| line.ends_with(": Port forwarding failed")) {
@@ -73,6 +76,12 @@ pub fn add(core: &crate::runtime::Core, m: &Machine, host: &str, port: u16) -> R
             format!("ssh did not forward {host}:{port} on {}: {}", m.name, why.trim()),
             "check that the shared login to it is up",
         ));
+    }
+    if !forwards[index].confirmed {
+        forwards[index].confirmed = true;
+        if let Err(error) = save_forwards(paths, &forwards) {
+            crate::log::line(format_args!("core: {}", error.message));
+        }
     }
     if host == "127.0.0.1" && local != port {
         update_folder_ports(core, m, &forwards, Some(master));
@@ -118,7 +127,9 @@ pub(crate) fn restore_folder_ports(paths: &Paths, m: &Machine, line: &Line) -> R
 fn set_folder_ports(m: &Machine, line: &Line, forwards: &[Forward], master: Option<u32>) -> Result<(), RpcError> {
     let ports: BTreeMap<_, _> = forwards
         .iter()
-        .filter(|f| Some(f.master) == master && f.machine == m.id && f.host == "127.0.0.1" && f.local != f.port)
+        .filter(|f| {
+            f.confirmed && Some(f.master) == master && f.machine == m.id && f.host == "127.0.0.1" && f.local != f.port
+        })
         .map(|f| (f.port, f.local))
         .collect();
     tokio::runtime::Handle::current()
