@@ -52,6 +52,7 @@ pub fn add(core: &crate::runtime::Core, m: &Machine, host: &str, port: u16) -> R
         }
     };
     let same = |f: &Forward| f.machine == m.id && f.host == host && f.port == port;
+    let replaced_host = forwards.iter().any(|f| same(f) && f.local != port);
     let index = match forwards.iter().position(|f| same(f) && f.master == master) {
         Some(index) => index,
         None => {
@@ -83,7 +84,7 @@ pub fn add(core: &crate::runtime::Core, m: &Machine, host: &str, port: u16) -> R
             crate::log::line(format_args!("core: {}", error.message));
         }
     }
-    if host == "127.0.0.1" && local != port {
+    if host == "127.0.0.1" && (local != port || replaced_host) {
         update_folder_ports(core, m, &forwards, Some(master));
     }
     Ok(local)
