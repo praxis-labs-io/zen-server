@@ -114,6 +114,31 @@ fn a_renamed_folder_can_be_stopped_by_its_registered_path() {
 }
 
 #[test]
+fn serving_a_retargeted_alias_uses_the_new_folder() {
+    let s = Session::new();
+    s.json(&["server", "status"]);
+    let old = s.root.join("old");
+    let new = s.root.join("new");
+    let alias = s.root.join("site");
+    std::fs::create_dir(&old).unwrap();
+    std::fs::create_dir(&new).unwrap();
+    std::os::unix::fs::symlink(&old, &alias).unwrap();
+    let params = json!({"folder": alias});
+    let mut c = s.connect();
+    let original = c.call(1, "folder.serve", params.clone())["result"]["url"].clone();
+    let before = c.call(2, "folder.watch", params.clone())["result"]["stamp"].clone();
+
+    std::fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(&new, &alias).unwrap();
+    let reply = c.call(3, "folder.serve", params.clone());
+    let url = reply["result"]["url"].as_str().unwrap();
+    assert_ne!(url, original.as_str().unwrap());
+    let after = c.call(4, "folder.watch", params)["result"]["stamp"].clone();
+    assert_eq!(after, c.call(5, "folder.watch", json!({"folder": new}))["result"]["stamp"]);
+    assert_ne!(after, before);
+}
+
+#[test]
 fn a_watch_answers_once_a_burst_of_writes_settles_and_ends_with_its_folder() {
     let s = Session::new();
     let site = test_tmp().join(format!("hc-watch-{}", std::process::id()));

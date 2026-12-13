@@ -78,7 +78,6 @@ impl Sites {
             return Err(RpcError::new("unavailable", "the serving connection closed", ""));
         }
         let lease = owner.map(crate::remote::conn_key);
-        let folder = served.aliases.get(&requested).cloned().unwrap_or(folder);
         if let Some(site) = served.sites.get_mut(&folder) {
             site.leases.insert(lease);
             let url = site.url.clone();
@@ -152,16 +151,16 @@ impl Sites {
         since: Option<&str>,
         timeout: Duration,
     ) -> Result<(String, bool), RpcError> {
-        let registered = {
-            let served = self.0.lock().unwrap_or_else(|e| e.into_inner());
-            served.registered_folder(Path::new(folder)).cloned()
-        };
-        let folder = match registered {
-            Some(folder) => folder,
-            None => {
-                let path = folder.to_owned();
-                crate::api::blocking(move || real_folder(&path)).await?
-            }
+        let path = folder.to_owned();
+        let folder = match crate::api::blocking(move || real_folder(&path)).await {
+            Ok(folder) => folder,
+            Err(error) => self
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .registered_folder(Path::new(folder))
+                .cloned()
+                .ok_or(error)?,
         };
         let registration =
             || self.0.lock().unwrap_or_else(|e| e.into_inner()).sites.get(&folder).map(|site| site.listener.id());
