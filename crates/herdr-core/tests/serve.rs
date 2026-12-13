@@ -126,8 +126,10 @@ fn a_watch_answers_once_a_burst_of_writes_settles_and_ends_with_its_folder() {
     let now = c.call(3, "folder.watch", json!({"folder": folder}))["result"].clone();
     assert_eq!(now["changed"], false);
     let stamp = now["stamp"].as_str().unwrap().to_string();
-    let quiet = c.call(4, "folder.watch", json!({"folder": folder, "since": stamp, "timeout": 0.3}))["result"].clone();
+    let started = std::time::Instant::now();
+    let quiet = c.call(4, "folder.watch", json!({"folder": folder, "since": stamp, "timeout": 0.15}))["result"].clone();
     assert_eq!(quiet, json!({"stamp": stamp, "changed": false}), "nothing written");
+    assert!(started.elapsed() >= std::time::Duration::from_millis(150));
 
     let writer = {
         let site = site.clone();
@@ -193,7 +195,6 @@ fn stopping_a_folder_ends_a_watch_during_settling_even_if_served_again() {
     c.call(1, "folder.serve", params.clone());
     let stop = std::thread::spawn({
         let mut other = s.connect();
-        let params = params.clone();
         move || {
             std::thread::sleep(std::time::Duration::from_millis(80));
             assert_eq!(other.call(1, "folder.stop", params.clone())["result"]["stopped"], true);

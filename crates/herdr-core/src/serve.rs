@@ -130,10 +130,11 @@ impl Sites {
         let Some(since) = since else { return Ok((now, false)) };
         let deadline = tokio::time::Instant::now() + timeout;
         while now == since {
-            if tokio::time::Instant::now() + WATCH_EVERY > deadline {
+            let time = tokio::time::Instant::now();
+            if time >= deadline {
                 return Ok((now, false));
             }
-            tokio::time::sleep(WATCH_EVERY).await;
+            tokio::time::sleep_until((time + WATCH_EVERY).min(deadline)).await;
             now = read().await?;
         }
         let settled_by = tokio::time::Instant::now() + SETTLE_AT_MOST;
