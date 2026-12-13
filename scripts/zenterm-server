@@ -46,7 +46,7 @@ if [ -n "$linux" ]; then
     lower=$(echo "$linux" | tr '-' '_')
     upper=$(echo "$linux" | tr 'a-z-' 'A-Z_')
     env "CC_$lower=$tools/cc" "AR_$lower=$tools/ar" "CARGO_TARGET_${upper}_LINKER=$tools/cc" \
-        "CARGO_TARGET_${upper}_RUSTFLAGS=-C link-self-contained=no" \
+        "CARGO_TARGET_${upper}_RUSTFLAGS=-C link-self-contained=no -C link-arg=-Wl,--build-id=sha1" \
         cargo build --release --locked -p herdr-core --target-dir "$target" --target "$linux"
     mkdir -p "$out"
     cp "$target/$linux/release/herdr-core" "$out/$HC_EXECUTABLE"
