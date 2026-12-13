@@ -294,6 +294,10 @@ pub use windows_exec::*;
 #[cfg(windows)]
 mod windows_env;
 #[cfg(windows)]
+mod windows_files;
+#[cfg(windows)]
+pub use windows_files::*;
+#[cfg(windows)]
 mod windows_foreground;
 #[cfg(windows)]
 mod windows_session;
