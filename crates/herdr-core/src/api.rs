@@ -218,7 +218,7 @@ methods! { Ctx<'_>;
         errors ["invalid_params", "name_taken", "machine_unknown"];
     "machine.rm" => machine_rm, MachineParams => RemoveResult,
         "Forget a machine. Its terminals keep running there.",
-        errors ["machine_unknown"];
+        errors ["machine_unknown", "forward_failed"];
     "machine.forward" => machine_forward, ForwardParams => ForwardResult,
         "Carry a loopback port on a machine (`host`, `port`) to this machine's localhost, over its shared ssh login, opening one that asks nothing (keys or an agent) when none is up. Keeps the port when it is free here, else picks one. A repeat answers the same port while the login lasts; after it ends, adds the forward again.",
         errors ["invalid_params", "machine_unknown", "no_login", "needs_login", "unreachable", "forward_failed"];

@@ -39,7 +39,7 @@ fn machine(core: &Core, name: &str) -> Result<crate::machines::Machine, RpcError
 pub(super) async fn machine_forward(core: Ctx<'_>, p: ForwardParams) -> Result<ForwardResult, RpcError> {
     let m = machine(core, &p.machine)?;
     let core = Arc::clone(core.core);
-    let port = blocking(move || crate::forward::add(&core.paths, &m, &p.host, p.port)).await?;
+    let port = blocking(move || crate::forward::add(&core, &m, &p.host, p.port)).await?;
     Ok(ForwardResult { port })
 }
 

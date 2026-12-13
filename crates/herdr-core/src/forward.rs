@@ -26,9 +26,16 @@ const SSH_DEADLINE: Duration = Duration::from_secs(15);
 
 /// This machine's port carrying `host:port` on machine `m`. Rides the shared login, or opens one that asks
 /// nothing (keys or an agent) when none is up. Keeps `port` when it is free here, else picks a free one.
-pub fn add(paths: &Paths, m: &Machine, host: &str, port: u16) -> Result<u16, RpcError> {
+pub fn add(core: &crate::runtime::Core, m: &Machine, host: &str, port: u16) -> Result<u16, RpcError> {
     let host = check(m, host, port)?;
     let _lock = FORWARDS.lock().unwrap_or_else(|p| p.into_inner());
+    {
+        let state = core.lock();
+        if !state.machines.iter().any(|registered| registered.id == m.id && registered.target == m.target) {
+            return Err(crate::machines::unknown(&state.machines, &m.name));
+        }
+    }
+    let paths = &core.paths;
     let mut forwards = load_forwards(paths)?;
     let master = match master_pid(paths, &m.target)? {
         Some(pid) => pid,
@@ -74,17 +81,41 @@ pub fn remove(paths: &Paths, m: &Machine, host: &str, port: u16) -> Result<bool,
     let Some(i) = forwards.iter().position(|f| f.machine == m.id && f.host == host && f.port == port) else {
         return Ok(false);
     };
-    let forward = &forwards[i];
+    cancel(paths, m, &forwards[i])?;
+    forwards.remove(i);
+    save_forwards(paths, &forwards)?;
+    Ok(true)
+}
+
+pub fn with_cancelled_forwards<T>(
+    paths: &Paths,
+    m: &Machine,
+    forget: impl FnOnce() -> Result<T, RpcError>,
+) -> Result<T, RpcError> {
+    let _lock = FORWARDS.lock().unwrap_or_else(|p| p.into_inner());
+    if crate::platform::HAS_SHARED_SSH && !m.via {
+        let mut forwards = load_forwards(paths)?;
+        let before = forwards.len();
+        for forward in forwards.iter().filter(|f| f.machine == m.id) {
+            cancel(paths, m, forward)?;
+        }
+        forwards.retain(|f| f.machine != m.id);
+        if forwards.len() != before {
+            save_forwards(paths, &forwards)?;
+        }
+    }
+    forget()
+}
+
+fn cancel(paths: &Paths, m: &Machine, forward: &Forward) -> Result<(), RpcError> {
     if master_pid(paths, &m.target)? == Some(forward.master) {
-        let (status, why) = control(paths, &m.target, "cancel", &spec(forward.local, host, port))?;
+        let (status, why) = control(paths, &m.target, "cancel", &spec(forward.local, &forward.host, forward.port))?;
         let already_gone = why.lines().any(|line| line.ends_with(": port not forwarded"));
         if !status.success() && !already_gone && master_pid(paths, &m.target)? == Some(forward.master) {
             return Err(RpcError::new("forward_failed", format!("ssh did not cancel the forward: {}", why.trim()), ""));
         }
     }
-    forwards.remove(i);
-    save_forwards(paths, &forwards)?;
-    Ok(true)
+    Ok(())
 }
 
 fn load_forwards(paths: &Paths) -> Result<Vec<Forward>, RpcError> {

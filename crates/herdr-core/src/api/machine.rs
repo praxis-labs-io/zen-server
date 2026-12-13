@@ -129,21 +129,35 @@ pub(super) async fn machine_rename(
 }
 
 pub(super) async fn machine_rm(core: Ctx<'_>, p: MachineParams) -> Result<RemoveResult, RpcError> {
-    let mut st = core.lock();
-    let i = st
-        .machines
-        .iter()
-        .position(|m| m.name == p.machine)
-        .ok_or_else(|| crate::machines::unknown(&st.machines, &p.machine))?;
-    let gone = st.machines.remove(i);
-    let entry = crate::remote::MachineView { state: "removed".into(), ..crate::remote::view(&st, &gone) };
-    crate::remote::forget(core, &mut st, &gone.id);
-    core.machine_event(&mut st, &entry);
-    crate::machines::save(&core.paths.state, &st.machines);
-    let last_on_target = !st.machines.iter().any(|m| m.target == gone.target);
-    drop(st);
-    if last_on_target {
-        crate::machines::logout(&core.paths, gone.reach());
-    }
-    Ok(RemoveResult { removed: gone.name })
+    let m = {
+        let st = core.lock();
+        st.machines
+            .iter()
+            .find(|m| m.name == p.machine)
+            .cloned()
+            .ok_or_else(|| crate::machines::unknown(&st.machines, &p.machine))?
+    };
+    let core = Arc::clone(core.core);
+    blocking(move || {
+        let (gone, last_on_target) = crate::forward::with_cancelled_forwards(&core.paths, &m, || {
+            let mut st = core.lock();
+            let i = st
+                .machines
+                .iter()
+                .position(|current| current.id == m.id && current.target == m.target)
+                .ok_or_else(|| crate::machines::unknown(&st.machines, &p.machine))?;
+            let gone = st.machines.remove(i);
+            let entry = crate::remote::MachineView { state: "removed".into(), ..crate::remote::view(&st, &gone) };
+            crate::remote::forget(&core, &mut st, &gone.id);
+            core.machine_event(&mut st, &entry);
+            crate::machines::save(&core.paths.state, &st.machines);
+            let last_on_target = !st.machines.iter().any(|m| m.target == gone.target);
+            Ok((gone, last_on_target))
+        })?;
+        if last_on_target {
+            crate::machines::logout(&core.paths, gone.reach());
+        }
+        Ok(RemoveResult { removed: gone.name })
+    })
+    .await
 }

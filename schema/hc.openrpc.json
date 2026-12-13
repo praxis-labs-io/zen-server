@@ -5707,6 +5707,13 @@
             "kind": "machine_unknown"
           },
           "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "forward_failed"
+          },
+          "message": "forward_failed"
         }
       ],
       "name": "machine.rm",
