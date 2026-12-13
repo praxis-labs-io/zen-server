@@ -598,7 +598,14 @@ async fn app_call_from(core: &Arc<Core>, m: &Machine, mut params: Value) -> Resu
             "",
         ));
     };
-    params["caller"] = format!("{}/{caller}", m.name).into();
+    let name = core
+        .lock()
+        .machines
+        .iter()
+        .find(|current| current.id == m.id)
+        .map(|current| current.name.clone())
+        .ok_or_else(|| RpcError::new("denied", "the calling machine is no longer registered here", ""))?;
+    params["caller"] = format!("{name}/{caller}").into();
     params.as_object_mut().map(|p| p.remove("on"));
     let call = crate::api::Call { core, conn: None, plain: None };
     crate::api::dispatch(&call, "app.call", params).await

@@ -60,6 +60,18 @@ fn a_core_with_no_app_answers_unavailable() {
 }
 
 #[test]
+fn an_app_callback_uses_the_machines_current_name() {
+    let (rohan, s) = with_rohan();
+    let terminal = run(&rohan, &["sh", "-c", "sleep 100"]);
+    wait_until("connected", || s.json(&["machine", "ls"])["machines"][0]["state"] == "connected");
+    let app = host_app(&s, "{}");
+    s.json(&["machine", "rename", "rohan", "renamed"]);
+    let answer = call_back(&rohan, &s, &terminal, &json!({"cmd": "view"}));
+    assert_eq!(answer["result"]["reply"], "{}", "{answer}");
+    assert_eq!(app.join().unwrap()["caller"]["terminal"], format!("renamed/{terminal}"));
+}
+
+#[test]
 fn a_call_with_no_time_left_answers_timeout() {
     let s = Session::new();
     s.json(&["server", "status"]);
