@@ -36,17 +36,25 @@ pub const FINISHED_LINES: usize = 1000;
 /// Terminal identity variables replaced by the core's defaults unless explicitly overridden.
 pub const IDENTITY_VARS: &[&str] = &["TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "COLORTERM"];
 
+mod app;
 mod awake;
 mod doc;
+mod forward;
 mod put;
 mod run;
+mod serve;
 mod types;
+pub use app::{APP_CALL_TIMEOUT, AppCallParams, AppCallResult, AppRegisterParams, app_call_timeout, app_request};
+use app::{app_call, app_register};
 use awake::*;
 use doc::*;
+use forward::*;
 use input::*;
 use machine::*;
 use put::*;
 pub use put::{begin_read, forget_puts};
+pub use serve::{FolderParams, ServeResult, StopServingResult, WATCH_TIMEOUT, WatchParams, WatchResult};
+use serve::{folder_serve, folder_stop, folder_watch};
 mod input;
 mod machine;
 mod waiting;
@@ -163,6 +171,21 @@ methods! { Ctx<'_>;
     "file.edit" => file_edit, FileEditParams => FileResult,
         "Edit a text file here or on a machine (`on`): each `old` must be found exactly once in the file as it was, edits must not overlap; all are made or none. Written like file.write.",
         errors ["invalid_params", "edit_failed", "not_found", "not_text", "io", "machine_unknown", "unavailable", "needs_update"];
+    "folder.serve" => folder_serve, FolderParams => ServeResult,
+        "Serve a folder's files over http on 127.0.0.1 here or on a machine (`on`), so a page opened from a file has a real origin. A request must name the URL's token and a loopback Host, and reaches nothing above the folder, symlinks included; any other answers 404. Serving a folder already served answers its URL again.",
+        errors ["invalid_params", "not_found", "io", "machine_unknown", "unavailable", "needs_update"];
+    "folder.stop" => folder_stop, FolderParams => StopServingResult,
+        "Stop serving a folder here or on a machine (`on`), closing its port.",
+        errors ["invalid_params", "not_found", "machine_unknown", "unavailable", "needs_update"];
+    "folder.watch" => folder_watch, WatchParams => WatchResult,
+        "Wait for a served folder's files to change, here or on a machine (`on`): answers the folder's stamp, at once without `since`, else once the files differ from that stamp and a burst of writes has settled, or unchanged at `timeout`. Polls every 200 ms; hidden entries and those past the first 5,000 are not watched. A folder stopped meanwhile answers not_found.",
+        errors ["invalid_params", "not_found", "io", "machine_unknown", "unavailable", "needs_update"];
+    "app.register" => app_register, AppRegisterParams => Empty,
+        "The host app says where it takes control calls: an absolute socket path, kept across restarts.",
+        errors ["invalid_params", "io"];
+    "app.call" => app_call, AppCallParams => AppCallResult,
+        "Relay one request to the host app here, or on a machine or a core that dialed in (`on`), with its caller replaced by the terminal `caller` names. Answers the app's reply line as it wrote it. A call from a machine names its caller as that machine's terminal.",
+        errors ["invalid_params", "unavailable", "timeout", "machine_unknown", "needs_update"];
     "doc.get" => doc_get, DocGetParams => DocGetResult,
         "Read an opaque JSON document and its version (zero when never written). Optional on selects another machine.",
         errors ["invalid_params", "machine_unknown", "unavailable", "needs_update"];
@@ -195,7 +218,13 @@ methods! { Ctx<'_>;
         errors ["invalid_params", "name_taken", "machine_unknown"];
     "machine.rm" => machine_rm, MachineParams => RemoveResult,
         "Forget a machine. Its terminals keep running there.",
-        errors ["machine_unknown"];
+        errors ["machine_unknown", "forward_failed"];
+    "machine.forward" => machine_forward, ForwardParams => ForwardResult,
+        "Carry a loopback port on a machine (`host`, `port`) to this machine's localhost, over its shared ssh login, opening one that asks nothing (keys or an agent) when none is up. Keeps the port when it is free here, else picks one. A repeat answers the same port while the login lasts; after it ends, adds the forward again.",
+        errors ["invalid_params", "machine_unknown", "no_login", "needs_login", "unreachable", "forward_failed"];
+    "machine.unforward" => machine_unforward, ForwardParams => UnforwardResult,
+        "End the forward machine.forward added for `host` and `port` on a machine.",
+        errors ["machine_unknown", "forward_failed"];
     "rpc.discover" => rpc_discover, Empty => serde_json::Value,
         "The whole API as an OpenRPC document: every method with its params, result and errors in JSON Schema.",
         errors [];
@@ -607,7 +636,9 @@ async fn file_edit(core: Ctx<'_>, p: FileEditParams) -> Result<FileResult, RpcEr
     blocking(move || crate::files::edit(p, afar)).await
 }
 
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, RpcError> + Send + 'static) -> Result<T, RpcError> {
+pub(crate) async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, RpcError> + Send + 'static,
+) -> Result<T, RpcError> {
     tokio::task::spawn_blocking(f).await.map_err(|e| RpcError::internal(e.to_string()))?
 }
 

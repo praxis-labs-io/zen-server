@@ -61,12 +61,19 @@ pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Va
             | "doc.get"
             | "doc.set"
             | "awake.status"
+            | "folder.serve"
+            | "folder.stop"
+            | "folder.watch"
+            | "app.call"
     ) || (method == "awake.off" && params["terminal"].is_null())
     {
         let Some(on) = params["on"].as_str().map(String::from) else { return Ok(None) };
         params.as_object_mut().map(|p| p.remove("on"));
         match named(core, &st, &on)? {
-            Some(To::Peer { name, .. }) => return Err(crate::machines::unknown(&st.machines, &name)),
+            // A terminal a Mac started here shows in that Mac's app, which takes its calls back.
+            Some(To::Peer { name, .. }) if method != "app.call" => {
+                return Err(crate::machines::unknown(&st.machines, &name));
+            }
             to => to,
         }
     } else if ON_A_TERMINAL.contains(&method) && params["children"].is_null() {

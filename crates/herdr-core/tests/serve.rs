@@ -1,0 +1,207 @@
+#![cfg(unix)]
+
+mod common;
+
+use common::*;
+use serde_json::json;
+use std::io::{Read, Write};
+
+fn fetch(port: u16, target: &str, host: &str) -> (u16, String) {
+    request("GET", port, target, host)
+}
+
+fn request(method: &str, port: u16, target: &str, host: &str) -> (u16, String) {
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(stream, "{method} {target} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    let status = answer[9..12].parse().unwrap();
+    (status, answer)
+}
+
+#[test]
+fn a_served_folder_answers_through_its_token_until_stopped() {
+    let s = Session::new();
+    let dir = test_tmp().join(format!("hc-serve-{}", std::process::id()));
+    let site = dir.join("site");
+    std::fs::create_dir_all(site.join("data")).unwrap();
+    std::fs::create_dir(site.join("meeting notes")).unwrap();
+    std::fs::write(site.join("index.html"), "<h1>hi</h1>").unwrap();
+    std::fs::write(site.join("data/a.json"), r#"{"a":1}"#).unwrap();
+    std::fs::write(dir.join("secret.txt"), "secret").unwrap();
+    let folder = site.to_str().unwrap();
+
+    s.json(&["server", "status"]);
+    let mut c = s.connect();
+    let url = c.call(1, "folder.serve", json!({"folder": folder}))["result"]["url"].as_str().unwrap().to_string();
+    assert_eq!(c.call(2, "folder.serve", json!({"folder": folder}))["result"]["url"], url, "served once");
+    let rest = url.strip_prefix("http://127.0.0.1:").unwrap();
+    let (port, token) = rest.trim_end_matches('/').split_once('/').unwrap();
+    let port: u16 = port.parse().unwrap();
+    let host = format!("127.0.0.1:{port}");
+
+    let (status, answer) = fetch(port, &format!("/{token}/data/a.json"), &host);
+    assert_eq!(status, 200, "{answer}");
+    assert!(answer.contains("Content-Type: application/json") && answer.ends_with(r#"{"a":1}"#), "{answer}");
+    let (status, answer) = request("HEAD", port, &format!("/{token}/data/a.json"), &host);
+    assert_eq!(status, 200, "{answer}");
+    assert!(answer.contains("Content-Length: 7\r\n") && answer.ends_with("\r\n\r\n"), "{answer}");
+    let (status, answer) = fetch(port, &format!("/{token}/"), &format!("localhost:{port}"));
+    assert!(status == 200 && answer.contains("text/html") && answer.ends_with("<h1>hi</h1>"), "{answer}");
+    let (status, answer) = fetch(port, &format!("/{token}/meeting%20notes"), &host);
+    assert_eq!(status, 301, "{answer}");
+    assert!(answer.contains(&format!("Location: /{token}/meeting%20notes/\r\n")), "{answer}");
+    assert_eq!(fetch(port, "/data/a.json", &host).0, 404, "no token");
+    assert_eq!(fetch(port, &format!("/{token}/data/a.json"), &format!("rebound.example:{port}")).0, 404);
+    assert_eq!(fetch(port, &format!("/{token}/../secret.txt"), &host).0, 404, "above the folder");
+    assert_eq!(fetch(port, &format!("/{token}/%2e%2e/secret.txt"), &host).0, 404, "above the folder, encoded");
+
+    let mut idle = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    idle.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+    write!(idle, "GET /{token}/ HTTP/1.1\r\nHost: {host}\r\n").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let stopped = c.call(3, "folder.stop", json!({"folder": folder}));
+    assert_eq!(stopped["result"]["stopped"], true);
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err(), "its port closed");
+    let mut answer = [0; 1];
+    match idle.read(&mut answer) {
+        Ok(0) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+        other => panic!("its connections should close: {other:?}"),
+    }
+    assert_eq!(c.call(4, "folder.stop", json!({"folder": folder}))["result"]["stopped"], false);
+    let again = c.call(7, "folder.serve", json!({"folder": folder}))["result"]["url"].clone();
+    assert_eq!(again, url, "served again at the origin and token it had, so a restored page's history still loads");
+    assert_eq!(fetch(port, &format!("/{token}/data/a.json"), &host).0, 200, "served again");
+    assert_eq!(c.call(8, "folder.stop", json!({"folder": folder}))["result"]["stopped"], true);
+    let missing = c.call(5, "folder.serve", json!({"folder": dir.join("nope").to_str().unwrap()}));
+    assert_eq!(missing["error"]["data"]["kind"], "not_found");
+    assert_eq!(c.call(6, "folder.serve", json!({"folder": "site"}))["error"]["data"]["kind"], "invalid_params");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_machine_serves_its_own_folder() {
+    let remote = Session::new();
+    let mut s = Session::new();
+    s.env.push(fake_ssh(&s, &[("rohan", &remote)]));
+    s.json(&["machine", "add", "rohan"]);
+    wait_until("connected", || s.json(&["machine", "ls"])["machines"][0]["state"] == "connected");
+    let folder = remote.root.to_str().unwrap();
+    let mut c = s.connect();
+    let url = c.call(1, "folder.serve", json!({"on": "rohan", "folder": folder}))["result"]["url"].clone();
+    assert_eq!(remote.connect().call(1, "folder.serve", json!({"folder": folder}))["result"]["url"], url);
+    assert_eq!(c.call(2, "folder.stop", json!({"folder": folder}))["result"]["stopped"], false, "not served here");
+    assert_eq!(c.call(3, "folder.stop", json!({"on": "rohan", "folder": folder}))["result"]["stopped"], true);
+}
+
+#[test]
+fn a_renamed_folder_can_be_stopped_by_its_registered_path() {
+    let s = Session::new();
+    s.json(&["server", "status"]);
+    let site = s.root.join("site");
+    std::fs::create_dir(&site).unwrap();
+    let params = json!({"folder": site});
+    let mut c = s.connect();
+    let answer = c.call(1, "folder.serve", params.clone());
+    let url = answer["result"]["url"].as_str().unwrap();
+    let authority = url.split('/').nth(2).unwrap();
+    std::fs::rename(site, s.root.join("moved")).unwrap();
+    let stopped = c.call(2, "folder.stop", params);
+    assert_eq!(stopped["result"]["stopped"], true, "{stopped}");
+    assert!(std::net::TcpStream::connect(authority).is_err());
+}
+
+#[test]
+fn a_watch_answers_once_a_burst_of_writes_settles_and_ends_with_its_folder() {
+    let s = Session::new();
+    let site = test_tmp().join(format!("hc-watch-{}", std::process::id()));
+    std::fs::create_dir_all(&site).unwrap();
+    std::fs::write(site.join("index.html"), "one").unwrap();
+    let folder = site.to_str().unwrap().to_string();
+    s.json(&["server", "status"]);
+    let mut c = s.connect();
+    assert_eq!(c.call(1, "folder.watch", json!({"folder": folder}))["error"]["data"]["kind"], "not_found", "unserved");
+    c.call(2, "folder.serve", json!({"folder": folder}));
+    let now = c.call(3, "folder.watch", json!({"folder": folder}))["result"].clone();
+    assert_eq!(now["changed"], false);
+    let stamp = now["stamp"].as_str().unwrap().to_string();
+    let started = std::time::Instant::now();
+    let quiet = c.call(4, "folder.watch", json!({"folder": folder, "since": stamp, "timeout": 0.15}))["result"].clone();
+    assert_eq!(quiet, json!({"stamp": stamp, "changed": false}), "nothing written");
+    assert!(started.elapsed() >= std::time::Duration::from_millis(150));
+
+    let writer = {
+        let site = site.clone();
+        std::thread::spawn(move || {
+            for i in 0..5 {
+                std::thread::sleep(std::time::Duration::from_millis(60));
+                std::fs::write(site.join("index.html"), format!("burst {i}")).unwrap();
+            }
+        })
+    };
+    let changed = c.call(5, "folder.watch", json!({"folder": folder, "since": stamp, "timeout": 5}))["result"].clone();
+    writer.join().unwrap();
+    assert_eq!(changed["changed"], true);
+    let settled = changed["stamp"].clone();
+    let after =
+        c.call(6, "folder.watch", json!({"folder": folder, "since": settled, "timeout": 0.5}))["result"].clone();
+    assert_eq!(after["changed"], false, "the burst answered once: {after}");
+
+    let stop = {
+        let folder = folder.clone();
+        let mut other = s.connect();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            other.call(1, "folder.stop", json!({"folder": folder}));
+        })
+    };
+    let ended = c.call(7, "folder.watch", json!({"folder": folder, "since": settled, "timeout": 5}));
+    stop.join().unwrap();
+    assert_eq!(ended["error"]["data"]["kind"], "not_found", "{ended}");
+    std::fs::remove_dir_all(&site).unwrap();
+}
+
+#[test]
+fn a_machine_watches_its_own_folder() {
+    let remote = Session::new();
+    let mut s = Session::new();
+    s.env.push(fake_ssh(&s, &[("rohan", &remote)]));
+    s.json(&["machine", "add", "rohan"]);
+    wait_until("connected", || s.json(&["machine", "ls"])["machines"][0]["state"] == "connected");
+    let site = remote.root.join("site");
+    std::fs::create_dir_all(&site).unwrap();
+    let folder = site.to_str().unwrap().to_string();
+    let mut c = s.connect();
+    c.call(1, "folder.serve", json!({"on": "rohan", "folder": folder}));
+    let stamp = c.call(2, "folder.watch", json!({"on": "rohan", "folder": folder}))["result"]["stamp"].clone();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::fs::write(site.join("index.html"), "new").unwrap();
+    });
+    let changed = c.call(3, "folder.watch", json!({"on": "rohan", "folder": folder, "since": stamp, "timeout": 5}));
+    writer.join().unwrap();
+    assert_eq!(changed["result"]["changed"], true, "{changed}");
+}
+
+#[test]
+fn stopping_a_folder_ends_a_watch_during_settling_even_if_served_again() {
+    let s = Session::new();
+    s.json(&["server", "status"]);
+    let site = s.root.join("site");
+    std::fs::create_dir(&site).unwrap();
+    let params = json!({"folder": site});
+    let mut c = s.connect();
+    c.call(1, "folder.serve", params.clone());
+    let stop = std::thread::spawn({
+        let mut other = s.connect();
+        move || {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            assert_eq!(other.call(1, "folder.stop", params.clone())["result"]["stopped"], true);
+            assert!(other.call(2, "folder.serve", params)["result"]["url"].is_string());
+        }
+    });
+    let ended = c.call(2, "folder.watch", json!({"folder": site, "since": "old stamp"}));
+    stop.join().unwrap();
+    assert_eq!(ended["error"]["data"]["kind"], "not_found", "{ended}");
+}

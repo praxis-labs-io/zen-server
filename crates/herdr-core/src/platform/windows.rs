@@ -21,6 +21,8 @@ use windows_sys::Win32::System::Pipes::*;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::core::BOOL;
 
+pub const HAS_SHARED_SSH: bool = false;
+
 fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     s.encode_wide().chain(Some(0)).collect()
@@ -168,6 +170,11 @@ impl Write for &Stream {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+/// No host app takes calls on Windows.
+pub async fn call_app(_socket: &Path, _line: &str, _timeout: std::time::Duration) -> io::Result<String> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "no app takes calls on Windows"))
 }
 
 pub fn connect(path: &Path) -> io::Result<Stream> {
@@ -360,14 +367,6 @@ pub fn remove_endpoint(_: &Path) {}
 
 // --- Files -----------------------------------------------------------------
 
-/// Default homes for state and config (XDG_STATE_HOME / XDG_CONFIG_HOME win).
-pub fn data_dirs() -> (PathBuf, PathBuf) {
-    let profile = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| r"C:\".into());
-    let local = std::env::var_os("LOCALAPPDATA").map_or_else(|| profile.join(r"AppData\Local"), PathBuf::from);
-    let roaming = std::env::var_os("APPDATA").map_or_else(|| profile.join(r"AppData\Roaming"), PathBuf::from);
-    (local, roaming)
-}
-
 /// Pipes live in their own namespace; names carry the user so two users'
 /// cores never meet.
 /// Pipe names: up to 256 characters.
@@ -377,27 +376,6 @@ pub fn endpoints(_state: &Path) -> (PathBuf, String) {
     let user: String =
         std::env::var("USERNAME").unwrap_or_default().chars().filter(|c| c.is_ascii_alphanumeric()).collect();
     (PathBuf::from(r"\\.\pipe\"), format!("{}-{user}-", crate::brand::DATA_DIR))
-}
-
-pub fn private_dir(path: &Path) -> io::Result<()> {
-    if path.as_os_str().to_string_lossy().starts_with(r"\\.\pipe") {
-        return Ok(());
-    }
-    std::fs::create_dir_all(path)
-}
-
-/// A new file with the user state directory's inherited permissions.
-pub fn private_file(path: &Path) -> io::Result<File> {
-    std::fs::OpenOptions::new().write(true).create_new(true).open(path)
-}
-
-pub(crate) fn open_state_temp(path: &Path) -> io::Result<File> {
-    std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(path)
-}
-
-pub fn is_link(metadata: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
 pub fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
@@ -422,14 +400,6 @@ pub fn try_lock(file: &File) -> bool {
             &mut ov,
         ) != 0
     }
-}
-
-pub fn can_replace(_: &Path) -> bool {
-    true
-}
-
-pub fn make_executable(_: &Path) -> io::Result<()> {
-    Ok(())
 }
 
 /// The files of a release, as they sit beside herdr-core.exe.

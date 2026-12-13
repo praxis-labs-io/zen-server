@@ -1,0 +1,556 @@
+//! Folders served over http on 127.0.0.1, so a page opened from a file has a real origin.
+
+use crate::rpc::RpcError;
+use std::collections::HashMap;
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+/// A request head larger than this is refused unread.
+const MAX_HEAD: usize = 16 << 10;
+/// A connection that has not sent its whole head by then is closed.
+const HEAD_DEADLINE: Duration = Duration::from_secs(10);
+const RESPONSE_DEADLINE: Duration = Duration::from_secs(60);
+/// How often a watch reads its folder. Polling needs no watcher of each platform's own.
+const WATCH_EVERY: Duration = Duration::from_millis(200);
+/// A watch reads at most this many entries, so a folder holding a whole tree stays cheap to poll.
+const MAX_WATCHED: usize = 5_000;
+/// A folder still changing after this long answers anyway, so a file written without end still reloads.
+const SETTLE_AT_MOST: Duration = Duration::from_secs(1);
+
+/// The folders this core serves, each on a port of its own.
+#[derive(Default)]
+pub struct Sites(Mutex<Served>);
+
+#[derive(Default)]
+struct Served {
+    sites: HashMap<PathBuf, Site>,
+    aliases: HashMap<PathBuf, PathBuf>,
+    /// Where each folder served in this run was, so serving it again keeps its origin and a page's restored history.
+    addresses: HashMap<PathBuf, (u16, String)>,
+}
+
+struct Site {
+    url: String,
+    listener: tokio::task::JoinHandle<()>,
+    stop: tokio::sync::oneshot::Sender<()>,
+}
+
+/// One served folder: what a request must name to reach it.
+struct Root {
+    folder: PathBuf,
+    directory: File,
+    token: String,
+    port: u16,
+}
+
+impl Sites {
+    /// The URL that serves `folder`, ending in `/`: an absolute directory, served from its real path. Serving a
+    /// folder already served answers its URL again. A folder stopped earlier in this run is served at its old URL
+    /// again while its port is free.
+    pub async fn serve(&self, folder: &str) -> Result<String, RpcError> {
+        let requested = PathBuf::from(folder);
+        let path = folder.to_owned();
+        let (folder, directory) = crate::api::blocking(move || {
+            let folder = real_folder(&path)?;
+            let directory = crate::platform::open_folder(&folder);
+            Ok((folder, directory))
+        })
+        .await?;
+        let mut served = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(url) = served.sites.get(&folder).map(|site| site.url.clone()) {
+            served.aliases.insert(requested, folder);
+            return Ok(url);
+        }
+        let directory =
+            directory.map_err(|e| RpcError::new("io", format!("cannot open the folder to serve: {e}"), ""))?;
+        let listen = |port: u16| {
+            std::net::TcpListener::bind(("127.0.0.1", port))
+                .and_then(|l| l.set_nonblocking(true).map(|()| l))
+                .and_then(tokio::net::TcpListener::from_std)
+        };
+        let earlier = served.addresses.get(&folder).cloned();
+        let (bound, token) = match earlier.and_then(|(port, token)| listen(port).ok().map(|l| (l, token))) {
+            Some(found) => found,
+            None => (
+                listen(0).map_err(|e| RpcError::new("io", format!("cannot listen on 127.0.0.1: {e}"), ""))?,
+                crate::platform::random_hex(),
+            ),
+        };
+        let port = bound.local_addr().map_err(|e| RpcError::new("io", e.to_string(), ""))?.port();
+        served.addresses.insert(folder.clone(), (port, token.clone()));
+        let root = Arc::new(Root { folder: folder.clone(), directory, token, port });
+        let url = format!("http://127.0.0.1:{port}/{}/", root.token);
+        let (stop, mut stopped) = tokio::sync::oneshot::channel();
+        let listener = tokio::spawn(async move {
+            let mut connections = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = &mut stopped => break,
+                    _ = connections.join_next(), if !connections.is_empty() => {},
+                    accepted = bound.accept() => match accepted {
+                        Ok((stream, _)) => { connections.spawn(answer(stream, root.clone())); }
+                        Err(_) => break,
+                    },
+                }
+            }
+            drop(bound);
+            connections.shutdown().await;
+        });
+        served.aliases.insert(requested, folder.clone());
+        served.sites.insert(folder, Site { url: url.clone(), listener, stop });
+        Ok(url)
+    }
+
+    /// Waits for a served folder's files to change: the folder's stamp, and whether it differs from `since`. Without
+    /// `since` it answers at once. With it, it answers once the stamp differs and has held for one read, so a burst of
+    /// writes answers once, or unchanged at `timeout`. A folder not served, or stopped meanwhile, is `not_found`.
+    pub async fn watch(
+        &self,
+        folder: &str,
+        since: Option<&str>,
+        timeout: Duration,
+    ) -> Result<(String, bool), RpcError> {
+        let path = folder.to_owned();
+        let folder = crate::api::blocking(move || real_folder(&path)).await?;
+        let registration =
+            || self.0.lock().unwrap_or_else(|e| e.into_inner()).sites.get(&folder).map(|site| site.listener.id());
+        let not_served = || RpcError::new("not_found", format!("{} is not served", folder.display()), "");
+        let id = registration().ok_or_else(not_served)?;
+        let read = || {
+            let folder = folder.clone();
+            async move {
+                let stamp = tokio::task::spawn_blocking(move || stamp(&folder))
+                    .await
+                    .map_err(|e| RpcError::new("io", e.to_string(), ""))?;
+                if registration() != Some(id) {
+                    return Err(not_served());
+                }
+                Ok(stamp)
+            }
+        };
+        let mut now = read().await?;
+        let Some(since) = since else { return Ok((now, false)) };
+        let deadline = tokio::time::Instant::now() + timeout;
+        while now == since {
+            let time = tokio::time::Instant::now();
+            if time >= deadline {
+                return Ok((now, false));
+            }
+            tokio::time::sleep_until((time + WATCH_EVERY).min(deadline)).await;
+            now = read().await?;
+        }
+        let settled_by = tokio::time::Instant::now() + SETTLE_AT_MOST;
+        while tokio::time::Instant::now() < settled_by {
+            tokio::time::sleep(WATCH_EVERY).await;
+            let next = read().await?;
+            if next == now {
+                break;
+            }
+            now = next;
+        }
+        Ok((now, true))
+    }
+
+    /// Stops serving `folder`, closing its port. False when it was not served.
+    pub async fn stop(&self, folder: &str) -> Result<bool, RpcError> {
+        let requested = Path::new(folder);
+        let registered = {
+            let served = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            served.aliases.contains_key(requested) || served.sites.contains_key(requested)
+        };
+        let fallback = if registered {
+            None
+        } else {
+            let path = folder.to_owned();
+            Some(crate::api::blocking(move || real_folder(&path)).await)
+        };
+        let site = {
+            let mut served = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            let folder = match served.aliases.get(requested) {
+                Some(folder) => folder.clone(),
+                None if served.sites.contains_key(requested) => requested.to_path_buf(),
+                None => match fallback {
+                    Some(folder) => folder?,
+                    None => return Ok(false),
+                },
+            };
+            let site = served.sites.remove(&folder);
+            served.aliases.retain(|_, canonical| *canonical != folder);
+            site
+        };
+        let Some(site) = site else { return Ok(false) };
+        let _ = site.stop.send(());
+        let _ = site.listener.await;
+        Ok(true)
+    }
+}
+
+fn real_folder(folder: &str) -> Result<PathBuf, RpcError> {
+    if !Path::new(folder).is_absolute() {
+        return Err(RpcError::invalid_params("folder must be an absolute path"));
+    }
+    let real = std::fs::canonicalize(folder)
+        .map_err(|e| RpcError::new("not_found", format!("cannot serve {folder}: {e}"), ""))?;
+    if !real.is_dir() {
+        return Err(RpcError::new("not_found", format!("{folder} is not a folder"), ""));
+    }
+    Ok(real)
+}
+
+/// A hash of each entry below `folder`: its path, size and modified time. Hidden entries are skipped, since a
+/// repository's own folder changes on every git command, and so is everything past `MAX_WATCHED`.
+pub(crate) fn stamp(folder: &Path) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut pending = vec![folder.to_path_buf()];
+    let mut seen = 0;
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            seen += 1;
+            if seen > MAX_WATCHED {
+                return format!("{:016x}", hasher.finish());
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            let path = entry.path();
+            path.strip_prefix(folder).unwrap_or(&path).hash(&mut hasher);
+            meta.len().hash(&mut hasher);
+            meta.modified().ok().hash(&mut hasher);
+            if meta.is_dir() {
+                pending.push(path);
+            }
+        }
+    }
+    format!("{:016x}", hasher.finish())
+}
+
+/// What a request asks of a served folder, decided from its head alone.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Ask<'a> {
+    /// The file at these segments below the folder; the encoded path is used for redirects.
+    File {
+        segments: Vec<String>,
+        path: &'a str,
+        head: bool,
+    },
+    Moved(String),
+    NotFound,
+    NotAllowed,
+    Bad,
+}
+
+pub(crate) fn ask<'a>(head: &'a str, token: &str, port: u16) -> Ask<'a> {
+    let mut lines = head.split("\r\n");
+    let mut line = lines.next().unwrap_or_default().split(' ');
+    let (Some(method), Some(target), Some(version), None) = (line.next(), line.next(), line.next(), line.next()) else {
+        return Ask::Bad;
+    };
+    if !version.starts_with("HTTP/1.") || !target.starts_with('/') || target.bytes().any(|b| b.is_ascii_control()) {
+        return Ask::Bad;
+    }
+    let hosts: Vec<&str> = lines
+        .filter_map(|l| l.split_once(':'))
+        .filter(|(name, _)| name.eq_ignore_ascii_case("host"))
+        .map(|(_, value)| value.trim())
+        .collect();
+    let allowed = [format!("127.0.0.1:{port}"), format!("localhost:{port}")];
+    if hosts.len() != 1 || !allowed.iter().any(|a| a.eq_ignore_ascii_case(hosts[0])) {
+        return Ask::NotFound;
+    }
+    let head = match method {
+        "GET" => false,
+        "HEAD" => true,
+        _ => return Ask::NotAllowed,
+    };
+    let path = target.split(['?', '#']).next().unwrap_or_default();
+    let mut parts = path[1..].split('/');
+    if parts.next() != Some(token) {
+        return Ask::NotFound;
+    }
+    if path.len() == token.len() + 1 {
+        return Ask::Moved(format!("{path}/"));
+    }
+    let mut segments = Vec::new();
+    for part in parts.filter(|p| !p.is_empty()) {
+        match decoded(part) {
+            Some(s) if s != "." && s != ".." && !s.contains(['/', '\\', '\0']) => segments.push(s),
+            _ => return Ask::NotFound,
+        }
+    }
+    Ask::File { segments, path, head }
+}
+
+fn decoded(part: &str) -> Option<String> {
+    let bytes = part.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Where a decided request lands in the folder, symlinks resolved.
+enum Found {
+    File(File, &'static str),
+    /// A folder, with its index.html when it has one.
+    Folder(Option<(File, &'static str)>),
+    Missing,
+}
+
+fn find(root: &Root, segments: &[String]) -> Found {
+    let inside = |path: &Path| {
+        let real = std::fs::canonicalize(path).ok()?;
+        let relative = real.strip_prefix(&root.folder).ok()?;
+        let file = crate::platform::open_beneath(&root.directory, &root.folder, relative).ok()?;
+        let metadata = file.metadata().ok()?;
+        Some((real, file, metadata))
+    };
+    let Some((real, file, metadata)) = inside(&segments.iter().fold(root.folder.clone(), |p, s| p.join(s))) else {
+        return Found::Missing;
+    };
+    if metadata.is_file() {
+        return Found::File(file, content_type(&real));
+    }
+    if metadata.is_dir() {
+        return Found::Folder(
+            inside(&real.join("index.html"))
+                .and_then(|(path, file, metadata)| metadata.is_file().then(|| (file, content_type(&path)))),
+        );
+    }
+    Found::Missing
+}
+
+async fn answer(mut stream: TcpStream, root: Arc<Root>) {
+    let Ok(Some(head)) = tokio::time::timeout(HEAD_DEADLINE, read_head(&mut stream)).await else {
+        let _ = stream.write_all(&reply(400, "text/plain", b"bad request\n", false, &[])).await;
+        return;
+    };
+    let bytes = match ask(&head, &root.token, root.port) {
+        Ask::File { segments, path, head } => {
+            let site = root.clone();
+            let slash = path.ends_with('/');
+            let found = tokio::task::spawn_blocking(move || match find(&site, &segments) {
+                Found::Folder(_) if !slash => Some(None),
+                Found::File(file, kind) | Found::Folder(Some((file, kind))) => {
+                    let len = file.metadata().ok()?.len();
+                    Some(Some((file, kind, len)))
+                }
+                Found::Folder(None) | Found::Missing => None,
+            })
+            .await
+            .ok()
+            .flatten();
+            match found {
+                Some(Some((file, kind, len))) => {
+                    let _ = tokio::time::timeout(RESPONSE_DEADLINE, async {
+                        stream.write_all(header(200, kind, len, &[]).as_bytes()).await?;
+                        if !head {
+                            let mut file = tokio::fs::File::from_std(file).take(len);
+                            tokio::io::copy(&mut file, &mut stream).await?;
+                        }
+                        stream.shutdown().await
+                    })
+                    .await;
+                    return;
+                }
+                Some(None) => {
+                    let to = format!("{path}/");
+                    reply(301, "text/plain", b"moved\n", head, &[("Location", &to)])
+                }
+                None => reply(404, "text/plain", b"not found\n", head, &[]),
+            }
+        }
+        Ask::Moved(to) => reply(301, "text/plain", b"moved\n", false, &[("Location", &to)]),
+        Ask::NotFound => reply(404, "text/plain", b"not found\n", false, &[]),
+        Ask::NotAllowed => reply(405, "text/plain", b"method not allowed\n", false, &[("Allow", "GET, HEAD")]),
+        Ask::Bad => reply(400, "text/plain", b"bad request\n", false, &[]),
+    };
+    let _ = stream.write_all(&bytes).await;
+    let _ = stream.shutdown().await;
+}
+
+async fn read_head(stream: &mut TcpStream) -> Option<String> {
+    let mut head = Vec::new();
+    let mut chunk = [0u8; 4096];
+    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+        if head.len() > MAX_HEAD {
+            return None;
+        }
+        let n = stream.read(&mut chunk).await.ok().filter(|n| *n > 0)?;
+        head.extend_from_slice(&chunk[..n]);
+    }
+    String::from_utf8(head).ok()
+}
+
+fn reply(status: u16, kind: &str, body: &[u8], head: bool, extra: &[(&str, &str)]) -> Vec<u8> {
+    let mut out = header(status, kind, body.len() as u64, extra).into_bytes();
+    if !head {
+        out.extend_from_slice(body);
+    }
+    out
+}
+
+fn header(status: u16, kind: &str, length: u64, extra: &[(&str, &str)]) -> String {
+    let reason = match status {
+        200 => "OK",
+        301 => "Moved Permanently",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        _ => "Bad Request",
+    };
+    let mut out = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {kind}\r\nContent-Length: {length}\r\nCache-Control: no-store\r\n\
+         X-Content-Type-Options: nosniff\r\nConnection: close\r\n"
+    );
+    for (name, value) in extra {
+        out.push_str(&format!("{name}: {value}\r\n"));
+    }
+    out.push_str("\r\n");
+    out
+}
+
+fn content_type(file: &Path) -> &'static str {
+    let ext = file.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    match ext.as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "json" | "map" => "application/json",
+        "txt" | "md" | "markdown" => "text/plain; charset=utf-8",
+        "csv" => "text/csv; charset=utf-8",
+        "xml" => "application/xml",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "ico" => "image/x-icon",
+        "wasm" => "application/wasm",
+        "pdf" => "application/pdf",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn get(target: &str, host: &str) -> String {
+        format!("GET {target} HTTP/1.1\r\nHost: {host}\r\nAccept: */*\r\n\r\n")
+    }
+
+    fn file<'a>(segments: &[&str], path: &'a str) -> Ask<'a> {
+        Ask::File { segments: segments.iter().map(|s| s.to_string()).collect(), path, head: false }
+    }
+
+    #[test]
+    fn a_request_reaches_a_file_only_through_its_token_and_a_loopback_host() {
+        let host = "127.0.0.1:4000";
+        assert_eq!(ask(&get("/tok/data/a.json?x=1", host), "tok", 4000), file(&["data", "a.json"], "/tok/data/a.json"));
+        assert_eq!(ask(&get("/tok/", "LOCALHOST:4000"), "tok", 4000), file(&[], "/tok/"));
+        assert_eq!(ask(&get("/tok", host), "tok", 4000), Ask::Moved("/tok/".into()));
+        assert_eq!(ask(&get("/other/a.json", host), "tok", 4000), Ask::NotFound, "another token");
+        assert_eq!(ask(&get("/a.json", host), "tok", 4000), Ask::NotFound, "no token");
+        assert_eq!(ask(&get("/tok/a.json", "evil.example:4000"), "tok", 4000), Ask::NotFound, "rebinding");
+        assert_eq!(ask(&get("/tok/a.json", "127.0.0.1:4001"), "tok", 4000), Ask::NotFound, "another port");
+        assert_eq!(ask("GET /tok/a.json HTTP/1.1\r\n\r\n", "tok", 4000), Ask::NotFound, "no host");
+        let two = "GET /tok/ HTTP/1.1\r\nHost: 127.0.0.1:4000\r\nHost: evil.example\r\n\r\n";
+        assert_eq!(ask(two, "tok", 4000), Ask::NotFound, "two hosts");
+    }
+
+    #[test]
+    fn markdown_is_sent_as_text_in_either_extension() {
+        for name in ["notes.md", "notes.markdown", "NOTES.MARKDOWN"] {
+            assert_eq!(content_type(Path::new(name)), "text/plain; charset=utf-8", "{name}");
+        }
+    }
+
+    #[test]
+    fn a_path_never_climbs_out_of_its_folder() {
+        let host = "127.0.0.1:4000";
+        for target in ["/tok/../x", "/tok/a/%2e%2e/%2e%2e/x", "/tok/a%2fb", "/tok/a%5cb", "/tok/%00", "/tok/%zz"] {
+            assert_eq!(ask(&get(target, host), "tok", 4000), Ask::NotFound, "{target}");
+        }
+        assert_eq!(ask(&get("/tok/a%20b.html", host), "tok", 4000), file(&["a b.html"], "/tok/a%20b.html"));
+    }
+
+    #[test]
+    fn only_get_and_head_are_answered() {
+        let head = "HEAD /tok/a HTTP/1.1\r\nHost: 127.0.0.1:4000\r\n\r\n";
+        assert_eq!(ask(head, "tok", 4000), Ask::File { segments: vec!["a".into()], path: "/tok/a", head: true });
+        let post = "POST /tok/a HTTP/1.1\r\nHost: 127.0.0.1:4000\r\n\r\n";
+        assert_eq!(ask(post, "tok", 4000), Ask::NotAllowed);
+        assert_eq!(ask("GET /tok/a\r\n\r\n", "tok", 4000), Ask::Bad);
+    }
+
+    #[test]
+    fn a_stamp_changes_with_a_file_and_skips_hidden_entries() {
+        let dir = crate::test_tmp().join(format!("hc-stamp-{}", crate::platform::random_hex()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::write(dir.join("sub/a.css"), "a").unwrap();
+        let first = stamp(&dir);
+        assert_eq!(stamp(&dir), first, "unchanged");
+        std::fs::write(dir.join(".git/index"), "x").unwrap();
+        assert_eq!(stamp(&dir), first, "a hidden folder");
+        std::fs::write(dir.join("sub/a.css"), "ab").unwrap();
+        let grown = stamp(&dir);
+        assert_ne!(grown, first, "a nested file's size");
+        std::fs::write(dir.join("b.html"), "").unwrap();
+        assert_ne!(stamp(&dir), grown, "a new file");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_out_of_the_folder_is_missing() {
+        let dir = crate::test_tmp().join(format!("hc-serve-{}", crate::platform::random_hex()));
+        let site = dir.join("site");
+        std::fs::create_dir_all(site.join("sub")).unwrap();
+        std::fs::write(dir.join("secret.txt"), "secret").unwrap();
+        std::fs::write(site.join("sub/index.html"), "hi").unwrap();
+        std::os::unix::fs::symlink(dir.join("secret.txt"), site.join("link.txt")).unwrap();
+        std::os::unix::fs::symlink("sub/index.html", site.join("inside.html")).unwrap();
+        let site = std::fs::canonicalize(&site).unwrap();
+        let root = Root {
+            directory: crate::platform::open_folder(&site).unwrap(),
+            folder: site,
+            token: String::new(),
+            port: 0,
+        };
+        let at = |s: &[&str]| find(&root, &s.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert!(matches!(at(&["link.txt"]), Found::Missing), "a symlink out");
+        assert!(matches!(at(&["inside.html"]), Found::File(_, "text/html; charset=utf-8")));
+        assert!(matches!(at(&["sub"]), Found::Folder(Some((_, "text/html; charset=utf-8")))), "a folder's index");
+        assert!(matches!(at(&[]), Found::Folder(None)), "a folder without an index");
+        assert!(matches!(at(&["nope"]), Found::Missing));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

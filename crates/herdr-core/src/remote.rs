@@ -555,6 +555,13 @@ async fn from_machine(core: Arc<Core>, m: Machine, line: Arc<Line>, message: Val
         let id = st.reg.resolve(crate::addr::local(t, &core.info.id, &core.info.name).ok()?).ok()?;
         st.reg.terminals.get(&id).filter(|t| t.afar.contains(&m.id)).map(|_| id)
     });
+    if method == "app.call" {
+        let result = app_call_from(&core, &m, params).await;
+        if let Some(id) = message.get("id") {
+            line.message(&crate::rpc::app_response(id.clone(), result));
+        }
+        return;
+    }
     if method == "notes" {
         if let (Some(id), Some(text)) = (parent, params["text"].as_str()) {
             core.lock().afar_notes.entry(id).or_default().push(text.into());
@@ -580,6 +587,28 @@ async fn from_machine(core: Arc<Core>, m: Machine, line: Arc<Line>, message: Val
     if let Some(id) = message.get("id") {
         line.message(&crate::rpc::response(id.clone(), result));
     }
+}
+
+/// A machine's terminal calls the app here, which decides what that terminal may reach.
+async fn app_call_from(core: &Arc<Core>, m: &Machine, mut params: Value) -> Result<Value, RpcError> {
+    let Some(caller) = params["caller"].as_str().filter(|c| !c.contains('/')) else {
+        return Err(RpcError::new(
+            "denied",
+            format!("{} may call the app here only from one of its terminals", m.name),
+            "",
+        ));
+    };
+    let name = core
+        .lock()
+        .machines
+        .iter()
+        .find(|current| current.id == m.id)
+        .map(|current| current.name.clone())
+        .ok_or_else(|| RpcError::new("denied", "the calling machine is no longer registered here", ""))?;
+    params["caller"] = format!("{name}/{caller}").into();
+    params.as_object_mut().map(|p| p.remove("on"));
+    let call = crate::api::Call { core, conn: None, plain: None };
+    crate::api::dispatch(&call, "app.call", params).await
 }
 
 pub fn conn_key(conn: &Arc<Conn>) -> usize {
@@ -627,6 +656,9 @@ async fn line(core: &Core, m: &Machine) -> Result<Arc<Line>, RpcError> {
     }
 }
 
+/// A watch answers up to a second past its timeout while a burst settles.
+const SETTLE_ROOM: Duration = Duration::from_secs(2);
+
 /// Sends a call to `m` and returns the reply with addresses as this core sees them.
 /// How long a call there may take: `machine_timeout`, plus the wait it asks
 /// for when it waits (`wait`, a waited `run` or `send`), and template readiness.
@@ -636,6 +668,14 @@ fn deadline_for(core: &Core, method: &str, params: &Value) -> Duration {
         // Its own timeout, then the time to end everything it started.
         let secs = params["timeout"].as_f64().unwrap_or(crate::exec::DEFAULT_TIMEOUT).clamp(0.0, 600.0);
         return config.machine_timeout() + Duration::from_secs_f64(secs) + Duration::from_secs(5);
+    }
+    if method == "app.call" {
+        return config.machine_timeout()
+            + Duration::from_secs_f64(crate::api::app_call_timeout(params["timeout"].as_f64()));
+    }
+    if method == "folder.watch" {
+        let secs = params["timeout"].as_f64().unwrap_or(crate::api::WATCH_TIMEOUT).clamp(0.0, 300.0);
+        return config.machine_timeout() + Duration::from_secs_f64(secs) + SETTLE_ROOM;
     }
     let waits =
         method == "terminal.wait" || (params["wait"] == true && matches!(method, "terminal.run" | "terminal.send"));

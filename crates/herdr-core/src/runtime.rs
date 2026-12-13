@@ -48,6 +48,8 @@ pub struct Core {
     /// A hold changed: the awake check re-reads its deadlines.
     pub(crate) awake_due: Notify,
     registry_writer: RegistryWriter,
+    /// Folders served over http.
+    pub sites: crate::serve::Sites,
 }
 
 #[derive(Default)]
@@ -221,6 +223,7 @@ impl Core {
             stop: Notify::new(),
             restart: Default::default(),
             registry_writer: RegistryWriter::new(paths.state.join("terminals.json"))?,
+            sites: Default::default(),
             paths,
             state: Mutex::new(State { reg, docs, machines, peers, orphan_notices, ..Default::default() }),
             changed: Notify::new(),

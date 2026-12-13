@@ -769,15 +769,22 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("machine rename", "machine.rename"),
     ("machine rm", "machine.rm"),
 ];
-/// Methods without a command: handshake, opaque document storage, and the
-/// pieces of a put between cores.
+/// Methods without a command: handshake, opaque document storage, serving a
+/// folder to a web view, relaying to the host app, and the pieces of a put between cores.
 pub const API_ONLY: &[&str] = &[
     "hello",
+    "app.register",
+    "app.call",
     "doc.get",
     "doc.set",
     "awake.on",
     "awake.off",
     "awake.status",
+    "folder.serve",
+    "folder.stop",
+    "folder.watch",
+    "machine.forward",
+    "machine.unforward",
     "terminal.put_begin",
     "terminal.put_chunk",
     "terminal.put_finish",

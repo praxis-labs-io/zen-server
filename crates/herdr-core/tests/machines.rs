@@ -5,6 +5,75 @@ mod common;
 use common::*;
 use serde_json::json;
 
+fn with_forward_master() -> (Session, Session) {
+    let rohan = Session::new();
+    let mut s = Session::new();
+    let (_, ssh) = fake_ssh(&s, &[("rohan", &rohan)]);
+    let control = s.root.join("forward-ssh");
+    let cancelled = s.root.join("allow-cancel");
+    std::fs::write(
+        &control,
+        format!(
+            "#!/bin/sh\ncase \"$1:$2\" in\n-O:check) echo 'Master running (pid=1234)' >&2; exit 0;;\n-O:forward) exit 0;;\n-O:cancel) [ -e '{}' ] || exit 1; touch '{}'; exit 0;;\nesac\nexec '{}' \"$@\"\n",
+            cancelled.display(),
+            s.root.join("cancelled").display(),
+            ssh
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&control, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    s.env.push(("HC_SSH".into(), control.display().to_string()));
+    s.json(&["machine", "add", "rohan"]);
+    (rohan, s)
+}
+
+#[test]
+fn a_failed_forward_cancel_can_be_retried() {
+    let (_rohan, s) = with_forward_master();
+    let mut c = s.connect();
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+    let params = json!({"machine": "rohan", "host": "localhost", "port": port});
+    let added = c.call(1, "machine.forward", params.clone());
+    assert!(added["result"]["port"].is_u64(), "{added}");
+    let blocked = c.call(2, "machine.unforward", params.clone());
+    assert_eq!(blocked["error"]["data"]["kind"], "forward_failed", "{blocked}");
+    std::fs::write(s.root.join("allow-cancel"), "").unwrap();
+    assert_eq!(c.call(3, "machine.unforward", params.clone())["result"]["removed"], true);
+    assert_eq!(c.call(4, "machine.unforward", params)["result"]["removed"], false);
+}
+
+#[test]
+fn a_forward_can_be_cancelled_after_the_core_restarts() {
+    let (_rohan, s) = with_forward_master();
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+    let params = json!({"machine": "rohan", "host": "localhost", "port": port});
+    let added = s.connect().call(1, "machine.forward", params.clone());
+    assert!(added["result"]["port"].is_u64(), "{added}");
+    s.hc(&["server", "restart"]);
+    std::fs::write(s.root.join("allow-cancel"), "").unwrap();
+    let removed = s.connect().call(1, "machine.unforward", params);
+    assert_eq!(removed["result"]["removed"], true, "{removed}");
+}
+
+#[test]
+fn removing_a_machine_cancels_its_forward_without_forgetting_the_other_session() {
+    let (rohan, s) = with_forward_master();
+    s.json(&["machine", "add", "rohan", "--name", "other", "--session", "other"]);
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+    let mut c = s.connect();
+    let added = c.call(1, "machine.forward", json!({"machine": "rohan", "host": "localhost", "port": port}));
+    assert!(added["result"]["port"].is_u64(), "{added}");
+    let blocked = c.call(2, "machine.rm", json!({"machine": "rohan"}));
+    assert_eq!(blocked["error"]["data"]["kind"], "forward_failed", "{blocked}");
+    assert_eq!(s.json(&["machine", "ls"])["machines"].as_array().unwrap().len(), 2);
+    std::fs::write(s.root.join("allow-cancel"), "").unwrap();
+    s.json(&["machine", "rm", "rohan"]);
+    assert!(s.root.join("cancelled").exists());
+    assert_eq!(s.json(&["machine", "ls"])["machines"][0]["name"], "other");
+    s.json(&["machine", "rm", "other"]);
+    assert!(rohan.cmd().env("HC_SESSION", "other").args(["server", "stop"]).status().unwrap().success());
+}
+
 #[test]
 fn a_machine_is_added_renamed_kept_and_forgotten() {
     let rohan = Session::new();

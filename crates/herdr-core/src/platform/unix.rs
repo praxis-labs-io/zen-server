@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 
+pub const HAS_SHARED_SSH: bool = true;
+
 pub fn check_via(_target: &str) -> io::Result<()> {
     Ok(())
 }
@@ -41,6 +43,56 @@ pub fn can_replace(path: &Path) -> bool {
 
 pub fn connect(path: &Path) -> io::Result<Stream> {
     Stream::connect(path)
+}
+
+pub fn open_folder(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    File::options().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(path)
+}
+
+pub fn open_beneath(root: &File, _folder: &Path, relative: &Path) -> io::Result<File> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut current = root.try_clone()?;
+    let mut components = relative.components().peekable();
+    while let Some(component) = components.next() {
+        let std::path::Component::Normal(name) = component else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        let name = std::ffi::CString::new(name.as_bytes())?;
+        let mut flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+        if components.peek().is_some() {
+            flags |= libc::O_DIRECTORY;
+        }
+        let fd = unsafe { libc::openat(current.as_raw_fd(), name.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        current = unsafe { File::from_raw_fd(fd) };
+    }
+    Ok(current)
+}
+
+/// One line to the host app's socket and its one line back, without the newline.
+pub async fn call_app(socket: &Path, line: &str, timeout: std::time::Duration) -> io::Result<String> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    if timeout.is_zero() {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    tokio::time::timeout(timeout, async {
+        let mut stream = tokio::net::UnixStream::connect(socket).await?;
+        stream.write_all(line.as_bytes()).await?;
+        stream.write_all(b"\n").await?;
+        let mut reply = Vec::new();
+        let mut reader = BufReader::new(stream).take((crate::wire::MAX_PAYLOAD + 1) as u64);
+        reader.read_until(b'\n', &mut reply).await?;
+        if reply.len() > crate::wire::MAX_PAYLOAD || reply.pop() != Some(b'\n') {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "the app did not answer with a bounded line"));
+        }
+        String::from_utf8(reply)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "the app's answer is not UTF-8"))
+    })
+    .await
+    .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
 }
 
 pub fn may_autostart(_explicit: bool) -> Result<(), crate::rpc::RpcError> {
