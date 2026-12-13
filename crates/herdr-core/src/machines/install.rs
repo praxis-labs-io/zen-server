@@ -131,21 +131,34 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
         let data = crate::brand::DATA_DIR;
         let tic_failed = "tic could not compile xterm-ghostty";
         let script = format!(
-            "set -e; d=$HOME/.local/bin; s=${{XDG_DATA_HOME:-$HOME/.local/share}}/{data}; mkdir -p \"$d\" \"$s\"; \
-             t=$(mktemp -d \"$d/.install.XXXXXXXX\"); q=; cleanup() {{ rm -rf \"$t\" \"$q\"; }}; trap cleanup EXIT; \
+            "set -e; d=$HOME/.local/bin; mkdir -p \"$d\"; \
+             t=$(mktemp -d \"$d/.install.XXXXXXXX\"); cleanup() {{ rm -rf \"$t\"; }}; trap cleanup EXIT; \
              p=$t/p; mkdir \"$p\"; \
              head -c {n} > \"$t/p.tar\"; [ $(($(wc -c < \"$t/p.tar\"))) -eq {n} ] || {{ echo \"the copy arrived incomplete\" >&2; exit 3; }}; \
              tar -xf \"$t/p.tar\" -C \"$p\"; chmod 755 \"$p/{name}\"; \
              \"$p/{name}\" --version > /dev/null || {{ echo \"this server does not run there\" >&2; exit 4; }}; \
-             q=$(mktemp -d \"$s/.install.XXXXXXXX\"); cp -R \"$p/shell-integration\" \"$q/\"; \
-             rm -rf \"$s/shell-integration\"; mv \"$q/shell-integration\" \"$s/\"; \
              if command -v tic > /dev/null 2>&1; then \
              tic -x -o \"$HOME/.terminfo\" \"$p/{TERMINFO_SOURCE}\" > /dev/null 2>&1 || echo \"{tic_failed}\" >&2; fi; \
              if [ -f \"$p/{cli}\" ]; then chmod 755 \"$p/{cli}\"; \
              if [ -d \"$p/{setup}\" ]; then rm -rf \"$d/{setup}\"; mv \"$p/{setup}\" \"$d/\"; fi; \
              mv -f \"$p/{cli}\" \"$d/\"; fi; \
              mv -f \"$p/{name}\" \"$d/\"; {alias}\
-             printf \"\\000%s\\000\" \"$s\"; {session}\"$d/{name}\" --json server restart; \"$d/{name}\" --version"
+             {session}\"$d/{name}\" server restart > /dev/null; \
+             integration=$(cat << \"INSTALL_INTEGRATION\"
+set -e
+s=${{XDG_DATA_HOME:-$HOME/.local/share}}/{data}
+mkdir -p \"$s\"
+q=$(mktemp -d \"$s/.install.XXXXXXXX\")
+cleanup() {{ rm -rf \"$q\"; }}
+trap cleanup EXIT
+cp -R \"$1\" \"$q/\"
+rm -rf \"$s/shell-integration\"
+mv \"$q/shell-integration\" \"$s/\"
+printf \"\\000%s\\000\" \"$s\"
+INSTALL_INTEGRATION
+             ); \
+             {session}\"$d/{name}\" exec --timeout 15 sh -c \"$integration\" sh \"$p/shell-integration\"; \
+             {session}\"$d/{name}\" --json server status; \"$d/{name}\" --version"
         );
         let out = install_output(
             paths,
@@ -158,15 +171,33 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
             eprintln!("warning: {tic_failed} on {target}");
         }
         let stdout = String::from_utf8_lossy(&out.stdout);
-        let mut parts = stdout.splitn(3, '\0').skip(1);
-        if let (Some(expected), Some(status)) = (parts.next(), parts.next()) {
-            let facts = status.lines().next().and_then(|line| serde_json::from_str::<super::MachineFacts>(line).ok());
-            if facts.and_then(|facts| facts.integration).as_deref() != Some(expected) {
-                eprintln!("warning: the restarted server on {target} did not report shell integration at {expected}");
-            }
+        let mut parts = stdout.split('\0').skip(1);
+        let expected = parts.next();
+        let status = parts.next().and_then(|rest| rest.lines().next());
+        let failure = |why| {
+            RpcError::new(
+                "install_failed",
+                format!("on {target}: {why}"),
+                "check the server on the target before retrying",
+            )
+        };
+        let status: serde_json::Value = status
+            .and_then(|line| serde_json::from_str(line).ok())
+            .ok_or_else(|| failure("cannot read the restarted server's status"))?;
+        if expected.is_none() || status["integration"].as_str() != expected {
+            return Err(failure("the restarted server did not report the installed shell integration"));
         }
         let version = last_line(&out.stdout);
-        let setup_failed = if has_cli { agent_setup(paths, to) } else { Vec::new() };
+        let running =
+            status["version"].as_str().ok_or_else(|| failure("the restarted server did not report a version"))?;
+        let running = match status["build"].as_str() {
+            Some(build) => format!("hc {running} (build {build})"),
+            None => format!("hc {running}"),
+        };
+        if running != version {
+            return Err(failure("the restarted server is running a different build from the installed file"));
+        }
+        let setup_failed = if has_cli { agent_setup(paths, to, &session) } else { Vec::new() };
         return Ok(Installed { version, setup_failed });
     }
     // Same OS and CPU: this very hc. Else this version's released build for it.
@@ -234,15 +265,20 @@ impl From<String> for Installed {
 
 const SETUP_AGENTS: [&str; 2] = ["claude", "pi"];
 const SETUP_LIMIT: Duration = Duration::from_secs(15);
+const SETUP_EXEC_LIMIT: Duration = Duration::from_secs(10);
 
-fn agent_setup(paths: &crate::paths::Paths, to: Reach) -> Vec<String> {
+fn agent_setup(paths: &crate::paths::Paths, to: Reach, session: &str) -> Vec<String> {
     let name = crate::brand::AGENT_CLI;
+    let server = crate::brand::EXECUTABLE;
+    let seconds = SETUP_EXEC_LIMIT.as_secs();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
     SETUP_AGENTS
         .into_iter()
         .filter_map(|agent| {
             let output = runtime.as_ref().map_err(ToString::to_string).and_then(|runtime| {
-                let command = format!("sh -c 'exec \"$HOME/.local/bin/{name}\" setup {agent} --keep-edits'");
+                let command = format!(
+                    "sh -c '{session}exec \"$HOME/.local/bin/{server}\" exec --timeout {seconds} \"$HOME/.local/bin/{name}\" setup {agent} --keep-edits'"
+                );
                 let cmd =
                     to.command(paths, &["BatchMode=yes", "ConnectTimeout=10"], &command).map_err(|e| e.message)?;
                 runtime.block_on(setup_output(cmd, SETUP_LIMIT))

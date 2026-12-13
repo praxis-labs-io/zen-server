@@ -241,7 +241,7 @@ get `TERM=xterm-256color`.
 A server inside a Mac app installs a Linux machine from the app's
 `Contents/Resources/linux/<arch>/`, or the app's dev build from `linux/<arch>/`
 beside its server's bundle, with no download. The installer copies the server to ~/.local/bin
-and ghostty's `shell-integration/` to the data folder. It compiles terminfo
+and ghostty's `shell-integration/` to the running server's data folder. It compiles terminfo
 with `tic -x -o ~/.terminfo` when tic is there. An app with no payload for
 that CPU fails with `install_failed` naming the platform.
 When the payload carries `zen.gz`, the Mac expands it before sending the
@@ -250,7 +250,8 @@ file. The installer puts the executable `zen` and any
 `ZenTerm_AgentSetup.bundle/` in ~/.local/bin, then runs `zen setup claude --keep-edits`
 and `zen setup pi --keep-edits` there. Setup installs missing parts, refreshes
 outdated parts, and prints why it skips edited, newer, or current parts.
-The installer waits up to 15 seconds per agent. A setup failure or timeout
+The Linux server ends setup after 10 seconds per agent. The installer waits
+up to 15 seconds per agent for the result. A setup failure or timeout
 prints a warning and appears in the result's `setup_failed`. The install stands.
 
 `hc machine ls` lists configured machines; see

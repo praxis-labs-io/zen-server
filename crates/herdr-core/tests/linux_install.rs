@@ -164,6 +164,30 @@ fn a_dev_build_installs_its_server_without_a_compressed_agent_cli() {
 }
 
 #[test]
+fn linux_install_uses_the_running_servers_data_directory_and_checks_its_build() {
+    use herdr_core::brand::{DATA_DIR, EXECUTABLE};
+    let (mut bare, s, payload) = dev_linux_install();
+    let executable = payload.join(EXECUTABLE);
+    let bin = BIN.replace('\'', "'\\''");
+    let server = format!(
+        "#!/bin/sh\nif [ \"$*\" = 'server restart' ]; then export XDG_DATA_HOME=\"$HOME/served-data\"; fi\n\
+         if [ \"$1\" = --version ] && [ -e \"$HOME/other-build\" ]; then echo 'hc 0.0.1 (build other)'; exit 0; fi\n\
+         exec '{bin}' \"$@\"\n"
+    );
+    write(&executable, server, 0o755);
+    let added = s.json(&["machine", "add", "bare", "--install"]);
+    bare.bin = bare.root.join(".local/bin").join(EXECUTABLE);
+    let served_data = bare.root.join("served-data").join(DATA_DIR);
+    assert_eq!(added["integration"], json!(served_data), "{added}");
+    assert!(served_data.join("shell-integration").is_dir());
+
+    std::fs::write(bare.root.join("other-build"), []).unwrap();
+    let (_, err) = s.err(&["--json", "machine", "update", "bare"]);
+    assert_eq!(err["error"]["kind"], "install_failed", "{err}");
+    assert!(err["error"]["message"].as_str().unwrap().contains("running a different build"), "{err}");
+}
+
+#[test]
 fn a_corrupt_or_truncated_agent_cli_fails_before_the_payload_is_sent() {
     use herdr_core::brand::{AGENT_CLI, EXECUTABLE};
     let (mut bare, s, payload) = dev_linux_install();
