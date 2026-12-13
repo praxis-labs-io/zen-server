@@ -1,0 +1,322 @@
+use super::*;
+use crate::holder_proto::Exit;
+use serde_json::json;
+
+#[test]
+fn a_note_is_one_message_with_or_without_bracketed_paste() {
+    assert_eq!(note_paste("a\nb", false), b"a\nb");
+    assert_eq!(note_paste("a\nb", true), b"\x1b[200~a\nb\x1b[201~");
+}
+use crate::terminals::{NewTerminal, Registry};
+
+#[test]
+fn notes_say_what_happened_and_where_to_look() {
+    let mut r = Registry::default();
+    let id = r
+        .create(NewTerminal { name: Some("reviewer".into()), argv: vec!["x".into()], ..Default::default() }, 0)
+        .unwrap();
+    let t = r.terminals.get_mut(&id).unwrap();
+    t.turn = 2;
+    t.status = Some(crate::status::Status {
+        state: "done".into(),
+        kind: None,
+        progress: None,
+        app: String::new(),
+        title: String::new(),
+        msg: String::new(),
+    });
+    assert_eq!(note(Cli::Hc, t, "t1", &[]), "<hc>t1 reviewer stopped (done). Read: hc read t1</hc>");
+    t.status.as_mut().unwrap().state = "working".into();
+    assert_eq!(
+        note(Cli::Hc, t, "t1", &[]),
+        "<hc>t1 reviewer stopped. Read: hc read t1</hc>",
+        "a stop it started a new turn after is still a stop"
+    );
+    t.working_again = Some(1);
+    assert_eq!(note(Cli::Hc, t, "t1", &[]), "<hc>t1 reviewer is working again. Wait: hc wait t1</hc>");
+    t.working_again = None;
+    t.status.as_mut().unwrap().state = "blocked".into();
+    t.status.as_mut().unwrap().kind = Some("permission".into());
+    assert_eq!(note(Cli::Hc, t, "t1", &[]), "<hc>t1 reviewer is blocked (permission). See: hc read t1</hc>");
+    t.status.as_mut().unwrap().state = "error".into();
+    t.status.as_mut().unwrap().msg = format!("rate limited\n{}", "x".repeat(500));
+    assert_eq!(
+        note(Cli::Hc, t, "t1", &[]),
+        "<hc>t1 reviewer hit an error: rate limited. See: hc read t1</hc>",
+        "its first line"
+    );
+    t.status.as_mut().unwrap().msg.clear();
+    assert_eq!(note(Cli::Hc, t, "t1", &[]), "<hc>t1 reviewer hit an error. See: hc read t1</hc>");
+    r.finish(id, Some(3), None, "exited", 1);
+    assert_eq!(
+        note(Cli::Hc, &r.terminals[&id], "rohan/t1", &[]),
+        "<hc>rohan/t1 reviewer exited (exit 3). Read: hc read rohan/t1</hc>"
+    );
+    let last = last_lines("a\n\n  \nb\x1b[201~\tc\n");
+    assert_eq!(last, ["a", "b[201~\tc"], "blanks and control characters dropped");
+    assert_eq!(
+        note(Cli::Hc, &r.terminals[&id], "t1", &last),
+        "<hc>t1 reviewer exited (exit 3). Last lines:\na\nb[201~\tc\nRead: hc read t1</hc>"
+    );
+}
+
+#[test]
+fn a_zenterm_build_names_zen_in_tags_and_notes() {
+    let mut r = Registry::default();
+    let id = r
+        .create(NewTerminal { name: Some("reviewer".into()), argv: vec!["x".into()], ..Default::default() }, 0)
+        .unwrap();
+    r.finish(id, Some(3), None, "exited", 1);
+    assert_eq!(
+        Cli::Zen.envelope("t7 lead", Some("t7"), "hi"),
+        "<zen from=\"t7 lead\" reply=\"zen pane send --pane t7 --enter\">hi</zen>"
+    );
+    assert_eq!(Cli::Zen.envelope("rohan/t7", None, "hi"), "<zen from=\"rohan/t7\">hi</zen>");
+    assert_eq!(
+        Cli::Hc.envelope("t7 lead", Some("t7"), "hi"),
+        "<hc from=\"t7 lead\" reach=\"hc send t7 when done or stuck\">hi</hc>",
+        "an upstream build keeps hc's words"
+    );
+    assert_eq!(Cli::Hc.envelope("t7", None, "hi"), "<hc from=\"t7\">hi</hc>");
+    assert!(Cli::Zen.answers(false), "every zen tag says how to answer, as the app's did");
+    assert!(!Cli::Hc.answers(false) && Cli::Hc.answers(true), "hc says it on a worker's first message");
+}
+
+fn status(state: &str, kind: Option<&str>) -> Option<crate::status::Status> {
+    Some(crate::status::Status {
+        state: state.into(),
+        kind: kind.map(Into::into),
+        progress: None,
+        app: String::new(),
+        title: String::new(),
+        msg: "boom".into(),
+    })
+}
+
+#[test]
+fn a_zenterm_build_words_notes_as_the_app_does_and_names_a_pane_by_its_number() {
+    let mut r = Registry::default();
+    let labels = [("zen.pane", "2740"), ("zen.name", "zen-1181")].map(|(k, v)| (k.into(), v.into())).into();
+    let id = r.create(NewTerminal { labels, argv: vec!["x".into()], ..Default::default() }, 0).unwrap();
+    let t = r.terminals.get_mut(&id).unwrap();
+    let says =
+        |text: &str| format!("<zen from=\"2740 zen-1181\" reply=\"zen pane send --pane 2740 --enter\">{text}</zen>");
+    let cases = [
+        ("idle", None, "zen-1181 stopped (idle): read it with zen pane read --pane 2740"),
+        ("error", None, "zen-1181 stopped (error): read it with zen pane read --pane 2740"),
+        ("working", None, "zen-1181 stopped: read it with zen pane read --pane 2740"),
+        (
+            "blocked",
+            Some("question"),
+            "zen-1181 is asking a question: read it with zen pane read --pane 2740 and answer it, \
+             or ask the user when it is a product or scope call",
+        ),
+        ("blocked", Some("permission"), "zen-1181 is blocked on a permission prompt; that decision is the user's"),
+        ("blocked", Some("auth"), "zen-1181 is blocked on a login; that decision is the user's"),
+        ("blocked", None, "zen-1181 is blocked; that decision is the user's"),
+    ];
+    for (state, kind, text) in cases {
+        t.status = status(state, kind);
+        assert_eq!(note(Cli::Zen, t, "t1", &[]), says(text), "{state} {kind:?}");
+    }
+    t.status = status("working", None);
+    t.working_again = Some(1);
+    assert_eq!(note(Cli::Zen, t, "t1", &[]), says("zen-1181 is working again; wait on it with zen wait 2740"));
+    t.working_again = None;
+    t.status = None;
+    assert_eq!(note(Cli::Zen, t, "t1", &[]), says("zen-1181 stopped: read it with zen pane read --pane 2740"));
+    assert_eq!(
+        note(Cli::Zen, t, "rohan/t1", &[]),
+        "<zen from=\"rohan/t1 zen-1181\" reply=\"zen pane send --pane rohan/t1 --enter\">zen-1181 stopped: \
+         read it with zen pane read --pane rohan/t1</zen>",
+        "the number is this Mac's app's: from another machine, the address"
+    );
+    t.labels.insert("zen.name".into(), "a\"<b>&".into());
+    assert!(note(Cli::Zen, t, "t1", &[]).starts_with(
+        "<zen from=\"2740 a&quot;&lt;b&gt;&amp;\" reply=\"zen pane send --pane 2740 --enter\">a&quot;&lt;b&gt;&amp; stopped"
+    ));
+    for not_a_pane in ["", "abc", "0", "+5", "007", "-1"] {
+        t.labels.insert("zen.pane".into(), not_a_pane.into());
+        assert!(
+            note(Cli::Zen, t, "t1", &[]).contains("reply=\"zen pane send --pane t1 --enter\""),
+            "{not_a_pane:?} is no app pane: the address"
+        );
+    }
+    t.labels.clear();
+    assert_eq!(
+        note(Cli::Zen, t, "t1", &[]),
+        "<zen from=\"t1\" reply=\"zen pane send --pane t1 --enter\">pane t1 stopped: read it with zen pane read --pane t1</zen>",
+        "no pane: the address, which zen takes once it talks to this server"
+    );
+    r.finish(id, Some(3), None, "exited", 1);
+    let t = &r.terminals[&id];
+    let exit = "<zen from=\"t1\" reply=\"zen pane send --pane t1 --enter\">pane t1 exited with code 3";
+    assert_eq!(note(Cli::Zen, t, "t1", &[]), format!("{exit}</zen>"));
+    assert_eq!(note(Cli::Zen, t, "t1", &["a".into(), "b".into()]), format!("{exit}, last lines:\na\nb</zen>"));
+    let mut r = Registry::default();
+    let id = r.create(NewTerminal { argv: vec!["x".into()], ..Default::default() }, 0).unwrap();
+    r.finish(id, None, Some(9), "exited", 1);
+    assert!(note(Cli::Zen, &r.terminals[&id], "t1", &[]).ends_with(">pane t1 exited</zen>"));
+}
+
+#[test]
+fn a_child_the_user_ended_says_so_in_both_clis() {
+    let mut r = Registry::default();
+    let id =
+        r.create(NewTerminal { name: Some("app".into()), argv: vec!["x".into()], ..Default::default() }, 0).unwrap();
+    r.finish(id, Some(0), None, "exited", 1);
+    let t = r.terminals.get_mut(&id).unwrap();
+    let zen = |t: &Terminal| note(Cli::Zen, t, "t1", &["bye".into()]);
+    t.ended_by_user = Some(UserEnd::Quit);
+    assert!(zen(t).ends_with(">app exited with code 0 after the user quit it, last lines:\nbye</zen>"));
+    assert_eq!(note(Cli::Hc, t, "t1", &[]), "<hc>t1 app exited (exit 0, the user quit it). Read: hc read t1</hc>");
+    t.ended_by_user = Some(UserEnd::Close);
+    (t.exit_code, t.signal) = (None, Some(1));
+    assert!(zen(t).ends_with(">app ended when the user closed its pane, last lines:\nbye</zen>"));
+    assert_eq!(note(Cli::Hc, t, "t1", &[]), "<hc>t1 app exited (killed, the user closed it). Read: hc read t1</hc>");
+}
+
+fn parent_and_child() -> (std::sync::Arc<Core>, std::path::PathBuf, u32) {
+    let (core, root) = crate::runtime::tests::test_core();
+    let (child, _) = crate::runtime::tests::fake_terminal(&core);
+    let mut st = core.lock();
+    let parent = st.reg.create(NewTerminal { argv: vec!["sh".into()], ..Default::default() }, now_ms()).unwrap();
+    let t = st.reg.terminals.get_mut(&child).unwrap();
+    (t.parent, t.notify) = (Some(crate::terminals::address(parent)), true);
+    drop(st);
+    (core, root, child)
+}
+
+async fn call(core: &std::sync::Arc<Core>, method: &str, params: serde_json::Value) -> serde_json::Value {
+    let call = crate::api::Call { core, conn: None, plain: None };
+    crate::api::dispatch(&call, method, params).await.unwrap()
+}
+
+async fn end(
+    core: &std::sync::Arc<Core>,
+    child: u32,
+    method: &str,
+    mut params: serde_json::Value,
+    exit: impl std::future::Future<Output = Exit>,
+) -> Terminal {
+    params["terminal"] = crate::terminals::address(child).into();
+    let call = crate::api::Call { core, conn: None, plain: None };
+    let ending = async {
+        let exit = exit.await;
+        core.finish(&mut core.lock(), child, exit);
+    };
+    let (answer, ()) = tokio::join!(crate::api::dispatch(&call, method, params), ending);
+    answer.unwrap();
+    core.lock().reg.terminals[&child].clone()
+}
+
+async fn killed() -> Exit {
+    Exit { code: None, signal: Some(1) }
+}
+
+async fn quit_exit() -> Exit {
+    Exit { code: Some(0), signal: None }
+}
+
+#[tokio::test]
+async fn a_person_closing_a_child_tells_its_parent_and_its_parent_closing_it_tells_nothing() {
+    let (core, root, child) = parent_and_child();
+    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    core.subscribe(&mut core.lock(), Default::default(), crate::events::Sink::Waiter(tx));
+    let t = end(&core, child, "terminal.kill", json!({"by_user": true}), killed()).await;
+    assert_eq!(t.ended_by_user, Some(UserEnd::Close));
+    assert!(note(Cli::Zen, &t, "t2", &[]).ends_with("ended when the user closed its pane</zen>"));
+    assert!(t.seen < t.news, "news to its parent");
+    let finished = std::iter::from_fn(|| events.try_recv().ok()).find(|e| e["type"] == "finished").unwrap();
+    assert_eq!(finished["data"]["ended_by_user"], "close", "{finished}");
+    assert_eq!(call(&core, "terminal.get", json!({"terminal": t.address})).await["ended_by_user"], "close");
+    assert_eq!(core.wait_result(child, true, "exit", None).ended_by_user, Some(UserEnd::Close));
+    drop(core);
+    crate::runtime::tests::remove_root(&root);
+
+    let (core, root, child) = parent_and_child();
+    let parent = core.lock().reg.terminals[&child].parent.clone();
+    let t = end(&core, child, "terminal.kill", json!({"caller": parent}), killed()).await;
+    assert_eq!((t.ended_by_user, t.seen), (None, t.news), "its parent ended it: no note");
+    assert_eq!(call(&core, "terminal.get", json!({"terminal": t.address})).await.get("ended_by_user").cloned(), None);
+    drop(core);
+    crate::runtime::tests::remove_root(&root);
+}
+
+#[tokio::test]
+async fn a_quit_counts_for_an_exit_within_ten_seconds_after_it() {
+    let (core, root, child) = parent_and_child();
+    let quit = json!({"terminal": crate::terminals::address(child)});
+    call(&core, "terminal.user_quit", quit.clone()).await;
+    assert_eq!(core.lock().ending_by_user[&child].0, UserEnd::Quit);
+    let t = end(&core, child, "terminal.get", json!({}), quit_exit()).await;
+    assert_eq!(t.ended_by_user, Some(UserEnd::Quit));
+    assert!(note(Cli::Zen, &t, "t2", &[]).ends_with("exited with code 0 after the user quit it</zen>"));
+    assert_eq!(core.wait_result(child, true, "exit", None).ended_by_user, Some(UserEnd::Quit));
+    let again = crate::api::Call { core: &core, conn: None, plain: None };
+    let refused = crate::api::dispatch(&again, "terminal.user_quit", quit).await.unwrap_err();
+    assert_eq!(refused.kind, "finished", "{refused:?}");
+    drop(core);
+    crate::runtime::tests::remove_root(&root);
+
+    let (core, root, child) = parent_and_child();
+    call(&core, "terminal.user_quit", json!({"terminal": crate::terminals::address(child)})).await;
+    core.lock().ending_by_user.get_mut(&child).unwrap().1 -= crate::terminals::QUIT_WINDOW + Duration::from_millis(1);
+    let t = end(&core, child, "terminal.get", json!({}), quit_exit()).await;
+    assert_eq!(t.ended_by_user, None, "the quit was more than ten seconds before");
+    assert!(note(Cli::Zen, &t, "t2", &[]).ends_with("exited with code 0</zen>"));
+    drop(core);
+    crate::runtime::tests::remove_root(&root);
+}
+
+#[tokio::test]
+async fn a_close_wins_over_a_quit_and_a_restart_forgets_a_quit() {
+    let (core, root, child) = parent_and_child();
+    let address = json!({"terminal": crate::terminals::address(child)});
+    let quit_while_closing = async {
+        call(&core, "terminal.user_quit", address.clone()).await;
+        Exit { code: Some(0), signal: None }
+    };
+    let close = json!({"by_user": true});
+    let t = end(&core, child, "terminal.kill", close, quit_while_closing).await;
+    assert_eq!(t.ended_by_user, Some(UserEnd::Close));
+    drop(core);
+    crate::runtime::tests::remove_root(&root);
+
+    let (core, root, child) = parent_and_child();
+    core.lock().reg.terminals.get_mut(&child).unwrap().keep = true;
+    call(&core, "terminal.user_quit", address).await;
+    core.record_finish(&mut core.lock(), child, Exit { code: None, signal: None }, "holder_lost");
+    assert!(core.lock().reg.terminals[&child].is_live(), "kept: waiting for a new shell");
+    let t = end(&core, child, "terminal.get", json!({}), quit_exit()).await;
+    assert_eq!(t.ended_by_user, None, "the quit was for the run before");
+    drop(core);
+    crate::runtime::tests::remove_root(&root);
+}
+
+#[test]
+fn this_builds_tags_name_the_agent_cli_it_was_built_for() {
+    let tag = crate::brand::AGENT_CLI;
+    assert_eq!(Cli::of_build().envelope("t7", None, "hi"), format!("<{tag} from=\"t7\">hi</{tag}>"));
+}
+
+#[test]
+fn a_kept_parent_without_a_program_takes_no_note_until_it_has_one() {
+    let mut r = Registry::default();
+    let id = r.create(NewTerminal { argv: vec!["x".into()], keep: true, ..Default::default() }, 0).unwrap();
+    let t = r.terminals.get_mut(&id).unwrap();
+    t.reported = true;
+    t.pid = Some(42);
+    assert!(can_take_note(t));
+    for reason in ["signaled", "spawn_pending"] {
+        t.pid = None;
+        t.reason = Some(reason.into());
+        assert!(!can_take_note(t), "{reason}: typing would fail, and the delivery loop would retry at once");
+    }
+    t.pid = Some(43);
+    t.reason = None;
+    t.reported = false; // a fresh shell, as recovery leaves it
+    assert!(!can_take_note(t));
+    t.reported = true;
+    assert!(can_take_note(t), "its new program reported");
+}

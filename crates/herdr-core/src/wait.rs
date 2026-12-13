@@ -44,6 +44,9 @@ pub struct WaitResult {
     pub turn: u64,
     pub exit_code: Option<i32>,
     pub signal: Option<i32>,
+    /// The user ended it: `quit` or `close` (see the terminal record).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_by_user: Option<crate::terminals::UserEnd>,
     /// With `children`: one result per child it reports on.
     pub children: Vec<WaitResult>,
     /// With a message: the sender's address (the text is already in your input);
@@ -141,6 +144,7 @@ impl Core {
             turn: t.map_or(0, |t| t.turn),
             exit_code: t.and_then(|t| t.exit_code),
             signal: t.and_then(|t| t.signal),
+            ended_by_user: t.and_then(|t| t.ended_by_user),
             children: Vec::new(),
             from: None,
         }

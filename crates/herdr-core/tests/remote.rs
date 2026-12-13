@@ -294,6 +294,11 @@ fn terminals_on_another_machine_work_like_local_ones() {
     let done = run(&s, &["--on", "rohan", "sh", "-c", "sleep 0.3; exit 3"]);
     let w = s.json(&["wait", &done]);
     assert_eq!((w["terminal"].as_str(), w["exit_code"].as_i64()), (Some(done.as_str()), Some(3)), "{w}");
+    let quits = run(&s, &["--on", "rohan", "sh", "-c", "read l; exit 0"]);
+    let quit = s.connect().call(1, "terminal.user_quit", json!({"terminal": quits}));
+    assert_eq!(quit["result"]["state"], "live", "{quit}");
+    s.json(&["send", &quits, "bye"]);
+    assert_eq!(s.json(&["wait", &quits])["ended_by_user"], "quit");
     // A restart there closes the line; a call right then waits for the redial.
     rohan.hc(&["server", "restart"]);
     assert!(text(&s, &t).contains("got-hello"), "no 'unreachable' in between");

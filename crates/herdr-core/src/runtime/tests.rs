@@ -748,7 +748,7 @@ async fn waiting_for_holder_start_does_not_block_the_core_executor() {
 
 /// Holder threads can keep the core, and so its registry writer, alive a
 /// moment after the test drops it: a last snapshot may still land.
-fn remove_root(root: impl AsRef<std::path::Path>) {
+pub(crate) fn remove_root(root: impl AsRef<std::path::Path>) {
     let start = Instant::now();
     loop {
         match std::fs::remove_dir_all(root.as_ref()) {

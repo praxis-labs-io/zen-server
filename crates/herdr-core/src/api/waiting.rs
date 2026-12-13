@@ -108,6 +108,7 @@ pub(super) fn as_is(t: &Terminal, ended: bool) -> WaitResult {
         turn: t.turn,
         exit_code: t.exit_code,
         signal: t.signal,
+        ended_by_user: t.ended_by_user,
         children: Vec::new(),
         from: None,
     }
@@ -222,6 +223,7 @@ pub(super) async fn wait_children(
         turn: 0,
         exit_code: None,
         signal: None,
+        ended_by_user: None,
         children,
         from: None,
     };
