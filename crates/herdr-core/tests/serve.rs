@@ -97,6 +97,27 @@ fn a_machine_serves_its_own_folder() {
 }
 
 #[test]
+fn a_replaced_peer_connection_still_serves_until_explicitly_stopped() {
+    let s = Session::new();
+    let hello = json!({"framed": true, "core": {"id": "peer", "name": "peer"}});
+    let mut old = framed::Framed::open_with(&s, hello.clone());
+    let mut replacement = framed::Framed::open_with(&s, hello);
+    assert!(replacement.call("server.status", json!({}))["result"].is_object());
+
+    let params = json!({"folder": s.root});
+    let reply = old.call("folder.serve", params.clone());
+    let authority = reply["result"]["url"].as_str().unwrap().split('/').nth(2).unwrap();
+    let mut stream = std::net::TcpStream::connect(authority).unwrap();
+    stream.set_read_timeout(Some(std::time::Duration::from_millis(300))).unwrap();
+    drop(old);
+    assert!(matches!(
+        stream.read(&mut [0]),
+        Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)
+    ));
+    assert_eq!(replacement.call("folder.stop", params)["result"]["stopped"], true);
+}
+
+#[test]
 fn a_renamed_folder_can_be_stopped_by_its_registered_path() {
     let s = Session::new();
     s.json(&["server", "status"]);

@@ -131,6 +131,7 @@ pub struct Conn {
     next_channel: std::sync::atomic::AtomicU32,
     /// Its reader ended: calls still running for it must not leave state behind.
     pub gone: std::sync::atomic::AtomicBool,
+    pub(crate) peer: std::sync::atomic::AtomicBool,
     /// Puts whose begin was read here and hasn't finished: how many such
     /// begins, and whether an abort for it came meanwhile (calls run side by side).
     pub puts_pending: std::sync::Mutex<std::collections::HashMap<String, (usize, bool)>>,
