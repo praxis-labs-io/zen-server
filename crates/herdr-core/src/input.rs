@@ -39,6 +39,9 @@ struct ReplyStart {
 #[derive(Default)]
 pub struct Gate {
     last_human: Option<Instant>,
+    /// A person's last keys to reach the program since any agent input: mouse reports and focus changes are not keys.
+    pub(crate) last_keys: Option<Instant>,
+    held_keys: bool,
     /// An agent's input is going in right now: viewer input waits.
     busy: bool,
     held: Vec<u8>,
@@ -320,7 +323,24 @@ impl Gate {
             Vec::new()
         } else {
             self.held_human = false;
+            if std::mem::take(&mut self.held_keys) {
+                self.last_keys = Some(Instant::now());
+            }
             std::mem::take(&mut self.held)
+        }
+    }
+
+    /// When a person's keys last reached the program, forgetting them and any held ones: its program ended.
+    pub(crate) fn take_keys(&mut self) -> Option<Instant> {
+        self.held_keys = false;
+        self.last_keys.take()
+    }
+
+    /// A person pressed keys: they count once they reach the program, after any agent input holding them.
+    pub(crate) fn pressed_keys(&mut self) {
+        match self.busy {
+            true => self.held_keys = true,
+            false => self.last_keys = Some(Instant::now()),
         }
     }
 
@@ -478,6 +498,7 @@ impl Core {
                         let prepared = prepare(&st, t)?;
                         let gate = st.gates.entry(id).or_default();
                         gate.busy = true;
+                        gate.last_keys = None;
                         let ends_draft = prepared.1.iter().any(|step| matches!(step, Step::EndDraft(_)));
                         let sets_aside = prepared.1.iter().any(|step| matches!(step, Step::SetAside(_)));
                         let enters = prepared.1.iter().any(|step| matches!(step, Step::MarkTask));

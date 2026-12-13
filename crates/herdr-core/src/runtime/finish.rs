@@ -21,6 +21,7 @@ impl Core {
         if !st.reg.terminals.get(&id).is_some_and(|t| t.is_live()) {
             return;
         }
+        let observed = reason;
         let reason = if st.killing.remove(&id) {
             "killed"
         } else if reason == "exited" && st.reg.terminals[&id].keep && exit.code.is_none() && exit.signal.is_some() {
@@ -36,8 +37,9 @@ impl Core {
             let change = crate::status::reset(t);
             self.status_changed(st, id, change);
         }
-        let pending_end = st.ending_by_user.remove(&id);
-        let user_end = pending_end.and_then(|(end, at)| crate::terminals::user_end(end, at.elapsed(), reason));
+        let pending_end = st.ending_by_user.remove(&id).map(|(end, at)| (end, at.elapsed()));
+        let since_keys = st.gates.get_mut(&id).and_then(|g| g.take_keys()).map(|at| at.elapsed());
+        let user_end = crate::terminals::user_end(pending_end, since_keys, observed);
         st.reg.finish(id, exit.code, exit.signal, reason, now_ms());
         crate::log::line(format_args!(
             "core: {} ended: {reason}, exit code {}, signal {}",

@@ -125,6 +125,7 @@ fn hc_note(t: &Terminal, address: &str, last: &[String]) -> String {
         let how = match t.ended_by_user {
             Some(UserEnd::Close) => "killed, the user closed it".into(),
             Some(UserEnd::Quit) => format!("{how}, the user quit it"),
+            Some(UserEnd::Keys) => format!("{how}, after the user pressed keys"),
             None => how,
         };
         (format!("exited ({how})"), "Read", read)
@@ -179,6 +180,7 @@ fn zen_note(t: &Terminal, address: &str, last: &[String]) -> String {
         match t.ended_by_user {
             Some(UserEnd::Close) => format!("{who} ended when the user closed its pane{lines}"),
             Some(UserEnd::Quit) => format!("{who} exited{code} after the user quit it{lines}"),
+            Some(UserEnd::Keys) => format!("{who} exited{code} after the user pressed keys in it{lines}"),
             None => format!("{who} exited{code}{lines}"),
         }
     };

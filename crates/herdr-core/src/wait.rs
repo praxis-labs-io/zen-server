@@ -44,7 +44,7 @@ pub struct WaitResult {
     pub turn: u64,
     pub exit_code: Option<i32>,
     pub signal: Option<i32>,
-    /// The user ended it: `quit` or `close` (see the terminal record).
+    /// The user ended it: `quit`, `close` or `keys` (see the terminal record).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_by_user: Option<crate::terminals::UserEnd>,
     /// With `children`: one result per child it reports on.

@@ -48,7 +48,8 @@ pub struct Terminal {
     /// died by signal without an exit code), holder_lost (its holder
     /// died), stopped_by_restart (nothing ran it any more after a restart).
     pub reason: Option<String>,
-    /// The user ended its program: `quit` the app it launched, or `close` its pane. Absent otherwise.
+    /// The user ended its program: `quit` the app it launched, `close` its pane, or `keys`: it exited
+    /// within 2 seconds of a person's input. Absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_by_user: Option<UserEnd>,
     pub created_ms: u64,
@@ -162,18 +163,30 @@ pub struct Terminal {
 pub enum UserEnd {
     Quit,
     Close,
+    Keys,
 }
 
 /// A quit counts when the program ends within this long of it: the app confirms and tears down first.
 pub const QUIT_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// What a program that ended for `reason`, `since` a pending user end, records of it: a close when it
-/// was killed or exited, a quit only for an exit within `QUIT_WINDOW`.
-pub fn user_end(end: UserEnd, since: std::time::Duration, reason: &str) -> Option<UserEnd> {
-    match end {
+/// A person's keys count when the program exits within this long of them.
+pub const KEYS_WINDOW: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// What a program that ended for `reason` records of a `pending` user end and the time since it, and of
+/// the time since a person's last input: a close when it was killed or exited, a quit for an exit within
+/// `QUIT_WINDOW`, else keys for an exit within `KEYS_WINDOW`.
+pub fn user_end(
+    pending: Option<(UserEnd, std::time::Duration)>,
+    since_keys: Option<std::time::Duration>,
+    reason: &str,
+) -> Option<UserEnd> {
+    let pending = pending.and_then(|(end, since)| match end {
         UserEnd::Close => matches!(reason, "killed" | "exited").then_some(end),
         UserEnd::Quit => (reason == "exited" && since <= QUIT_WINDOW).then_some(end),
-    }
+        UserEnd::Keys => None,
+    });
+    let keys = since_keys.is_some_and(|since| reason == "exited" && since <= KEYS_WINDOW);
+    pending.or(keys.then_some(UserEnd::Keys))
 }
 
 /// A terminal's hold on idle sleep.
@@ -556,15 +569,29 @@ mod tests {
     #[test]
     fn a_close_counts_for_any_end_it_caused_and_a_quit_only_for_an_exit_within_ten_seconds() {
         let ms = std::time::Duration::from_millis;
-        assert_eq!(user_end(UserEnd::Close, ms(60_000), "killed"), Some(UserEnd::Close));
-        assert_eq!(user_end(UserEnd::Close, ms(0), "exited"), Some(UserEnd::Close));
-        assert_eq!(user_end(UserEnd::Quit, QUIT_WINDOW, "exited"), Some(UserEnd::Quit));
-        assert_eq!(user_end(UserEnd::Quit, QUIT_WINDOW + ms(1), "exited"), None);
-        assert_eq!(user_end(UserEnd::Quit, ms(0), "killed"), None, "someone else's kill after the quit");
+        let end = |end, since, reason| user_end(Some((end, since)), None, reason);
+        assert_eq!(end(UserEnd::Close, ms(60_000), "killed"), Some(UserEnd::Close));
+        assert_eq!(end(UserEnd::Close, ms(0), "exited"), Some(UserEnd::Close));
+        assert_eq!(end(UserEnd::Quit, QUIT_WINDOW, "exited"), Some(UserEnd::Quit));
+        assert_eq!(end(UserEnd::Quit, QUIT_WINDOW + ms(1), "exited"), None);
+        assert_eq!(end(UserEnd::Quit, ms(0), "killed"), None, "someone else's kill after the quit");
         for unseen in ["holder_lost", "stopped_by_restart", "server_stop", "host_shutdown"] {
-            assert_eq!(user_end(UserEnd::Quit, ms(0), unseen), None, "{unseen}: no exit was observed");
-            assert_eq!(user_end(UserEnd::Close, ms(0), unseen), None, "{unseen}");
+            assert_eq!(end(UserEnd::Quit, ms(0), unseen), None, "{unseen}: no exit was observed");
+            assert_eq!(end(UserEnd::Close, ms(0), unseen), None, "{unseen}");
         }
+    }
+
+    #[test]
+    fn keys_count_for_an_exit_within_two_seconds_unless_a_close_or_quit_does() {
+        let ms = std::time::Duration::from_millis;
+        assert_eq!(user_end(None, Some(KEYS_WINDOW), "exited"), Some(UserEnd::Keys));
+        assert_eq!(user_end(None, Some(KEYS_WINDOW + ms(1)), "exited"), None);
+        assert_eq!(user_end(None, Some(ms(0)), "killed"), None, "an agent's kill after the keys");
+        assert_eq!(user_end(None, Some(ms(0)), "holder_lost"), None, "no exit was observed");
+        assert_eq!(user_end(Some((UserEnd::Close, ms(0))), Some(ms(0)), "exited"), Some(UserEnd::Close));
+        assert_eq!(user_end(Some((UserEnd::Quit, ms(0))), Some(ms(0)), "exited"), Some(UserEnd::Quit));
+        let late_quit = Some((UserEnd::Quit, QUIT_WINDOW + ms(1)));
+        assert_eq!(user_end(late_quit, Some(ms(0)), "exited"), Some(UserEnd::Keys), "the quit was too long ago");
     }
 
     fn new(name: Option<&str>) -> NewTerminal {
