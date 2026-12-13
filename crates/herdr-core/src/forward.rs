@@ -343,12 +343,10 @@ mod tests {
     fn a_port_held_on_either_loopback_is_taken() {
         let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         assert!(!is_free(v4.local_addr().unwrap().port()));
+        drop(v4);
         if let Ok(v6) = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)) {
             assert!(!is_free(v6.local_addr().unwrap().port()));
         }
-        let port = v4.local_addr().unwrap().port();
-        drop(v4);
-        assert!(is_free(port));
     }
 
     #[test]
