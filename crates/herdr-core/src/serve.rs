@@ -2,7 +2,7 @@
 
 use crate::rpc::RpcError;
 use crate::wire::Conn;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -31,7 +31,7 @@ struct Served {
     sites: HashMap<PathBuf, Site>,
     aliases: HashMap<PathBuf, PathBuf>,
     /// Where each folder served in this run was, so serving it again keeps its origin and a page's restored history.
-    addresses: HashMap<PathBuf, (u16, String)>,
+    addresses: HashMap<PathBuf, Arc<ServedAddress>>,
 }
 
 impl Served {
@@ -58,9 +58,15 @@ impl Site {
 /// One served folder: what a request must name to reach it.
 struct Root {
     folder: PathBuf,
-    token: String,
-    port: u16,
+    address: Arc<ServedAddress>,
     observation: Mutex<FolderObservation>,
+}
+
+#[derive(Default)]
+struct ServedAddress {
+    port: u16,
+    token: String,
+    forward_ports: Mutex<HashMap<usize, u16>>,
 }
 
 #[derive(Default)]
@@ -108,17 +114,23 @@ impl Sites {
                 .and_then(tokio::net::TcpListener::from_std)
         };
         let earlier = served.addresses.get(&folder).cloned();
-        let (bound, token) = match earlier.and_then(|(port, token)| listen(port).ok().map(|l| (l, token))) {
+        let (bound, address) = match earlier.and_then(|address| listen(address.port).ok().map(|l| (l, address))) {
             Some(found) => found,
-            None => (
-                listen(0).map_err(|e| RpcError::new("io", format!("cannot listen on 127.0.0.1: {e}"), ""))?,
-                crate::platform::random_hex(),
-            ),
+            None => {
+                let bound =
+                    listen(0).map_err(|e| RpcError::new("io", format!("cannot listen on 127.0.0.1: {e}"), ""))?;
+                let port = bound.local_addr().map_err(|e| RpcError::new("io", e.to_string(), ""))?.port();
+                let address = Arc::new(ServedAddress {
+                    port,
+                    token: crate::platform::random_hex(),
+                    forward_ports: Mutex::default(),
+                });
+                (bound, address)
+            }
         };
-        let port = bound.local_addr().map_err(|e| RpcError::new("io", e.to_string(), ""))?.port();
-        served.addresses.insert(folder.clone(), (port, token.clone()));
-        let root = Arc::new(Root { folder: folder.clone(), token, port, observation: Mutex::default() });
-        let url = format!("http://127.0.0.1:{port}/{}/", root.token);
+        let url = format!("http://127.0.0.1:{}/{}/", address.port, address.token);
+        served.addresses.insert(folder.clone(), address.clone());
+        let root = Arc::new(Root { folder: folder.clone(), address, observation: Mutex::default() });
         let (stop, mut stopped) = tokio::sync::oneshot::channel();
         let listener_root = root.clone();
         let listener = tokio::spawn(async move {
@@ -144,7 +156,10 @@ impl Sites {
 
     pub(crate) async fn release(&self, owner: usize) {
         let mut served = self.0.lock().await;
-        let Served { sites, aliases, .. } = &mut *served;
+        let Served { sites, aliases, addresses } = &mut *served;
+        for address in addresses.values() {
+            address.forward_ports.lock().unwrap_or_else(|e| e.into_inner()).remove(&owner);
+        }
         let listeners: Vec<_> = sites
             .extract_if(|_, site| site.leases.remove(&Some(owner)) && site.leases.is_empty())
             .map(|(_, site)| site.close())
@@ -155,6 +170,29 @@ impl Sites {
         for listener in listeners {
             let _ = listener.await;
         }
+    }
+
+    pub(crate) async fn set_forward_ports(&self, conn: &Arc<Conn>, ports: &BTreeMap<u16, u16>) -> Result<(), RpcError> {
+        if ports.contains_key(&0) || ports.values().any(|port| *port == 0) {
+            return Err(RpcError::invalid_params("forwarded ports must be 1 to 65535"));
+        }
+        let served = self.0.lock().await;
+        if conn.gone.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(RpcError::new("unavailable", "the forwarding connection closed", ""));
+        }
+        let owner = crate::remote::conn_key(conn);
+        for address in served.addresses.values() {
+            let mut forwards = address.forward_ports.lock().unwrap_or_else(|e| e.into_inner());
+            match ports.get(&address.port) {
+                Some(port) => {
+                    forwards.insert(owner, *port);
+                }
+                None => {
+                    forwards.remove(&owner);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Waits for a served folder's files to change: the folder's stamp, and whether it differs from `since`. Without
@@ -319,7 +357,7 @@ pub(crate) enum Ask<'a> {
     Bad,
 }
 
-pub(crate) fn ask<'a>(head: &'a str, token: &str, port: u16) -> Ask<'a> {
+pub(crate) fn ask<'a>(head: &'a str, token: &str, ports: impl IntoIterator<Item = u16>) -> Ask<'a> {
     let mut lines = head.split("\r\n");
     let mut line = lines.next().unwrap_or_default().split(' ');
     let (Some(method), Some(target), Some(version), None) = (line.next(), line.next(), line.next(), line.next()) else {
@@ -333,8 +371,10 @@ pub(crate) fn ask<'a>(head: &'a str, token: &str, port: u16) -> Ask<'a> {
         .filter(|(name, _)| name.eq_ignore_ascii_case("host"))
         .map(|(_, value)| value.trim())
         .collect();
-    let allowed = [format!("127.0.0.1:{port}"), format!("localhost:{port}")];
-    if hosts.len() != 1 || !allowed.iter().any(|a| a.eq_ignore_ascii_case(hosts[0])) {
+    let allowed = |port| {
+        [format!("127.0.0.1:{port}"), format!("localhost:{port}")].iter().any(|a| a.eq_ignore_ascii_case(hosts[0]))
+    };
+    if hosts.len() != 1 || !ports.into_iter().any(allowed) {
         return Ask::NotFound;
     }
     let head = match method {
@@ -414,7 +454,12 @@ async fn answer(mut stream: TcpStream, root: Arc<Root>) {
         let _ = stream.write_all(&reply(400, "text/plain", b"bad request\n", false, &[])).await;
         return;
     };
-    let bytes = match ask(&head, &root.token, root.port) {
+    let request = {
+        let address = &root.address;
+        let forwarded = address.forward_ports.lock().unwrap_or_else(|e| e.into_inner());
+        ask(&head, &address.token, std::iter::once(address.port).chain(forwarded.values().copied()))
+    };
+    let bytes = match request {
         Ask::File { segments, path, head } => {
             let site = root.clone();
             let slash = path.ends_with('/');
@@ -544,16 +589,19 @@ mod tests {
     #[test]
     fn a_request_reaches_a_file_only_through_its_token_and_a_loopback_host() {
         let host = "127.0.0.1:4000";
-        assert_eq!(ask(&get("/tok/data/a.json?x=1", host), "tok", 4000), file(&["data", "a.json"], "/tok/data/a.json"));
-        assert_eq!(ask(&get("/tok/", "LOCALHOST:4000"), "tok", 4000), file(&[], "/tok/"));
-        assert_eq!(ask(&get("/tok", host), "tok", 4000), Ask::Moved("/tok/".into()));
-        assert_eq!(ask(&get("/other/a.json", host), "tok", 4000), Ask::NotFound, "another token");
-        assert_eq!(ask(&get("/a.json", host), "tok", 4000), Ask::NotFound, "no token");
-        assert_eq!(ask(&get("/tok/a.json", "evil.example:4000"), "tok", 4000), Ask::NotFound, "rebinding");
-        assert_eq!(ask(&get("/tok/a.json", "127.0.0.1:4001"), "tok", 4000), Ask::NotFound, "another port");
-        assert_eq!(ask("GET /tok/a.json HTTP/1.1\r\n\r\n", "tok", 4000), Ask::NotFound, "no host");
+        assert_eq!(
+            ask(&get("/tok/data/a.json?x=1", host), "tok", [4000]),
+            file(&["data", "a.json"], "/tok/data/a.json")
+        );
+        assert_eq!(ask(&get("/tok/", "LOCALHOST:4000"), "tok", [4000]), file(&[], "/tok/"));
+        assert_eq!(ask(&get("/tok", host), "tok", [4000]), Ask::Moved("/tok/".into()));
+        assert_eq!(ask(&get("/other/a.json", host), "tok", [4000]), Ask::NotFound, "another token");
+        assert_eq!(ask(&get("/a.json", host), "tok", [4000]), Ask::NotFound, "no token");
+        assert_eq!(ask(&get("/tok/a.json", "evil.example:4000"), "tok", [4000]), Ask::NotFound, "rebinding");
+        assert_eq!(ask(&get("/tok/a.json", "127.0.0.1:4001"), "tok", [4000]), Ask::NotFound, "another port");
+        assert_eq!(ask("GET /tok/a.json HTTP/1.1\r\n\r\n", "tok", [4000]), Ask::NotFound, "no host");
         let two = "GET /tok/ HTTP/1.1\r\nHost: 127.0.0.1:4000\r\nHost: evil.example\r\n\r\n";
-        assert_eq!(ask(two, "tok", 4000), Ask::NotFound, "two hosts");
+        assert_eq!(ask(two, "tok", [4000]), Ask::NotFound, "two hosts");
     }
 
     #[test]
@@ -567,18 +615,18 @@ mod tests {
     fn a_path_never_climbs_out_of_its_folder() {
         let host = "127.0.0.1:4000";
         for target in ["/tok/../x", "/tok/a/%2e%2e/%2e%2e/x", "/tok/a%2fb", "/tok/a%5cb", "/tok/%00", "/tok/%zz"] {
-            assert_eq!(ask(&get(target, host), "tok", 4000), Ask::NotFound, "{target}");
+            assert_eq!(ask(&get(target, host), "tok", [4000]), Ask::NotFound, "{target}");
         }
-        assert_eq!(ask(&get("/tok/a%20b.html", host), "tok", 4000), file(&["a b.html"], "/tok/a%20b.html"));
+        assert_eq!(ask(&get("/tok/a%20b.html", host), "tok", [4000]), file(&["a b.html"], "/tok/a%20b.html"));
     }
 
     #[test]
     fn only_get_and_head_are_answered() {
         let head = "HEAD /tok/a HTTP/1.1\r\nHost: 127.0.0.1:4000\r\n\r\n";
-        assert_eq!(ask(head, "tok", 4000), Ask::File { segments: vec!["a".into()], path: "/tok/a", head: true });
+        assert_eq!(ask(head, "tok", [4000]), Ask::File { segments: vec!["a".into()], path: "/tok/a", head: true });
         let post = "POST /tok/a HTTP/1.1\r\nHost: 127.0.0.1:4000\r\n\r\n";
-        assert_eq!(ask(post, "tok", 4000), Ask::NotAllowed);
-        assert_eq!(ask("GET /tok/a\r\n\r\n", "tok", 4000), Ask::Bad);
+        assert_eq!(ask(post, "tok", [4000]), Ask::NotAllowed);
+        assert_eq!(ask("GET /tok/a\r\n\r\n", "tok", [4000]), Ask::Bad);
     }
 
     #[test]
@@ -629,7 +677,7 @@ mod tests {
         std::os::unix::fs::symlink(dir.join("secret.txt"), site.join("link.txt")).unwrap();
         std::os::unix::fs::symlink("sub/index.html", site.join("inside.html")).unwrap();
         let site = std::fs::canonicalize(&site).unwrap();
-        let root = Root { folder: site, token: String::new(), port: 0, observation: Mutex::default() };
+        let root = Root { folder: site, address: Arc::default(), observation: Mutex::default() };
         let at = |s: &[&str]| find(&root, &s.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert!(matches!(at(&["link.txt"]), Found::Missing), "a symlink out");
         assert!(matches!(at(&["inside.html"]), Found::File(_, "text/html; charset=utf-8")));

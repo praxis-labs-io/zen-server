@@ -62,7 +62,8 @@ See [machines](machines.md).
 ## Served folders
 
 `folder.serve` opens an HTTP listener on `127.0.0.1` with a random token in the first URL path segment.
-A request needs that token and a Host of `127.0.0.1` or `localhost` with the listener's port.
+A request needs that token and a Host of `127.0.0.1` or `localhost` with the listener's port or a replacement port registered by a connected relay.
+The replacement port expires when the relay closes or removes the registration.
 It can read files within the served folder, including files reached by symlinks that stay inside it.
 Treat the URL as a read credential. Any local process with the URL can read the folder through the listener.
 A direct framed client holds a lease until its connection closes. The listener closes when its last lease ends.

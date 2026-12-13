@@ -4922,6 +4922,58 @@
       }
     },
     {
+      "description": "Between cores: replace this relay's registered Host ports for served folders until the relay closes.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "folder.forward_ports",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "ports",
+          "required": true,
+          "schema": {
+            "additionalProperties": false,
+            "patternProperties": {
+              "^\\d+$": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/Empty"
+        }
+      }
+    },
+    {
       "description": "The host app says where it takes control calls: an absolute socket path, kept across restarts.",
       "errors": [
         {

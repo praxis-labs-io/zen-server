@@ -4,6 +4,7 @@ mod common;
 
 use common::*;
 use serde_json::json;
+use std::io::{Read, Write};
 
 fn with_forward_master() -> (Session, Session) {
     let rohan = Session::new();
@@ -14,7 +15,9 @@ fn with_forward_master() -> (Session, Session) {
     std::fs::write(
         &control,
         format!(
-            "#!/bin/sh\ncase \"$1:$2\" in\n-O:check) echo 'Master running (pid=1234)' >&2; exit 0;;\n-O:forward) exit 0;;\n-O:cancel) [ -e '{}' ] || exit 1; touch '{}'; exit 0;;\nesac\nexec '{}' \"$@\"\n",
+            "#!/bin/sh\ncase \"$1:$2\" in\n-O:check) pid=$(cat '{}' 2>/dev/null || echo 1234); echo \"Master running (pid=$pid)\" >&2; exit 0;;\n-O:forward) [ ! -e '{}' ]; exit $?;;\n-O:cancel) [ -e '{}' ] || exit 1; touch '{}'; exit 0;;\nesac\nexec '{}' \"$@\"\n",
+            s.root.join("master-pid").display(),
+            s.root.join("fail-forward").display(),
             cancelled.display(),
             s.root.join("cancelled").display(),
             ssh
@@ -25,6 +28,98 @@ fn with_forward_master() -> (Session, Session) {
     s.env.push(("HC_SSH".into(), control.display().to_string()));
     s.json(&["machine", "add", "rohan"]);
     (rohan, s)
+}
+
+fn read_forwarded_folder(port: u16, path: &str, host: &str) -> String {
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+    write!(stream, "GET /{path} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    response
+}
+
+#[test]
+fn a_served_folder_accepts_only_registered_forward_hosts() {
+    let (rohan, s) = with_forward_master();
+    let mut c = s.connect();
+    let served = c.call(1, "folder.serve", json!({"on": "rohan", "folder": rohan.root}));
+    let url = served["result"]["url"].as_str().unwrap();
+    let (port, token) = url.strip_prefix("http://127.0.0.1:").unwrap().split_once('/').unwrap();
+    let port: u16 = port.parse().unwrap();
+    std::fs::write(rohan.root.join("index.html"), "served on rohan").unwrap();
+    let fetch = |host: &str, path: &str| read_forwarded_folder(port, path, host);
+    let params = json!({"machine": "rohan", "host": "127.0.0.1", "port": port});
+    let added = c.call(2, "machine.forward", params.clone());
+    let local = added["result"]["port"].as_u64().unwrap();
+    assert_ne!(local, u64::from(port), "the listener occupies the requested port");
+    let host = format!("127.0.0.1:{local}");
+    assert!(fetch(&host, token).ends_with("served on rohan"));
+    assert!(fetch(&host, "wrong/").starts_with("HTTP/1.1 404"));
+    assert!(fetch(&format!("unregistered.example:{local}"), token).starts_with("HTTP/1.1 404"));
+    assert!(fetch("127.0.0.1:1", token).starts_with("HTTP/1.1 404"));
+
+    let folder = json!({"on": "rohan", "folder": rohan.root});
+    assert_eq!(c.call(3, "folder.stop", folder.clone())["result"]["stopped"], true);
+    assert_eq!(c.call(4, "folder.serve", folder)["result"]["url"], url);
+    assert!(fetch(&host, token).ends_with("served on rohan"));
+
+    assert!(s.hc(&["server", "stop"]).status.success());
+    wait_until("the old relay releases its Host", || fetch(&host, token).starts_with("HTTP/1.1 404"));
+    s.json(&["server", "status"]);
+    wait_until("the new relay registers the forward again", || fetch(&host, token).ends_with("served on rohan"));
+
+    std::fs::write(s.root.join("allow-cancel"), "").unwrap();
+    assert_eq!(s.connect().call(1, "machine.unforward", params)["result"]["removed"], true);
+    assert!(fetch(&host, token).starts_with("HTTP/1.1 404"));
+    assert!(fetch(&format!("127.0.0.1:{port}"), token).ends_with("served on rohan"));
+}
+
+#[test]
+fn an_unconfirmed_forward_is_never_registered_as_a_folder_host() {
+    let (rohan, s) = with_forward_master();
+    let mut c = s.connect();
+    let served = c.call(1, "folder.serve", json!({"on": "rohan", "folder": rohan.root}));
+    let url = served["result"]["url"].as_str().unwrap();
+    let (port, token) = url.strip_prefix("http://127.0.0.1:").unwrap().split_once('/').unwrap();
+    let port: u16 = port.parse().unwrap();
+    std::fs::write(rohan.root.join("index.html"), "served").unwrap();
+    let fail = s.root.join("fail-forward");
+    std::fs::write(&fail, "").unwrap();
+    let params = json!({"machine": "rohan", "host": "127.0.0.1", "port": port});
+    assert_eq!(c.call(2, "machine.forward", params)["error"]["data"]["kind"], "forward_failed");
+    let saved: serde_json::Value = serde_json::from_str(&s.log("forwards.json")).unwrap();
+    let local = saved[0]["local"].as_u64().unwrap();
+    assert_ne!(local, u64::from(port));
+
+    std::fs::remove_file(fail).unwrap();
+    let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let other = json!({"machine": "rohan", "host": "127.0.0.1", "port": occupied.local_addr().unwrap().port()});
+    assert!(c.call(3, "machine.forward", other)["result"]["port"].is_u64());
+    assert!(read_forwarded_folder(port, token, &format!("127.0.0.1:{local}")).starts_with("HTTP/1.1 404"));
+}
+
+#[test]
+fn a_forward_that_returns_to_its_original_port_releases_the_replacement_host() {
+    let (rohan, s) = with_forward_master();
+    let mut c = s.connect();
+    let folder = json!({"on": "rohan", "folder": rohan.root});
+    let served = c.call(1, "folder.serve", folder.clone());
+    let url = served["result"]["url"].as_str().unwrap();
+    let (port, token) = url.strip_prefix("http://127.0.0.1:").unwrap().split_once('/').unwrap();
+    let port: u16 = port.parse().unwrap();
+    std::fs::write(rohan.root.join("index.html"), "served").unwrap();
+    let params = json!({"machine": "rohan", "host": "127.0.0.1", "port": port});
+    let local = c.call(2, "machine.forward", params.clone())["result"]["port"].as_u64().unwrap();
+    assert_ne!(local, u64::from(port));
+    let host = format!("127.0.0.1:{local}");
+    assert!(read_forwarded_folder(port, token, &host).ends_with("served"));
+
+    assert_eq!(c.call(3, "folder.stop", folder.clone())["result"]["stopped"], true);
+    std::fs::write(s.root.join("master-pid"), "1235").unwrap();
+    assert_eq!(c.call(4, "machine.forward", params)["result"]["port"], port);
+    assert_eq!(c.call(5, "folder.serve", folder)["result"]["url"], url);
+    assert!(read_forwarded_folder(port, token, &host).starts_with("HTTP/1.1 404"));
 }
 
 #[test]
