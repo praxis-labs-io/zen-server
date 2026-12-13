@@ -118,12 +118,21 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
         a => format!("command -v {a} > /dev/null 2>&1 || [ -e $d/{a} ] || ln -s {name} $d/{a}; "),
     };
     if let Some(arch) = there.strip_prefix("linux ")
-        && let Some(payload) = crate::host_app::linux_payload(&current, arch)
+        && let Some(payloads) = crate::host_app::linux_payloads(&current)
     {
+        if !matches!(arch, "aarch64" | "x86_64") {
+            return Err(RpcError::new(
+                "install_failed",
+                format!("{target} reports unsupported platform {there}"),
+                "nothing was changed there",
+            ));
+        }
+        let payload = payloads.join(arch);
         let (tar, n, has_cli) = pack_linux_payload(target, &there, &payload, &scratch.0)?;
         let setup = AGENT_SETUP;
         let cli = crate::brand::AGENT_CLI;
         let data = crate::brand::DATA_DIR;
+        let tic_failed = "tic could not compile xterm-ghostty";
         let script = format!(
             "set -e; d=$HOME/.local/bin; s=${{XDG_DATA_HOME:-$HOME/.local/share}}/{data}; mkdir -p \"$d\" \"$s\"; \
              t=$(mktemp -d \"$d/.install.XXXXXXXX\"); q=; cleanup() {{ rm -rf \"$t\" \"$q\"; }}; trap cleanup EXIT; \
@@ -134,12 +143,12 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
              q=$(mktemp -d \"$s/.install.XXXXXXXX\"); cp -R \"$p/shell-integration\" \"$q/\"; \
              rm -rf \"$s/shell-integration\"; mv \"$q/shell-integration\" \"$s/\"; \
              if command -v tic > /dev/null 2>&1; then \
-             tic -x -o \"$HOME/.terminfo\" \"$p/{TERMINFO_SOURCE}\" > /dev/null 2>&1 || echo \"tic could not compile xterm-ghostty\" >&2; fi; \
+             tic -x -o \"$HOME/.terminfo\" \"$p/{TERMINFO_SOURCE}\" > /dev/null 2>&1 || echo \"{tic_failed}\" >&2; fi; \
              if [ -f \"$p/{cli}\" ]; then chmod 755 \"$p/{cli}\"; \
              if [ -d \"$p/{setup}\" ]; then rm -rf \"$d/{setup}\"; mv \"$p/{setup}\" \"$d/\"; fi; \
              mv -f \"$p/{cli}\" \"$d/\"; fi; \
              mv -f \"$p/{name}\" \"$d/\"; {alias}\
-             {session}\"$d/{name}\" server restart > /dev/null; \"$d/{name}\" --version"
+             printf \"\\000%s\\000\" \"$s\"; {session}\"$d/{name}\" --json server restart; \"$d/{name}\" --version"
         );
         let out = install_output(
             paths,
@@ -148,7 +157,17 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
             &std::fs::read(&tar).map_err(internal)?,
             "check the files and server on the target before retrying",
         )?;
-        eprint!("{}", String::from_utf8_lossy(&out.stderr));
+        if String::from_utf8_lossy(&out.stderr).lines().any(|line| line == tic_failed) {
+            eprintln!("warning: {tic_failed} on {target}");
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let mut parts = stdout.splitn(3, '\0').skip(1);
+        if let (Some(expected), Some(status)) = (parts.next(), parts.next()) {
+            let facts = status.lines().next().and_then(|line| serde_json::from_str::<super::MachineFacts>(line).ok());
+            if facts.and_then(|facts| facts.integration).as_deref() != Some(expected) {
+                eprintln!("warning: the restarted server on {target} did not report shell integration at {expected}");
+            }
+        }
         let version = last_line(&out.stdout);
         let setup_failed = if has_cli { agent_setup(paths, to) } else { Vec::new() };
         return Ok(Installed { version, setup_failed });

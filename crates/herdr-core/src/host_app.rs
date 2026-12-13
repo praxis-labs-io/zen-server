@@ -33,16 +33,14 @@ pub fn terminal_bin(exe: &Path) -> Option<PathBuf> {
     bin(exe).or_else(|| exe.parent().map(Path::to_path_buf))
 }
 
-/// The payload for a Linux machine with CPU `arch` (`aarch64`, `x86_64`): when `exe` is the server
-/// inside the host app, that app's `Contents/Resources/linux/<arch>`, which may be missing; else, for
-/// the app's dev build, `linux/<arch>` beside the server's own bundle when that `linux` folder exists.
-pub fn linux_payload(exe: &Path, arch: &str) -> Option<PathBuf> {
+/// The Linux payload directory in the host app or beside its dev server bundle.
+pub fn linux_payloads(exe: &Path) -> Option<PathBuf> {
     if let Some(app) = app(exe) {
-        return Some(app.join("Contents/Resources/linux").join(arch));
+        return Some(app.join("Contents/Resources/linux"));
     }
     let bundle = Path::new(&crate::brand::bundled_executable()).components().count();
     let beside = exe.ends_with(crate::brand::bundled_executable()).then(|| exe.ancestors().nth(bundle)).flatten()?;
-    Some(beside.join("linux")).filter(|d| d.is_dir()).map(|d| d.join(arch))
+    Some(beside.join("linux")).filter(|d| d.is_dir())
 }
 
 /// This server's own executable, links resolved, as the walks above take it.

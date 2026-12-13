@@ -103,7 +103,9 @@ fn a_linux_box_gets_the_payload_from_beside_the_app_server_with_no_download() {
     write(&bare.root.join("fakebin/mv"), mv, 0o755);
     let out = s.hc(&["--json", "machine", "update", "bare"]);
     assert!(out.status.success(), "{out:?}");
-    assert!(String::from_utf8_lossy(&out.stderr).contains("tic could not compile xterm-ghostty"), "{out:?}");
+    let warnings = String::from_utf8_lossy(&out.stderr);
+    assert!(warnings.contains("tic could not compile xterm-ghostty"), "{out:?}");
+    assert!(!warnings.contains("did not report shell integration"), "{out:?}");
     assert!(local.join("bin").join(AGENT_CLI).is_file(), "zen stays");
     assert_eq!(setup_log(), "setup claude\nsetup pi\n".repeat(2), "no zen in the payload, no setup");
     wait_until("the update's facts", || {
@@ -115,6 +117,11 @@ fn a_linux_box_gets_the_payload_from_beside_the_app_server_with_no_download() {
     let (_, missing) = s.err(&["--json", "machine", "update", "bare"]);
     assert_eq!(missing["error"]["kind"], "install_failed", "{missing}");
     assert!(missing["error"]["message"].as_str().unwrap().contains("linux x86_64"), "{missing}");
+
+    write(&bare.root.join("fakebin/uname"), "#!/bin/sh\necho Linux riscv64\n", 0o755);
+    let (_, unsupported) = s.err(&["--json", "machine", "update", "bare"]);
+    assert_eq!(unsupported["error"]["kind"], "install_failed", "{unsupported}");
+    assert!(unsupported["error"]["message"].as_str().unwrap().contains("unsupported platform linux riscv64"));
 }
 
 fn dev_linux_install() -> (Session, Session, PathBuf) {
