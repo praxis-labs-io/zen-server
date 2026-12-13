@@ -25,15 +25,22 @@ fn platform(uname: &str) -> String {
 /// Runs `command` there as its login shell takes it (riding the shared
 /// login), feeding it `input`: the last line it printed.
 fn run_there(paths: &crate::paths::Paths, to: Reach, command: &str, input: &[u8]) -> Result<String, RpcError> {
+    let out = install_output(paths, to, command, input, "nothing was changed there")?;
+    Ok(last_line(&out.stdout))
+}
+
+fn install_output(
+    paths: &crate::paths::Paths,
+    to: Reach,
+    command: &str,
+    input: &[u8],
+    hint: &str,
+) -> Result<std::process::Output, RpcError> {
     let out = run_raw(paths, to, command, input)?;
-    match out.status.success() {
-        true => Ok(last_line(&out.stdout)),
-        false => Err(RpcError::new(
-            "install_failed",
-            format!("on {}: {}", to.target, last_line(&out.stderr)),
-            "nothing was changed there",
-        )),
+    if !out.status.success() {
+        return Err(RpcError::new("install_failed", format!("on {}: {}", to.target, last_line(&out.stderr)), hint));
     }
+    Ok(out)
 }
 
 fn last_line(b: &[u8]) -> String {
@@ -117,23 +124,32 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
         let setup = AGENT_SETUP;
         let cli = crate::brand::AGENT_CLI;
         let data = crate::brand::DATA_DIR;
-        // Each file goes into a temp name beside its target, then swaps in.
         let script = format!(
             "set -e; d=$HOME/.local/bin; s=${{XDG_DATA_HOME:-$HOME/.local/share}}/{data}; mkdir -p \"$d\" \"$s\"; \
-             t=$(mktemp -d); trap \"rm -rf \\\"$t\\\"\" EXIT; p=$t/p; mkdir \"$p\"; \
+             t=$(mktemp -d \"$d/.install.XXXXXXXX\"); q=; cleanup() {{ rm -rf \"$t\" \"$q\"; }}; trap cleanup EXIT; \
+             p=$t/p; mkdir \"$p\"; \
              head -c {n} > \"$t/p.tar\"; [ $(($(wc -c < \"$t/p.tar\"))) -eq {n} ] || {{ echo \"the copy arrived incomplete\" >&2; exit 3; }}; \
              tar -xf \"$t/p.tar\" -C \"$p\"; chmod 755 \"$p/{name}\"; \
              \"$p/{name}\" --version > /dev/null || {{ echo \"this server does not run there\" >&2; exit 4; }}; \
-             swap() {{ rm -rf \"$2.new\"; cp -R \"$1\" \"$2.new\"; rm -rf \"$2\"; mv \"$2.new\" \"$2\"; }}; \
-             swap \"$p/shell-integration\" \"$s/shell-integration\"; \
+             q=$(mktemp -d \"$s/.install.XXXXXXXX\"); cp -R \"$p/shell-integration\" \"$q/\"; \
+             rm -rf \"$s/shell-integration\"; mv \"$q/shell-integration\" \"$s/\"; \
              if command -v tic > /dev/null 2>&1; then \
              tic -x -o \"$HOME/.terminfo\" \"$p/{TERMINFO_SOURCE}\" > /dev/null 2>&1 || echo \"tic could not compile xterm-ghostty\" >&2; fi; \
-             if [ -f \"$p/{cli}\" ]; then chmod 755 \"$p/{cli}\"; swap \"$p/{cli}\" \"$d/{cli}\"; \
-             [ ! -d \"$p/{setup}\" ] || swap \"$p/{setup}\" \"$d/{setup}\"; fi; \
-             swap \"$p/{name}\" \"$d/{name}\"; {alias}\
+             if [ -f \"$p/{cli}\" ]; then chmod 755 \"$p/{cli}\"; \
+             if [ -d \"$p/{setup}\" ]; then rm -rf \"$d/{setup}\"; mv \"$p/{setup}\" \"$d/\"; fi; \
+             mv -f \"$p/{cli}\" \"$d/\"; fi; \
+             mv -f \"$p/{name}\" \"$d/\"; {alias}\
              {session}\"$d/{name}\" server restart > /dev/null; \"$d/{name}\" --version"
         );
-        let version = run_there(paths, to, &format!("sh -c '{script}'"), &std::fs::read(&tar).map_err(internal)?)?;
+        let out = install_output(
+            paths,
+            to,
+            &format!("sh -c '{script}'"),
+            &std::fs::read(&tar).map_err(internal)?,
+            "check the files and server on the target before retrying",
+        )?;
+        eprint!("{}", String::from_utf8_lossy(&out.stderr));
+        let version = last_line(&out.stdout);
         let setup_failed = if has_cli { agent_setup(paths, to) } else { Vec::new() };
         return Ok(Installed { version, setup_failed });
     }

@@ -92,7 +92,18 @@ fn a_linux_box_gets_the_payload_from_beside_the_app_server_with_no_download() {
     std::fs::remove_file(compressed).unwrap();
     std::fs::remove_dir_all(&terminfo).unwrap();
     write(&bare.root.join("fakebin/tic"), "#!/bin/sh\nexit 1\n", 0o755);
-    s.json(&["machine", "update", "bare"]);
+    write(
+        &bare.root.join("fakebin/mktemp"),
+        "#!/bin/sh\ncase $* in *\"$HOME/.local/\"*) exec /usr/bin/mktemp \"$@\";; esac\necho 'stage inside the install directories' >&2; exit 1\n",
+        0o755,
+    );
+    let mv = format!(
+        "#!/bin/sh\ncase $* in *\"/p/{EXECUTABLE} \"*)\n[ -x \"$HOME/.local/bin/{EXECUTABLE}\" ] || {{ echo 'the installed server disappeared' >&2; exit 1; }};; esac\nexec /bin/mv \"$@\"\n"
+    );
+    write(&bare.root.join("fakebin/mv"), mv, 0o755);
+    let out = s.hc(&["--json", "machine", "update", "bare"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("tic could not compile xterm-ghostty"), "{out:?}");
     assert!(local.join("bin").join(AGENT_CLI).is_file(), "zen stays");
     assert_eq!(setup_log(), "setup claude\nsetup pi\n".repeat(2), "no zen in the payload, no setup");
     wait_until("the update's facts", || {
