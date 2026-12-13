@@ -4,7 +4,8 @@ use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, GetFinalPathNameByHandleW,
+    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, GetFileInformationByHandle,
+    GetFinalPathNameByHandleW,
 };
 
 pub fn open_folder(path: &Path) -> io::Result<File> {
@@ -13,22 +14,37 @@ pub fn open_folder(path: &Path) -> io::Result<File> {
     if !file.metadata()?.is_dir() {
         return Err(io::ErrorKind::NotADirectory.into());
     }
+    if final_path(&file)? != path {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
     Ok(file)
 }
 
-pub fn open_beneath(root: &File, folder: &Path, relative: &Path) -> io::Result<File> {
+pub(crate) fn folder_identity(folder: File) -> io::Result<super::FolderIdentity> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    if unsafe { GetFileInformationByHandle(folder.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let join = |high, low| (u64::from(high) << 32) | u64::from(low);
+    let file = join(info.nFileIndexHigh, info.nFileIndexLow);
+    let created = join(info.ftCreationTime.dwHighDateTime, info.ftCreationTime.dwLowDateTime);
+    Ok(super::FolderIdentity { id: [info.dwVolumeSerialNumber.into(), file, created], _directory: None })
+}
+
+fn final_path(file: &File) -> io::Result<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
+    let handle = file.as_raw_handle();
+    let len = unsafe { GetFinalPathNameByHandleW(handle, null_mut(), 0, 0) };
+    let mut name = vec![0; len as usize];
+    let used = unsafe { GetFinalPathNameByHandleW(handle, name.as_mut_ptr(), len, 0) };
+    if used == 0 || used >= len {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(std::ffi::OsString::from_wide(&name[..used as usize]).into())
+}
+
+pub fn open_beneath(root: &File, folder: &Path, relative: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
-    let final_path = |file: &File| -> io::Result<PathBuf> {
-        let handle = file.as_raw_handle();
-        let len = unsafe { GetFinalPathNameByHandleW(handle, null_mut(), 0, 0) };
-        let mut name = vec![0; len as usize];
-        let used = unsafe { GetFinalPathNameByHandleW(handle, name.as_mut_ptr(), len, 0) };
-        if used == 0 || used >= len {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(std::ffi::OsString::from_wide(&name[..used as usize]).into())
-    };
     let file = File::options().read(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(folder.join(relative))?;
     let root = final_path(root)?;
     if root != folder || !final_path(&file)?.starts_with(&root) {

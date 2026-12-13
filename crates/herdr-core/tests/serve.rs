@@ -5,6 +5,7 @@ mod common;
 use common::*;
 use serde_json::json;
 use std::io::{Read, Write};
+use std::os::unix::process::ExitStatusExt;
 
 fn fetch(port: u16, target: &str, host: &str) -> (u16, String) {
     request("GET", port, target, host)
@@ -96,6 +97,27 @@ fn a_machine_serves_its_own_folder() {
 }
 
 #[test]
+fn a_replaced_peer_connection_still_serves_until_explicitly_stopped() {
+    let s = Session::new();
+    let hello = json!({"framed": true, "core": {"id": "peer", "name": "peer"}});
+    let mut old = framed::Framed::open_with(&s, hello.clone());
+    let mut replacement = framed::Framed::open_with(&s, hello);
+    assert!(replacement.call("server.status", json!({}))["result"].is_object());
+
+    let params = json!({"folder": s.root});
+    let reply = old.call("folder.serve", params.clone());
+    let authority = reply["result"]["url"].as_str().unwrap().split('/').nth(2).unwrap();
+    let mut stream = std::net::TcpStream::connect(authority).unwrap();
+    stream.set_read_timeout(Some(std::time::Duration::from_millis(300))).unwrap();
+    drop(old);
+    assert!(matches!(
+        stream.read(&mut [0]),
+        Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)
+    ));
+    assert_eq!(replacement.call("folder.stop", params)["result"]["stopped"], true);
+}
+
+#[test]
 fn a_renamed_folder_can_be_stopped_by_its_registered_path() {
     let s = Session::new();
     s.json(&["server", "status"]);
@@ -110,6 +132,31 @@ fn a_renamed_folder_can_be_stopped_by_its_registered_path() {
     let stopped = c.call(2, "folder.stop", params);
     assert_eq!(stopped["result"]["stopped"], true, "{stopped}");
     assert!(std::net::TcpStream::connect(authority).is_err());
+}
+
+#[test]
+fn serving_a_retargeted_alias_uses_the_new_folder() {
+    let s = Session::new();
+    s.json(&["server", "status"]);
+    let old = s.root.join("old");
+    let new = s.root.join("new");
+    let alias = s.root.join("site");
+    std::fs::create_dir(&old).unwrap();
+    std::fs::create_dir(&new).unwrap();
+    std::os::unix::fs::symlink(&old, &alias).unwrap();
+    let params = json!({"folder": alias});
+    let mut c = s.connect();
+    let original = c.call(1, "folder.serve", params.clone())["result"]["url"].clone();
+    let before = c.call(2, "folder.watch", params.clone())["result"]["stamp"].clone();
+
+    std::fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(&new, &alias).unwrap();
+    let reply = c.call(3, "folder.serve", params.clone());
+    let url = reply["result"]["url"].as_str().unwrap();
+    assert_ne!(url, original.as_str().unwrap());
+    let after = c.call(4, "folder.watch", params)["result"]["stamp"].clone();
+    assert_eq!(after, c.call(5, "folder.watch", json!({"folder": new}))["result"]["stamp"]);
+    assert_ne!(after, before);
 }
 
 #[test]
@@ -204,4 +251,146 @@ fn stopping_a_folder_ends_a_watch_during_settling_even_if_served_again() {
     let ended = c.call(2, "folder.watch", json!({"folder": site, "since": "old stamp"}));
     stop.join().unwrap();
     assert_eq!(ended["error"]["data"]["kind"], "not_found", "{ended}");
+}
+
+#[test]
+fn killing_the_connection_owner_closes_its_folders() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+
+    if let Some(root) = std::env::var_os("HC_SERVE_OWNER_ROOT") {
+        let s = std::mem::ManuallyDrop::new(Session { root: root.into(), env: Vec::new(), bin: BIN.into() });
+        let mut owner = framed::Framed::open(&s);
+        let reply = owner.call("folder.serve", json!({"folder": s.root.join("site")}));
+        println!("serving {}", reply["result"]["url"].as_str().unwrap());
+        let _ = std::io::stdin().read(&mut [0]);
+        return;
+    }
+
+    let s = Session::new();
+    let site = s.root.join("site");
+    std::fs::create_dir(&site).unwrap();
+    std::fs::write(site.join("index.html"), "leased").unwrap();
+    let mut child = s
+        .program(std::env::current_exe().unwrap())
+        .args(["--exact", "killing_the_connection_owner_closes_its_folders", "--nocapture"])
+        .env("HC_SERVE_OWNER_ROOT", &s.root)
+        .arg("--test-threads=1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let url = (&mut output)
+        .lines()
+        .map_while(Result::ok)
+        .find_map(|line| line.split_once("serving ").map(|(_, url)| url.to_owned()));
+    let held = url
+        .as_deref()
+        .and_then(|url| url.split('/').nth(2))
+        .map(|authority| std::net::TcpStream::connect(authority).map(|stream| (authority, stream)));
+    child.kill().unwrap();
+    assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGKILL));
+    let (authority, mut stream) = held.expect("the owner reported a URL").expect("the port was open");
+    wait_until("the owner's HTTP port closed", || std::net::TcpStream::connect(authority).is_err());
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+    match stream.read(&mut [0]) {
+        Ok(0) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+        other => panic!("an existing connection should close: {other:?}"),
+    }
+}
+
+#[test]
+fn replacing_a_served_folder_updates_the_files_and_notifies_once() {
+    let s = Session::new();
+    s.json(&["server", "status"]);
+    let site = s.root.join("site");
+    let params = json!({"folder": site});
+    let replacement = s.root.join("replacement");
+    std::fs::create_dir(&site).unwrap();
+    std::fs::write(site.join("index.html"), "original").unwrap();
+    std::fs::create_dir(&replacement).unwrap();
+    std::fs::write(replacement.join("index.html"), "replacement").unwrap();
+
+    let mut c = s.connect();
+    let reply = c.call(1, "folder.serve", params.clone());
+    let url = reply["result"]["url"].as_str().unwrap();
+    let (host, token) = url.strip_prefix("http://").unwrap().split_once('/').unwrap();
+    let port = host.split_once(':').unwrap().1.parse().unwrap();
+    let target = format!("/{token}");
+    assert!(fetch(port, &target, host).1.ends_with("original"));
+    let stamp = c.call(2, "folder.watch", params.clone())["result"]["stamp"].clone();
+
+    std::fs::remove_dir_all(&site).unwrap();
+    let build = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(650));
+        std::fs::rename(replacement, site).unwrap();
+    });
+    let changed = c.call(3, "folder.watch", json!({"folder": params["folder"], "since": stamp, "timeout": 5}));
+    build.join().unwrap();
+    assert_eq!(changed["result"]["changed"], true, "{changed}");
+    let (status, body) = fetch(port, &target, host);
+    assert_eq!(status, 200, "{body}");
+    assert!(body.ends_with("replacement"), "{body}");
+    let settled = &changed["result"]["stamp"];
+    let quiet = c.call(4, "folder.watch", json!({"folder": params["folder"], "since": settled, "timeout": 0.5}));
+    assert_eq!(quiet["result"], json!({"stamp": settled, "changed": false}));
+}
+
+#[test]
+fn a_disconnected_owner_leaves_another_owners_folder_served() {
+    let s = Session::new();
+    let first_folder = s.root.join("first");
+    let shared_folder = s.root.join("shared");
+    std::fs::create_dir(&first_folder).unwrap();
+    std::fs::create_dir(&shared_folder).unwrap();
+    let mut owner = framed::Framed::open(&s);
+    let mut other = framed::Framed::open(&s);
+    let first = owner.call("folder.serve", json!({"folder": first_folder}));
+    let shared = owner.call("folder.serve", json!({"folder": shared_folder}));
+    let first = first["result"]["url"].as_str().unwrap().split('/').nth(2).unwrap();
+    assert_eq!(other.call("folder.serve", json!({"folder": shared_folder}))["result"], shared["result"]);
+    let shared = shared["result"]["url"].as_str().unwrap().split('/').nth(2).unwrap();
+
+    drop(owner);
+    wait_until("the first owner's port closed", || std::net::TcpStream::connect(first).is_err());
+    assert!(std::net::TcpStream::connect(shared).is_ok());
+    drop(other);
+    wait_until("the shared port closed", || std::net::TcpStream::connect(shared).is_err());
+}
+
+#[test]
+fn replacing_a_served_folders_ancestor_with_a_symlink_keeps_the_other_tree_private() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let s = Session::new();
+    s.json(&["server", "status"]);
+    let parent = s.root.join("parent");
+    let site = parent.join("site");
+    let outside = s.root.join("outside");
+    std::fs::create_dir_all(&site).unwrap();
+    std::fs::write(site.join("index.html"), "public").unwrap();
+    std::fs::create_dir_all(outside.join("site")).unwrap();
+    std::fs::write(outside.join("site/index.html"), "private").unwrap();
+    let mut c = s.connect();
+    let params = json!({"folder": std::fs::canonicalize(site).unwrap()});
+    let reply = c.call(1, "folder.serve", params.clone());
+    let url = reply["result"]["url"].as_str().unwrap();
+    let (host, token) = url.strip_prefix("http://").unwrap().split_once('/').unwrap();
+    let port = host.split_once(':').unwrap().1.parse().unwrap();
+    let stamp = c.call(2, "folder.watch", params.clone())["result"]["stamp"].clone();
+
+    let original = std::fs::metadata(&parent).unwrap().permissions();
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o111)).unwrap();
+    let response = fetch(port, &format!("/{token}"), host);
+    std::fs::set_permissions(&parent, original).unwrap();
+    assert_eq!(response.0, 200, "search permission on the ancestor is enough");
+
+    std::fs::rename(&parent, s.root.join("moved")).unwrap();
+    std::os::unix::fs::symlink(outside, parent).unwrap();
+    assert_eq!(fetch(port, &format!("/{token}"), host).0, 404);
+    let watched = c.call(3, "folder.watch", json!({"folder": params["folder"], "since": stamp, "timeout": 0.25}));
+    assert_eq!(watched["result"], json!({"stamp": stamp, "changed": false}));
+    assert_eq!(c.call(4, "folder.serve", params)["result"]["url"], url);
 }

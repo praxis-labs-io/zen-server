@@ -65,6 +65,8 @@ See [machines](machines.md).
 A request needs that token and a Host of `127.0.0.1` or `localhost` with the listener's port.
 It can read files within the served folder, including files reached by symlinks that stay inside it.
 Treat the URL as a read credential. Any local process with the URL can read the folder through the listener.
+A direct framed client holds a lease until its connection closes. The listener closes when its last lease ends.
+Plain and machine-routed calls hold a folder until explicitly stopped.
 `folder.stop` closes the listener and its connections.
 
 ## State and endpoints

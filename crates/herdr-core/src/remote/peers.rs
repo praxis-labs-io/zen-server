@@ -31,6 +31,7 @@ fn save_peers(core: &Core, st: &State) {
 /// and whatever waited in its outbox goes now.
 pub fn peer_joined(core: &Arc<Core>, conn: &Arc<Conn>, hello: &Value) {
     let (Some(id), Some(name)) = (hello["core"]["id"].as_str(), hello["core"]["name"].as_str()) else { return };
+    conn.peer.store(true, std::sync::atomic::Ordering::Relaxed);
     let (frames, mut out) = mpsc::unbounded_channel::<Vec<u8>>();
     let line = Line::new(frames, hello);
     let c = conn.clone();

@@ -46,11 +46,26 @@ pub fn connect(path: &Path) -> io::Result<Stream> {
 }
 
 pub fn open_folder(path: &Path) -> io::Result<File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    File::options().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(path)
+    let relative = path.strip_prefix("/").map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    open_relative(&File::open("/")?, relative, libc::O_RDONLY | libc::O_DIRECTORY)
 }
 
+pub(crate) fn folder_identity(folder: File) -> io::Result<super::FolderIdentity> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = folder.metadata()?;
+    Ok(super::FolderIdentity { id: [metadata.dev(), metadata.ino(), 0], _directory: Some(folder) })
+}
+
+#[cfg(target_os = "macos")]
+const SEARCH_DIRECTORY: libc::c_int = libc::O_SEARCH;
+#[cfg(target_os = "linux")]
+const SEARCH_DIRECTORY: libc::c_int = libc::O_PATH | libc::O_DIRECTORY;
+
 pub fn open_beneath(root: &File, _folder: &Path, relative: &Path) -> io::Result<File> {
+    open_relative(root, relative, libc::O_RDONLY | libc::O_NONBLOCK)
+}
+
+fn open_relative(root: &File, relative: &Path, final_flags: libc::c_int) -> io::Result<File> {
     use std::os::unix::ffi::OsStrExt;
     let mut current = root.try_clone()?;
     let mut components = relative.components().peekable();
@@ -59,10 +74,9 @@ pub fn open_beneath(root: &File, _folder: &Path, relative: &Path) -> io::Result<
             return Err(io::ErrorKind::InvalidInput.into());
         };
         let name = std::ffi::CString::new(name.as_bytes())?;
-        let mut flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK;
-        if components.peek().is_some() {
-            flags |= libc::O_DIRECTORY;
-        }
+        let flags = libc::O_CLOEXEC
+            | libc::O_NOFOLLOW
+            | if components.peek().is_some() { SEARCH_DIRECTORY } else { final_flags };
         let fd = unsafe { libc::openat(current.as_raw_fd(), name.as_ptr(), flags) };
         if fd < 0 {
             return Err(io::Error::last_os_error());
@@ -591,6 +605,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn opening_a_served_root_requires_a_directory_at_open_time() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = std::fs::canonicalize(dir("served-fifo")).unwrap();
+        let fifo = dir.join("fifo");
+        let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let error = open_folder(&fifo).unwrap_err();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(error.raw_os_error(), Some(libc::ENOTDIR));
     }
 
     fn assert_socket_gone(mut live: impl FnMut() -> bool) {

@@ -1,7 +1,8 @@
 //! Folders served over http on 127.0.0.1, so a page opened from a file has a real origin.
 
 use crate::rpc::RpcError;
-use std::collections::HashMap;
+use crate::wire::Conn;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -23,7 +24,7 @@ const SETTLE_AT_MOST: Duration = Duration::from_secs(1);
 
 /// The folders this core serves, each on a port of its own.
 #[derive(Default)]
-pub struct Sites(Mutex<Served>);
+pub struct Sites(tokio::sync::Mutex<Served>);
 
 #[derive(Default)]
 struct Served {
@@ -33,40 +34,74 @@ struct Served {
     addresses: HashMap<PathBuf, (u16, String)>,
 }
 
+impl Served {
+    fn registered_folder(&self, path: &Path) -> Option<&PathBuf> {
+        self.aliases.get(path).or_else(|| self.sites.get_key_value(path).map(|(folder, _)| folder))
+    }
+}
+
 struct Site {
     url: String,
+    root: Arc<Root>,
     listener: tokio::task::JoinHandle<()>,
     stop: tokio::sync::oneshot::Sender<()>,
+    leases: HashSet<Option<usize>>,
+}
+
+impl Site {
+    fn close(self) -> tokio::task::JoinHandle<()> {
+        let _ = self.stop.send(());
+        self.listener
+    }
 }
 
 /// One served folder: what a request must name to reach it.
 struct Root {
     folder: PathBuf,
-    directory: File,
     token: String,
     port: u16,
+    observation: Mutex<FolderObservation>,
+}
+
+#[derive(Default)]
+struct FolderObservation {
+    last: Option<crate::platform::FolderIdentity>,
+    replacements: u64,
 }
 
 impl Sites {
-    /// The URL that serves `folder`, ending in `/`: an absolute directory, served from its real path. Serving a
-    /// folder already served answers its URL again. A folder stopped earlier in this run is served at its old URL
-    /// again while its port is free.
-    pub async fn serve(&self, folder: &str) -> Result<String, RpcError> {
+    /// Serves an absolute folder at a loopback URL, reusing its old URL while its port is free.
+    /// The owner holds a connection lease. With no owner, the folder is held until stopped.
+    pub async fn serve(&self, folder: &str, owner: Option<&Arc<Conn>>) -> Result<String, RpcError> {
         let requested = PathBuf::from(folder);
         let path = folder.to_owned();
-        let (folder, directory) = crate::api::blocking(move || {
+        let resolved = crate::api::blocking(move || {
             let folder = real_folder(&path)?;
-            let directory = crate::platform::open_folder(&folder);
-            Ok((folder, directory))
+            let opened = crate::platform::open_folder(&folder);
+            Ok((folder, opened))
         })
-        .await?;
-        let mut served = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(url) = served.sites.get(&folder).map(|site| site.url.clone()) {
+        .await;
+        let mut served = self.0.lock().await;
+        if owner.is_some_and(|conn| conn.gone.load(std::sync::atomic::Ordering::SeqCst)) {
+            return Err(RpcError::new("unavailable", "the serving connection closed", ""));
+        }
+        let lease = owner.map(crate::remote::conn_key);
+        let registered = served
+            .sites
+            .contains_key(&requested)
+            .then_some(&requested)
+            .or_else(|| resolved.as_ref().ok().map(|(folder, _)| folder))
+            .cloned();
+        if let Some(folder) = registered
+            && let Some(site) = served.sites.get_mut(&folder)
+        {
+            site.leases.insert(lease);
+            let url = site.url.clone();
             served.aliases.insert(requested, folder);
             return Ok(url);
         }
-        let directory =
-            directory.map_err(|e| RpcError::new("io", format!("cannot open the folder to serve: {e}"), ""))?;
+        let (folder, directory) = resolved?;
+        directory.map_err(|e| RpcError::new("io", format!("cannot open the folder to serve: {e}"), ""))?;
         let listen = |port: u16| {
             std::net::TcpListener::bind(("127.0.0.1", port))
                 .and_then(|l| l.set_nonblocking(true).map(|()| l))
@@ -82,9 +117,10 @@ impl Sites {
         };
         let port = bound.local_addr().map_err(|e| RpcError::new("io", e.to_string(), ""))?.port();
         served.addresses.insert(folder.clone(), (port, token.clone()));
-        let root = Arc::new(Root { folder: folder.clone(), directory, token, port });
+        let root = Arc::new(Root { folder: folder.clone(), token, port, observation: Mutex::default() });
         let url = format!("http://127.0.0.1:{port}/{}/", root.token);
         let (stop, mut stopped) = tokio::sync::oneshot::channel();
+        let listener_root = root.clone();
         let listener = tokio::spawn(async move {
             let mut connections = tokio::task::JoinSet::new();
             loop {
@@ -93,7 +129,7 @@ impl Sites {
                     _ = &mut stopped => break,
                     _ = connections.join_next(), if !connections.is_empty() => {},
                     accepted = bound.accept() => match accepted {
-                        Ok((stream, _)) => { connections.spawn(answer(stream, root.clone())); }
+                        Ok((stream, _)) => { connections.spawn(answer(stream, listener_root.clone())); }
                         Err(_) => break,
                     },
                 }
@@ -102,8 +138,23 @@ impl Sites {
             connections.shutdown().await;
         });
         served.aliases.insert(requested, folder.clone());
-        served.sites.insert(folder, Site { url: url.clone(), listener, stop });
+        served.sites.insert(folder, Site { url: url.clone(), root, listener, stop, leases: HashSet::from([lease]) });
         Ok(url)
+    }
+
+    pub(crate) async fn release(&self, owner: usize) {
+        let mut served = self.0.lock().await;
+        let Served { sites, aliases, .. } = &mut *served;
+        let listeners: Vec<_> = sites
+            .extract_if(|_, site| site.leases.remove(&Some(owner)) && site.leases.is_empty())
+            .map(|(_, site)| site.close())
+            .collect();
+        if !listeners.is_empty() {
+            aliases.retain(|_, canonical| sites.contains_key(canonical));
+        }
+        for listener in listeners {
+            let _ = listener.await;
+        }
     }
 
     /// Waits for a served folder's files to change: the folder's stamp, and whether it differs from `since`. Without
@@ -116,76 +167,83 @@ impl Sites {
         timeout: Duration,
     ) -> Result<(String, bool), RpcError> {
         let path = folder.to_owned();
-        let folder = crate::api::blocking(move || real_folder(&path)).await?;
-        let registration =
-            || self.0.lock().unwrap_or_else(|e| e.into_inner()).sites.get(&folder).map(|site| site.listener.id());
+        let resolved = crate::api::blocking(move || real_folder(&path)).await;
+        let requested = Path::new(folder);
+        let served = self.0.lock().await;
+        let folder = match resolved {
+            _ if served.sites.contains_key(requested) => requested.to_path_buf(),
+            Ok(folder) => folder,
+            Err(error) => served.registered_folder(requested).cloned().ok_or(error)?,
+        };
         let not_served = || RpcError::new("not_found", format!("{} is not served", folder.display()), "");
-        let id = registration().ok_or_else(not_served)?;
+        let (id, root) =
+            served.sites.get(&folder).map(|site| (site.listener.id(), site.root.clone())).ok_or_else(not_served)?;
+        drop(served);
         let read = || {
-            let folder = folder.clone();
+            let root = root.clone();
+            let folder = &folder;
             async move {
-                let stamp = tokio::task::spawn_blocking(move || stamp(&folder))
+                let stamp = tokio::task::spawn_blocking(move || stamp(&root.folder, &root.observation))
                     .await
                     .map_err(|e| RpcError::new("io", e.to_string(), ""))?;
-                if registration() != Some(id) {
+                if self.0.lock().await.sites.get(folder).map(|site| site.listener.id()) != Some(id) {
                     return Err(not_served());
                 }
                 Ok(stamp)
             }
         };
-        let mut now = read().await?;
-        let Some(since) = since else { return Ok((now, false)) };
+        let Some(since) = since else {
+            return read()
+                .await?
+                .map(|now| (now, false))
+                .ok_or_else(|| RpcError::new("not_found", format!("{} is unavailable", folder.display()), ""));
+        };
         let deadline = tokio::time::Instant::now() + timeout;
-        while now == since {
+        let mut candidate = None;
+        let mut settle_by = None;
+        loop {
+            let now = read().await?;
             let time = tokio::time::Instant::now();
-            if time >= deadline {
-                return Ok((now, false));
+            let next = time + WATCH_EVERY;
+            if let Some(now) = now.filter(|now| now != since) {
+                let settle_by = *settle_by.get_or_insert(time + SETTLE_AT_MOST);
+                if candidate.as_ref() == Some(&now) || time >= settle_by {
+                    return Ok((now, true));
+                }
+                candidate = Some(now);
+                tokio::time::sleep_until(next.min(settle_by)).await;
+            } else {
+                candidate = None;
+                settle_by = None;
+                if time >= deadline {
+                    return Ok((since.to_owned(), false));
+                }
+                tokio::time::sleep_until(next.min(deadline)).await;
             }
-            tokio::time::sleep_until((time + WATCH_EVERY).min(deadline)).await;
-            now = read().await?;
         }
-        let settled_by = tokio::time::Instant::now() + SETTLE_AT_MOST;
-        while tokio::time::Instant::now() < settled_by {
-            tokio::time::sleep(WATCH_EVERY).await;
-            let next = read().await?;
-            if next == now {
-                break;
-            }
-            now = next;
-        }
-        Ok((now, true))
     }
 
     /// Stops serving `folder`, closing its port. False when it was not served.
     pub async fn stop(&self, folder: &str) -> Result<bool, RpcError> {
         let requested = Path::new(folder);
-        let registered = {
-            let served = self.0.lock().unwrap_or_else(|e| e.into_inner());
-            served.aliases.contains_key(requested) || served.sites.contains_key(requested)
-        };
+        let registered = self.0.lock().await.registered_folder(requested).is_some();
         let fallback = if registered {
             None
         } else {
             let path = folder.to_owned();
             Some(crate::api::blocking(move || real_folder(&path)).await)
         };
-        let site = {
-            let mut served = self.0.lock().unwrap_or_else(|e| e.into_inner());
-            let folder = match served.aliases.get(requested) {
-                Some(folder) => folder.clone(),
-                None if served.sites.contains_key(requested) => requested.to_path_buf(),
-                None => match fallback {
-                    Some(folder) => folder?,
-                    None => return Ok(false),
-                },
-            };
-            let site = served.sites.remove(&folder);
-            served.aliases.retain(|_, canonical| *canonical != folder);
-            site
+        let mut served = self.0.lock().await;
+        let folder = match served.registered_folder(requested) {
+            Some(folder) => folder.clone(),
+            None => match fallback {
+                Some(folder) => folder?,
+                None => return Ok(false),
+            },
         };
-        let Some(site) = site else { return Ok(false) };
-        let _ = site.stop.send(());
-        let _ = site.listener.await;
+        let Some(site) = served.sites.remove(&folder) else { return Ok(false) };
+        served.aliases.retain(|_, canonical| *canonical != folder);
+        let _ = site.close().await;
         Ok(true)
     }
 }
@@ -204,12 +262,16 @@ fn real_folder(folder: &str) -> Result<PathBuf, RpcError> {
 
 /// A hash of each entry below `folder`: its path, size and modified time. Hidden entries are skipped, since a
 /// repository's own folder changes on every git command, and so is everything past `MAX_WATCHED`.
-pub(crate) fn stamp(folder: &Path) -> String {
+fn stamp(folder: &Path, observation: &Mutex<FolderObservation>) -> Option<String> {
     use std::hash::{Hash, Hasher};
+    let identity = || crate::platform::folder_identity(crate::platform::open_folder(folder).ok()?).ok();
+    let mut observation = observation.lock().unwrap_or_else(|e| e.into_inner());
+    let directory = identity()?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    directory.id.hash(&mut hasher);
     let mut pending = vec![folder.to_path_buf()];
     let mut seen = 0;
-    while let Some(dir) = pending.pop() {
+    'scan: while let Some(dir) = pending.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
         entries.sort_by_key(|e| e.file_name());
@@ -219,7 +281,7 @@ pub(crate) fn stamp(folder: &Path) -> String {
             }
             seen += 1;
             if seen > MAX_WATCHED {
-                return format!("{:016x}", hasher.finish());
+                break 'scan;
             }
             let Ok(meta) = entry.metadata() else { continue };
             let path = entry.path();
@@ -231,7 +293,15 @@ pub(crate) fn stamp(folder: &Path) -> String {
             }
         }
     }
-    format!("{:016x}", hasher.finish())
+    if identity()?.id != directory.id {
+        return None;
+    }
+    if observation.last.as_ref().is_some_and(|last| last.id != directory.id) {
+        observation.replacements += 1;
+    }
+    observation.last = Some(directory);
+    observation.replacements.hash(&mut hasher);
+    Some(format!("{:016x}", hasher.finish()))
 }
 
 /// What a request asks of a served folder, decided from its head alone.
@@ -316,10 +386,11 @@ enum Found {
 }
 
 fn find(root: &Root, segments: &[String]) -> Found {
+    let Ok(directory) = crate::platform::open_folder(&root.folder) else { return Found::Missing };
     let inside = |path: &Path| {
         let real = std::fs::canonicalize(path).ok()?;
         let relative = real.strip_prefix(&root.folder).ok()?;
-        let file = crate::platform::open_beneath(&root.directory, &root.folder, relative).ok()?;
+        let file = crate::platform::open_beneath(&directory, &root.folder, relative).ok()?;
         let metadata = file.metadata().ok()?;
         Some((real, file, metadata))
     };
@@ -515,17 +586,36 @@ mod tests {
         let dir = crate::test_tmp().join(format!("hc-stamp-{}", crate::platform::random_hex()));
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::create_dir_all(dir.join(".git")).unwrap();
+        let dir = std::fs::canonicalize(dir).unwrap();
         std::fs::write(dir.join("sub/a.css"), "a").unwrap();
-        let first = stamp(&dir);
-        assert_eq!(stamp(&dir), first, "unchanged");
+        let observation = Mutex::default();
+        let read = || stamp(&dir, &observation);
+        let first = read();
+        assert_eq!(read(), first, "unchanged");
         std::fs::write(dir.join(".git/index"), "x").unwrap();
-        assert_eq!(stamp(&dir), first, "a hidden folder");
+        assert_eq!(read(), first, "a hidden folder");
         std::fs::write(dir.join("sub/a.css"), "ab").unwrap();
-        let grown = stamp(&dir);
+        let grown = read();
         assert_ne!(grown, first, "a nested file's size");
         std::fs::write(dir.join("b.html"), "").unwrap();
-        assert_ne!(stamp(&dir), grown, "a new file");
+        assert_ne!(read(), grown, "a new file");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_stamp_changes_when_an_empty_folder_is_replaced() {
+        let dir = crate::test_tmp().join(format!("hc-replace-{}", crate::platform::random_hex()));
+        std::fs::create_dir(&dir).unwrap();
+        let dir = std::fs::canonicalize(dir).unwrap();
+        let observation = Mutex::default();
+        let first = stamp(&dir, &observation).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+        assert_eq!(stamp(&dir, &observation), None);
+        std::fs::create_dir(&dir).unwrap();
+        let next = stamp(&dir, &observation).unwrap();
+        assert_ne!(next, first);
+        assert_eq!(stamp(&dir, &observation), Some(next));
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     #[cfg(unix)]
@@ -539,12 +629,7 @@ mod tests {
         std::os::unix::fs::symlink(dir.join("secret.txt"), site.join("link.txt")).unwrap();
         std::os::unix::fs::symlink("sub/index.html", site.join("inside.html")).unwrap();
         let site = std::fs::canonicalize(&site).unwrap();
-        let root = Root {
-            directory: crate::platform::open_folder(&site).unwrap(),
-            folder: site,
-            token: String::new(),
-            port: 0,
-        };
+        let root = Root { folder: site, token: String::new(), port: 0, observation: Mutex::default() };
         let at = |s: &[&str]| find(&root, &s.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert!(matches!(at(&["link.txt"]), Found::Missing), "a symlink out");
         assert!(matches!(at(&["inside.html"]), Found::File(_, "text/html; charset=utf-8")));
