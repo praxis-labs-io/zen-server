@@ -56,9 +56,19 @@ fn a_served_folder_answers_through_its_token_until_stopped() {
     assert_eq!(fetch(port, &format!("/{token}/../secret.txt"), &host).0, 404, "above the folder");
     assert_eq!(fetch(port, &format!("/{token}/%2e%2e/secret.txt"), &host).0, 404, "above the folder, encoded");
 
+    let mut idle = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    idle.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+    write!(idle, "GET /{token}/ HTTP/1.1\r\nHost: {host}\r\n").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(50));
     let stopped = c.call(3, "folder.stop", json!({"folder": folder}));
     assert_eq!(stopped["result"]["stopped"], true);
     assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err(), "its port closed");
+    let mut answer = [0; 1];
+    match idle.read(&mut answer) {
+        Ok(0) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+        other => panic!("its connections should close: {other:?}"),
+    }
     assert_eq!(c.call(4, "folder.stop", json!({"folder": folder}))["result"]["stopped"], false);
     let again = c.call(7, "folder.serve", json!({"folder": folder}))["result"]["url"].clone();
     assert_eq!(again, url, "served again at the origin and token it had, so a restored page's history still loads");

@@ -36,6 +36,7 @@ struct Served {
 struct Site {
     url: String,
     listener: tokio::task::JoinHandle<()>,
+    stop: tokio::sync::oneshot::Sender<()>,
 }
 
 /// One served folder: what a request must name to reach it.
@@ -77,13 +78,25 @@ impl Sites {
         served.addresses.insert(folder.clone(), (port, token.clone()));
         let root = Arc::new(Root { folder: folder.clone(), directory, token, port });
         let url = format!("http://127.0.0.1:{port}/{}/", root.token);
+        let (stop, mut stopped) = tokio::sync::oneshot::channel();
         let listener = tokio::spawn(async move {
-            while let Ok((stream, _)) = bound.accept().await {
-                tokio::spawn(answer(stream, root.clone()));
+            let mut connections = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = &mut stopped => break,
+                    _ = connections.join_next(), if !connections.is_empty() => {},
+                    accepted = bound.accept() => match accepted {
+                        Ok((stream, _)) => { connections.spawn(answer(stream, root.clone())); }
+                        Err(_) => break,
+                    },
+                }
             }
+            drop(bound);
+            connections.shutdown().await;
         });
         served.aliases.insert(requested, folder.clone());
-        served.sites.insert(folder, Site { url: url.clone(), listener });
+        served.sites.insert(folder, Site { url: url.clone(), listener, stop });
         Ok(url)
     }
 
@@ -150,7 +163,7 @@ impl Sites {
             site
         };
         let Some(site) = site else { return Ok(false) };
-        site.listener.abort();
+        let _ = site.stop.send(());
         let _ = site.listener.await;
         Ok(true)
     }
