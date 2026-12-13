@@ -241,6 +241,9 @@ the app carries them, `zen` and `ZenTerm_AgentSetup.bundle/` go to
 ~/.local/bin, ghostty's `shell-integration/` to the data folder, and its
 terminfo is compiled with `tic -x -o ~/.terminfo` when tic is there. An app
 with no folder for that CPU fails with `install_failed` naming the platform.
+When the payload carries `zen`, the install then runs `zen setup claude` and
+`zen setup pi` there. A setup that fails prints a warning and is listed in the
+result's `setup_failed`; the install stands.
 
 `hc machine ls` lists configured machines; see
 `hc machine --help` to configure SSH or `--via <cmd>` connections.

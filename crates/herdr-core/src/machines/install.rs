@@ -61,8 +61,7 @@ fn run_raw(
 /// Copies this very hc to `target` (same OS and CPU only), swaps it in at
 /// ~/.local/bin/herdr-core (adding `hc` beside it only if there is none),
 /// and restarts hc there in `session`, so terminals there keep running.
-/// Returns what the installed one says it is.
-pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) -> Result<String, RpcError> {
+pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) -> Result<Installed, RpcError> {
     check_target(to)?;
     let target = to.target;
     if let Some(s) = session {
@@ -86,7 +85,7 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
             ));
         }
         WINDOWS.lock().unwrap_or_else(|p| p.into_inner()).push(target.to_string());
-        return install_windows(paths, target, session);
+        return install_windows(paths, target, session).map(Installed::from);
     }
     if !probe.status.success() {
         return Err(RpcError::new(
@@ -134,7 +133,9 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
              swap \"$p/{name}\" \"$d/{name}\"; {alias}\
              {session}\"$d/{name}\" server restart > /dev/null; \"$d/{name}\" --version"
         );
-        return run_there(paths, to, &format!("sh -c '{script}'"), &std::fs::read(&tar).map_err(internal)?);
+        let version = run_there(paths, to, &format!("sh -c '{script}'"), &std::fs::read(&tar).map_err(internal)?)?;
+        let setup_failed = if payload.join(cli).is_file() { agent_setup(paths, to) } else { Vec::new() };
+        return Ok(Installed { version, setup_failed });
     }
     // Same OS and CPU: this very hc. Else this version's released build for it.
     let macos = there.starts_with("macos ");
@@ -164,7 +165,7 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
              \"$b\" --hc-install-bundle \"$b\" \"$d/{name}\"; \
              {session}\"$d/{name}\" server restart > /dev/null; \"$d/{name}\" --version"
         );
-        return run_there(paths, to, &format!("sh -c '{script}'"), &exe);
+        return run_there(paths, to, &format!("sh -c '{script}'"), &exe).map(Installed::from);
     }
     let guard = if macos {
         &format!(
@@ -182,7 +183,47 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
          mv -f $t $d/{name}; {alias}\
          {session}$d/{name} server restart > /dev/null; $d/{name} --version"
     );
-    run_there(paths, to, &format!("sh -c '{script}'"), &exe)
+    run_there(paths, to, &format!("sh -c '{script}'"), &exe).map(Installed::from)
+}
+
+/// What an install left there.
+pub struct Installed {
+    /// What the installed server says it is.
+    pub version: String,
+    /// Each `zen setup <agent>` that failed there, with its last error line.
+    pub setup_failed: Vec<String>,
+}
+
+impl From<String> for Installed {
+    fn from(version: String) -> Self {
+        Installed { version, setup_failed: Vec::new() }
+    }
+}
+
+/// The agents `zen setup` teaches zen to on a Linux machine, in order.
+const SETUP_AGENTS: [&str; 2] = ["claude", "pi"];
+
+/// Runs `zen setup claude`, then `zen setup pi`, with the `zen` the install put in ~/.local/bin
+/// there: the ones that failed. A failure leaves the install in place, since a broken
+/// ~/.claude/settings.json alone fails it.
+fn agent_setup(paths: &crate::paths::Paths, to: Reach) -> Vec<String> {
+    let name = crate::brand::AGENT_CLI;
+    SETUP_AGENTS
+        .into_iter()
+        .filter_map(|agent| {
+            let why = match run_raw(paths, to, &format!("sh -c '\"$HOME/.local/bin/{name}\" setup {agent}'"), b"") {
+                Ok(out) if out.status.success() => return None,
+                Ok(out) => match last_line(&out.stderr) {
+                    line if line.is_empty() => {
+                        format!("exit {}", out.status.code().map_or("?".into(), |c| c.to_string()))
+                    }
+                    line => line,
+                },
+                Err(e) => e.message,
+            };
+            Some(format!("{name} setup {agent} failed on {}: {why}", to.target))
+        })
+        .collect()
 }
 
 /// Where a Linux payload keeps ghostty's `xterm-ghostty` terminfo source, `infocmp -x` text.

@@ -43,6 +43,12 @@ fn at_terminal() -> bool {
     std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
 }
 
+fn warn_setup(failed: &[String]) {
+    for line in failed {
+        eprintln!("warning: {line}; the install stands");
+    }
+}
+
 /// How a listed machine is reached.
 fn reach_of(m: &Value) -> crate::machines::Reach<'_> {
     crate::machines::Reach { target: m["target"].as_str().unwrap_or_default(), via: m["via"] == true }
@@ -73,9 +79,12 @@ pub(super) fn machine(
                             return Err(e);
                         }
                     }
-                    let version = crate::machines::install::install(paths, reach, p.session.as_deref())?;
-                    eprintln!("{target} now has {version}");
-                    call("machine.add", to(&p))?
+                    let installed = crate::machines::install::install(paths, reach, p.session.as_deref())?;
+                    eprintln!("{target} now has {}", installed.version);
+                    warn_setup(&installed.setup_failed);
+                    let mut m = call("machine.add", to(&p))?;
+                    m["setup_failed"] = json!(installed.setup_failed);
+                    m
                 }
                 other => other?,
             };
@@ -143,9 +152,12 @@ pub(super) fn machine(
                     "see `hc machine ls`",
                 ));
             };
-            let version = crate::machines::install::install(paths, reach_of(&m), m["session"].as_str())?;
-            let human = format!("{} now runs {version}; its terminals kept running", p.machine);
-            Out { json: json!({"machine": p.machine, "version": version}), human }
+            let installed = crate::machines::install::install(paths, reach_of(&m), m["session"].as_str())?;
+            warn_setup(&installed.setup_failed);
+            let human = format!("{} now runs {}; its terminals kept running", p.machine, installed.version);
+            let json =
+                json!({"machine": p.machine, "version": installed.version, "setup_failed": installed.setup_failed});
+            Out { json, human }
         }
         MachineCmd::Rename(p) => {
             let m = call("machine.rename", to(&p))?;
