@@ -24,11 +24,11 @@ static FORWARDS: Mutex<Vec<Forward>> = Mutex::new(Vec::new());
 pub fn add(paths: &crate::paths::Paths, m: &Machine, host: &str, port: u16) -> Result<u16, RpcError> {
     let host = check(m, host, port)?;
     let mut forwards = FORWARDS.lock().unwrap_or_else(|p| p.into_inner());
-    let master = match master_pid(paths, &m.target) {
+    let master = match master_pid(paths, &m.target)? {
         Some(pid) => pid,
         None => {
             open_login(paths, m.reach())?;
-            master_pid(paths, &m.target)
+            master_pid(paths, &m.target)?
                 .ok_or_else(|| crate::machines::unreachable(m.reach(), "the shared login ended as it opened"))?
         }
     };
@@ -53,17 +53,22 @@ pub fn add(paths: &crate::paths::Paths, m: &Machine, host: &str, port: u16) -> R
 }
 
 /// Ends the forward of `host:port` on machine `m`; returns whether there was one.
-pub fn remove(paths: &crate::paths::Paths, m: &Machine, host: &str, port: u16) -> bool {
-    let Some(host) = loopback_host(host) else { return false };
+pub fn remove(paths: &crate::paths::Paths, m: &Machine, host: &str, port: u16) -> Result<bool, RpcError> {
+    let Some(host) = loopback_host(host) else { return Ok(false) };
     let mut forwards = FORWARDS.lock().unwrap_or_else(|p| p.into_inner());
     let Some(i) = forwards.iter().position(|f| f.machine == m.id && f.host == host && f.port == port) else {
-        return false;
+        return Ok(false);
     };
-    let gone = forwards.remove(i);
-    if master_pid(paths, &m.target) == Some(gone.master) {
-        let _ = control(paths, &m.target, "cancel", &spec(gone.local, host, port));
+    let forward = &forwards[i];
+    if master_pid(paths, &m.target)? == Some(forward.master) {
+        let out = control(paths, &m.target, "cancel", &spec(forward.local, host, port))?;
+        if !out.status.success() && master_pid(paths, &m.target)? == Some(forward.master) {
+            let why = String::from_utf8_lossy(&out.stderr);
+            return Err(RpcError::new("forward_failed", format!("ssh did not cancel the forward: {}", why.trim()), ""));
+        }
     }
-    true
+    forwards.remove(i);
+    Ok(true)
 }
 
 /// A forward needs a shared login, which a command (`via`) and Windows' ssh lack, and reaches only loopback there.
@@ -131,10 +136,26 @@ fn control(paths: &crate::paths::Paths, target: &str, op: &str, spec: &str) -> R
     cmd.output().map_err(|e| RpcError::internal(format!("cannot run ssh: {e}")))
 }
 
-fn master_pid(paths: &crate::paths::Paths, target: &str) -> Option<u32> {
+fn master_pid(paths: &crate::paths::Paths, target: &str) -> Result<Option<u32>, RpcError> {
     let mut cmd = crate::machines::ssh(paths, target, &[]);
-    let out = cmd.args(["-O", "check", target]).stdin(std::process::Stdio::null()).output().ok()?;
-    out.status.success().then(|| pid_in(&String::from_utf8_lossy(&out.stderr))).flatten()
+    let out = cmd
+        .args(["-O", "check", target])
+        .env("LC_ALL", "C")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| RpcError::new("forward_failed", format!("cannot check the shared ssh login: {e}"), ""))?;
+    let said = String::from_utf8_lossy(&out.stderr);
+    if out.status.success() {
+        if let Some(pid) = pid_in(&said) {
+            return Ok(Some(pid));
+        }
+    } else if said.lines().any(|line| {
+        line.starts_with("Control socket connect(")
+            && (line.ends_with(": No such file or directory") || line.ends_with(": Connection refused"))
+    }) {
+        return Ok(None);
+    }
+    Err(RpcError::new("forward_failed", format!("cannot check the shared ssh login: {}", said.trim()), ""))
 }
 
 /// The pid in ssh's `Master running (pid=1234)`.

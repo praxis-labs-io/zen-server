@@ -224,7 +224,7 @@ methods! { Ctx<'_>;
         errors ["invalid_params", "machine_unknown", "no_login", "needs_login", "unreachable", "forward_failed"];
     "machine.unforward" => machine_unforward, ForwardParams => UnforwardResult,
         "End the forward machine.forward added for `host` and `port` on a machine.",
-        errors ["machine_unknown"];
+        errors ["machine_unknown", "forward_failed"];
     "rpc.discover" => rpc_discover, Empty => serde_json::Value,
         "The whole API as an OpenRPC document: every method with its params, result and errors in JSON Schema.",
         errors [];
