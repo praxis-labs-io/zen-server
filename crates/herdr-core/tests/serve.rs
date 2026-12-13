@@ -21,6 +21,7 @@ fn a_served_folder_answers_through_its_token_until_stopped() {
     let dir = test_tmp().join(format!("hc-serve-{}", std::process::id()));
     let site = dir.join("site");
     std::fs::create_dir_all(site.join("data")).unwrap();
+    std::fs::create_dir(site.join("meeting notes")).unwrap();
     std::fs::write(site.join("index.html"), "<h1>hi</h1>").unwrap();
     std::fs::write(site.join("data/a.json"), r#"{"a":1}"#).unwrap();
     std::fs::write(dir.join("secret.txt"), "secret").unwrap();
@@ -40,6 +41,9 @@ fn a_served_folder_answers_through_its_token_until_stopped() {
     assert!(answer.contains("Content-Type: application/json") && answer.ends_with(r#"{"a":1}"#), "{answer}");
     let (status, answer) = fetch(port, &format!("/{token}/"), &format!("localhost:{port}"));
     assert!(status == 200 && answer.contains("text/html") && answer.ends_with("<h1>hi</h1>"), "{answer}");
+    let (status, answer) = fetch(port, &format!("/{token}/meeting%20notes"), &host);
+    assert_eq!(status, 301, "{answer}");
+    assert!(answer.contains(&format!("Location: /{token}/meeting%20notes/\r\n")), "{answer}");
     assert_eq!(fetch(port, "/data/a.json", &host).0, 404, "no token");
     assert_eq!(fetch(port, &format!("/{token}/data/a.json"), &format!("rebound.example:{port}")).0, 404);
     assert_eq!(fetch(port, &format!("/{token}/../secret.txt"), &host).0, 404, "above the folder");

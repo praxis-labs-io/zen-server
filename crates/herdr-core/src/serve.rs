@@ -202,11 +202,11 @@ pub(crate) fn stamp(folder: &Path) -> String {
 
 /// What a request asks of a served folder, decided from its head alone.
 #[derive(Debug, PartialEq)]
-pub(crate) enum Ask {
-    /// The file at these segments below the folder; `slash` when the path ended in one.
+pub(crate) enum Ask<'a> {
+    /// The file at these segments below the folder; the encoded path is used for redirects.
     File {
         segments: Vec<String>,
-        slash: bool,
+        path: &'a str,
         head: bool,
     },
     Moved(String),
@@ -215,13 +215,13 @@ pub(crate) enum Ask {
     Bad,
 }
 
-pub(crate) fn ask(head: &str, token: &str, port: u16) -> Ask {
+pub(crate) fn ask<'a>(head: &'a str, token: &str, port: u16) -> Ask<'a> {
     let mut lines = head.split("\r\n");
     let mut line = lines.next().unwrap_or_default().split(' ');
     let (Some(method), Some(target), Some(version), None) = (line.next(), line.next(), line.next(), line.next()) else {
         return Ask::Bad;
     };
-    if !version.starts_with("HTTP/1.") || !target.starts_with('/') {
+    if !version.starts_with("HTTP/1.") || !target.starts_with('/') || target.bytes().any(|b| b.is_ascii_control()) {
         return Ask::Bad;
     }
     let hosts: Vec<&str> = lines
@@ -253,7 +253,7 @@ pub(crate) fn ask(head: &str, token: &str, port: u16) -> Ask {
             _ => return Ask::NotFound,
         }
     }
-    Ask::File { segments, slash: path.ends_with('/'), head }
+    Ask::File { segments, path, head }
 }
 
 fn decoded(part: &str) -> Option<String> {
@@ -310,10 +310,10 @@ async fn answer(mut stream: TcpStream, root: Arc<Root>) {
         return;
     };
     let bytes = match ask(&head, &root.token, root.port) {
-        Ask::File { segments, slash, head } => {
+        Ask::File { segments, path, head } => {
             let site = root.clone();
-            let path = segments.clone();
-            let found = tokio::task::spawn_blocking(move || match find(&site, &path) {
+            let slash = path.ends_with('/');
+            let found = tokio::task::spawn_blocking(move || match find(&site, &segments) {
                 Found::Folder(_) if !slash => Some(None),
                 Found::File(mut file, kind) | Found::Folder(Some((mut file, kind))) => {
                     let mut body = Vec::new();
@@ -327,7 +327,7 @@ async fn answer(mut stream: TcpStream, root: Arc<Root>) {
             match found {
                 Some(Some((kind, body))) => reply(200, kind, &body, head, &[]),
                 Some(None) => {
-                    let to = format!("/{}/{}/", root.token, segments.join("/"));
+                    let to = format!("{path}/");
                     reply(301, "text/plain", b"moved\n", head, &[("Location", &to)])
                 }
                 None => reply(404, "text/plain", b"not found\n", head, &[]),
@@ -418,15 +418,15 @@ mod tests {
         format!("GET {target} HTTP/1.1\r\nHost: {host}\r\nAccept: */*\r\n\r\n")
     }
 
-    fn file(segments: &[&str], slash: bool) -> Ask {
-        Ask::File { segments: segments.iter().map(|s| s.to_string()).collect(), slash, head: false }
+    fn file<'a>(segments: &[&str], path: &'a str) -> Ask<'a> {
+        Ask::File { segments: segments.iter().map(|s| s.to_string()).collect(), path, head: false }
     }
 
     #[test]
     fn a_request_reaches_a_file_only_through_its_token_and_a_loopback_host() {
         let host = "127.0.0.1:4000";
-        assert_eq!(ask(&get("/tok/data/a.json?x=1", host), "tok", 4000), file(&["data", "a.json"], false));
-        assert_eq!(ask(&get("/tok/", "LOCALHOST:4000"), "tok", 4000), file(&[], true));
+        assert_eq!(ask(&get("/tok/data/a.json?x=1", host), "tok", 4000), file(&["data", "a.json"], "/tok/data/a.json"));
+        assert_eq!(ask(&get("/tok/", "LOCALHOST:4000"), "tok", 4000), file(&[], "/tok/"));
         assert_eq!(ask(&get("/tok", host), "tok", 4000), Ask::Moved("/tok/".into()));
         assert_eq!(ask(&get("/other/a.json", host), "tok", 4000), Ask::NotFound, "another token");
         assert_eq!(ask(&get("/a.json", host), "tok", 4000), Ask::NotFound, "no token");
@@ -450,13 +450,13 @@ mod tests {
         for target in ["/tok/../x", "/tok/a/%2e%2e/%2e%2e/x", "/tok/a%2fb", "/tok/a%5cb", "/tok/%00", "/tok/%zz"] {
             assert_eq!(ask(&get(target, host), "tok", 4000), Ask::NotFound, "{target}");
         }
-        assert_eq!(ask(&get("/tok/a%20b.html", host), "tok", 4000), file(&["a b.html"], false));
+        assert_eq!(ask(&get("/tok/a%20b.html", host), "tok", 4000), file(&["a b.html"], "/tok/a%20b.html"));
     }
 
     #[test]
     fn only_get_and_head_are_answered() {
         let head = "HEAD /tok/a HTTP/1.1\r\nHost: 127.0.0.1:4000\r\n\r\n";
-        assert_eq!(ask(head, "tok", 4000), Ask::File { segments: vec!["a".into()], slash: false, head: true });
+        assert_eq!(ask(head, "tok", 4000), Ask::File { segments: vec!["a".into()], path: "/tok/a", head: true });
         let post = "POST /tok/a HTTP/1.1\r\nHost: 127.0.0.1:4000\r\n\r\n";
         assert_eq!(ask(post, "tok", 4000), Ask::NotAllowed);
         assert_eq!(ask("GET /tok/a\r\n\r\n", "tok", 4000), Ask::Bad);
