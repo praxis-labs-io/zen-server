@@ -5,15 +5,25 @@ mod common;
 
 use common::*;
 use serde_json::json;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn write(path: &Path, contents: impl AsRef<[u8]>, mode: u32) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, contents).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+fn gzip(path: &Path) -> Vec<u8> {
+    let output = Command::new("gzip").arg("-9c").arg(path).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    output.stdout
+}
 
 #[test]
 fn a_linux_box_gets_the_payload_from_beside_the_app_server_with_no_download() {
     use herdr_core::brand::{AGENT_CLI, DATA_DIR, EXECUTABLE, bundled_executable};
-    let write = |path: &std::path::Path, text: &str, mode: u32| {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
-    };
     let mut bare = Session::new();
     bare.bin = bare.root.join("bin/herdr-core");
     let mut s = Session::new();
@@ -27,12 +37,16 @@ fn a_linux_box_gets_the_payload_from_beside_the_app_server_with_no_download() {
     // zen's setup: logs each call there, and fails claude's while ~/broken-settings exists.
     let zen = "#!/bin/sh\necho \"$@\" >> \"$HOME/setup-log\"\n\
                [ \"$2\" = claude ] && [ -e \"$HOME/broken-settings\" ] && { echo 'settings.json is not JSON' >&2; exit 1; }\nexit 0\n";
-    write(&payload.join(AGENT_CLI), zen, 0o644);
+    let fixture = s.root.join(AGENT_CLI);
+    write(&fixture, zen, 0o644);
+    let compressed = payload.join(format!("{AGENT_CLI}.gz"));
+    write(&compressed, gzip(&fixture), 0o644);
     write(&payload.join("ZenTerm_AgentSetup.bundle/skill/SKILL.md"), "skill", 0o644);
     write(&payload.join("terminfo/xterm-ghostty.terminfo"), "xterm-ghostty|test,\n\tcolors#256,\n", 0o644);
     write(&payload.join("shell-integration/bash/ghostty.bash"), "# marks", 0o644);
 
     write(&bare.root.join("fakebin/uname"), "#!/bin/sh\necho Linux aarch64\n", 0o755);
+    write(&bare.root.join("fakebin/gzip"), "#!/bin/sh\ntouch \"$HOME/remote-gzip\"\nexit 1\n", 0o755);
     let tic = format!(
         "#!/bin/sh\necho \"$@\" > {0}/tic-args\nmkdir -p \"$3/x\"; touch \"$3/x/xterm-ghostty\"\n",
         bare.root.display()
@@ -46,7 +60,11 @@ fn a_linux_box_gets_the_payload_from_beside_the_app_server_with_no_download() {
     bare.bin = bare.root.join(".local/bin").join(EXECUTABLE);
     let local = bare.root.join(".local");
     assert!(bare.bin.exists(), "the payload's server is installed");
-    assert_eq!(std::fs::read_to_string(local.join("bin").join(AGENT_CLI)).unwrap(), zen);
+    let installed_zen = local.join("bin").join(AGENT_CLI);
+    assert!(installed_zen.is_file(), "the decompressed CLI is installed");
+    assert_eq!(std::fs::read_to_string(&installed_zen).unwrap(), zen);
+    assert_eq!(std::fs::metadata(&installed_zen).unwrap().permissions().mode() & 0o777, 0o755);
+    assert!(!bare.root.join("remote-gzip").exists());
     let setup_log = || std::fs::read_to_string(bare.root.join("setup-log")).unwrap_or_default();
     assert_eq!(setup_log(), "setup claude\nsetup pi\n", "once the server restarted, zen set up both agents");
     assert_eq!(added["setup_failed"], json!([]), "{added}");
@@ -71,7 +89,7 @@ fn a_linux_box_gets_the_payload_from_beside_the_app_server_with_no_download() {
     std::fs::remove_file(bare.root.join("broken-settings")).unwrap();
 
     // A payload without zen leaves the one there and runs no setup; a machine whose tic fails reports no terminfo.
-    std::fs::remove_file(payload.join(AGENT_CLI)).unwrap();
+    std::fs::remove_file(compressed).unwrap();
     std::fs::remove_dir_all(&terminfo).unwrap();
     write(&bare.root.join("fakebin/tic"), "#!/bin/sh\nexit 1\n", 0o755);
     s.json(&["machine", "update", "bare"]);
@@ -88,8 +106,7 @@ fn a_linux_box_gets_the_payload_from_beside_the_app_server_with_no_download() {
     assert!(missing["error"]["message"].as_str().unwrap().contains("linux x86_64"), "{missing}");
 }
 
-#[test]
-fn a_dev_build_installs_a_linux_box_from_the_payload_beside_its_bundle() {
+fn dev_linux_install() -> (Session, Session, PathBuf) {
     use herdr_core::brand::{EXECUTABLE, bundled_executable};
     let mut bare = Session::new();
     bare.bin = bare.root.join("bin/herdr-core");
@@ -102,13 +119,47 @@ fn a_dev_build_installs_a_linux_box_from_the_payload_beside_its_bundle() {
     std::fs::create_dir_all(payload.join("terminfo")).unwrap();
     std::fs::write(payload.join("terminfo/xterm-ghostty.terminfo"), "xterm-ghostty|test,\n").unwrap();
     std::fs::copy(BIN, payload.join(EXECUTABLE)).unwrap();
-    std::fs::create_dir_all(bare.root.join("fakebin")).unwrap();
-    let uname = bare.root.join("fakebin/uname");
-    std::fs::write(&uname, "#!/bin/sh\necho Linux x86_64\n").unwrap();
-    std::fs::set_permissions(&uname, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    write(&bare.root.join("fakebin/uname"), "#!/bin/sh\necho Linux x86_64\n", 0o755);
     s.env.push(fake_ssh(&s, &[("bare", &bare)]));
     s.env.push(("HERDR_RELEASES_URL".into(), "http://127.0.0.1:9".into()));
-    s.json(&["machine", "add", "bare", "--install"]);
+    (bare, s, payload)
+}
+
+#[test]
+fn a_dev_build_installs_its_server_without_a_compressed_agent_cli() {
+    use herdr_core::brand::{AGENT_CLI, EXECUTABLE};
+    let (mut bare, s, payload) = dev_linux_install();
+    write(&payload.join(AGENT_CLI), "#!/bin/sh\ntouch \"$HOME/setup-log\"\n", 0o755);
+    let added = s.json(&["machine", "add", "bare", "--install"]);
     bare.bin = bare.root.join(".local/bin").join(EXECUTABLE);
     assert!(bare.bin.exists(), "installed from Server/linux/x86_64");
+    let cli = bare.bin.with_file_name(AGENT_CLI);
+    assert!(!cli.symlink_metadata().is_ok_and(|m| m.is_file()), "the payload has no compressed CLI");
+    assert!(!bare.root.join("setup-log").exists());
+    assert_eq!(added["setup_failed"], json!([]), "{added}");
+}
+
+#[test]
+fn a_corrupt_or_truncated_agent_cli_fails_before_the_payload_is_sent() {
+    use herdr_core::brand::{AGENT_CLI, EXECUTABLE};
+    let (mut bare, s, payload) = dev_linux_install();
+    bare.bin = bare.root.join(".local/bin").join(EXECUTABLE);
+    write(
+        &bare.root.join("fakebin/head"),
+        "#!/bin/sh\ntouch \"$HOME/upload-started\"\nexec /usr/bin/head \"$@\"\n",
+        0o755,
+    );
+    let fixture = s.root.join(AGENT_CLI);
+    write(&fixture, "#!/bin/sh\nexit 0\n", 0o644);
+    let mut truncated = gzip(&fixture);
+    truncated.truncate(truncated.len() - 4);
+    let name = format!("{AGENT_CLI}.gz");
+    for bytes in [b"not gzip".as_slice(), truncated.as_slice()] {
+        write(&payload.join(&name), bytes, 0o644);
+        let (_, err) = s.err(&["--json", "machine", "add", "bare", "--install"]);
+        assert_eq!(err["error"]["kind"], "install_failed", "{err}");
+        assert!(err["error"]["message"].as_str().unwrap().contains(&name), "{err}");
+        assert!(!bare.root.join("upload-started").exists());
+        assert!(!bare.root.join(".local").exists());
+    }
 }

@@ -238,14 +238,16 @@ dropped line, and change nothing there.
 null; terminals still get `TERM=xterm-256color`.
 A server inside a Mac app installs a Linux machine from the app's
 `Contents/Resources/linux/<arch>/`, or the app's dev build from `linux/<arch>/`
-beside its server's bundle, with no download: the server and, when
-the app carries them, `zen` and `ZenTerm_AgentSetup.bundle/` go to
-~/.local/bin, ghostty's `shell-integration/` to the data folder, and its
-terminfo is compiled with `tic -x -o ~/.terminfo` when tic is there. An app
-with no folder for that CPU fails with `install_failed` naming the platform.
-When the payload carries `zen`, the install then runs `zen setup claude` and
-`zen setup pi` there. A setup that fails prints a warning and is listed in the
-result's `setup_failed`; the install stands.
+beside its server's bundle, with no download. The installer copies the server to ~/.local/bin
+and ghostty's `shell-integration/` to the data folder. It compiles terminfo
+with `tic -x -o ~/.terminfo` when tic is there. An app with no payload for
+that CPU fails with `install_failed` naming the platform.
+When the payload carries `zen.gz`, the Mac expands it before sending the
+payload. A corrupt or truncated file fails with `install_failed` naming the
+file. The installer puts the executable `zen` and any
+`ZenTerm_AgentSetup.bundle/` in ~/.local/bin, then runs `zen setup claude`
+and `zen setup pi` there. A setup failure prints a warning and appears in the
+result's `setup_failed`. The install stands.
 
 `hc machine ls` lists configured machines; see
 `hc machine --help` to configure SSH or `--via <cmd>` connections.

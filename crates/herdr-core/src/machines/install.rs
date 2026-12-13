@@ -113,7 +113,7 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
     if let Some(arch) = there.strip_prefix("linux ")
         && let Some(payload) = crate::host_app::linux_payload(&current, arch)
     {
-        let (tar, n) = pack_linux_payload(target, &there, &payload, &scratch.0)?;
+        let (tar, n, has_cli) = pack_linux_payload(target, &there, &payload, &scratch.0)?;
         let setup = AGENT_SETUP;
         let cli = crate::brand::AGENT_CLI;
         let data = crate::brand::DATA_DIR;
@@ -134,7 +134,7 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
              {session}\"$d/{name}\" server restart > /dev/null; \"$d/{name}\" --version"
         );
         let version = run_there(paths, to, &format!("sh -c '{script}'"), &std::fs::read(&tar).map_err(internal)?)?;
-        let setup_failed = if payload.join(cli).is_file() { agent_setup(paths, to) } else { Vec::new() };
+        let setup_failed = if has_cli { agent_setup(paths, to) } else { Vec::new() };
         return Ok(Installed { version, setup_failed });
     }
     // Same OS and CPU: this very hc. Else this version's released build for it.
@@ -236,11 +236,15 @@ fn internal(e: std::io::Error) -> RpcError {
     RpcError::internal(e.to_string())
 }
 
-/// Packs the host app's payload folder for Linux on `there`'s CPU into one tar in `scratch`:
-/// its path and size. `install_failed`, naming the platform, when the app carries none.
-fn pack_linux_payload(target: &str, there: &str, payload: &Path, scratch: &Path) -> Result<(PathBuf, usize), RpcError> {
+fn pack_linux_payload(
+    target: &str,
+    there: &str,
+    payload: &Path,
+    scratch: &Path,
+) -> Result<(PathBuf, usize, bool), RpcError> {
     let name = crate::brand::EXECUTABLE;
-    let missing = [name, "shell-integration", TERMINFO_SOURCE].into_iter().find(|f| !payload.join(f).exists());
+    let required = [name, "shell-integration", TERMINFO_SOURCE];
+    let missing = required.into_iter().find(|f| !payload.join(f).exists());
     if let Some(missing) = missing {
         return Err(RpcError::new(
             "install_failed",
@@ -252,20 +256,42 @@ fn pack_linux_payload(target: &str, there: &str, payload: &Path, scratch: &Path)
         ));
     }
     let tar = scratch.join("linux-payload.tar");
-    let packed = std::process::Command::new("tar")
-        .arg("-cf")
-        .arg(&tar)
-        .arg("-C")
-        .arg(payload)
-        .arg(".")
-        .env("COPYFILE_DISABLE", "1")
-        .status()
-        .map_err(internal)?;
+    let mut pack = std::process::Command::new("tar");
+    pack.arg("-cf").arg(&tar).arg("-C").arg(payload).args(required).env("COPYFILE_DISABLE", "1");
+    let cli = crate::brand::AGENT_CLI;
+    let compressed = payload.join(format!("{cli}.gz"));
+    let expand_error = |why: &dyn std::fmt::Display| {
+        RpcError::new(
+            "install_failed",
+            format!("cannot expand {}: {why}", compressed.display()),
+            "nothing was changed there",
+        )
+    };
+    let has_cli = compressed.try_exists().map_err(|e| expand_error(&e))?;
+    if has_cli {
+        let staged = scratch.join(cli);
+        let file = std::fs::File::create(&staged).map_err(|e| expand_error(&e))?;
+        let expanded = std::process::Command::new("gzip")
+            .arg("-dc")
+            .arg(&compressed)
+            .stdout(file)
+            .output()
+            .map_err(|e| expand_error(&e))?;
+        if !expanded.status.success() {
+            return Err(expand_error(&last_line(&expanded.stderr)));
+        }
+        crate::platform::make_executable(&staged).map_err(|e| expand_error(&e))?;
+        if payload.join(AGENT_SETUP).is_dir() {
+            pack.arg(AGENT_SETUP);
+        }
+        pack.arg("-C").arg(scratch).arg(cli);
+    }
+    let packed = pack.status().map_err(internal)?;
     if !packed.success() {
         return Err(RpcError::internal(format!("cannot pack {}", payload.display())));
     }
     let n = std::fs::metadata(&tar).map_err(internal)?.len() as usize;
-    Ok((tar, n))
+    Ok((tar, n, has_cli))
 }
 
 fn install_payload(bin: &Path, scratch: &Path) -> Result<(Vec<u8>, bool), RpcError> {
