@@ -26,6 +26,36 @@ fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
     s.encode_wide().chain(Some(0)).collect()
 }
 
+pub fn open_folder(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let file = File::options().read(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(path)?;
+    if !file.metadata()?.is_dir() {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    Ok(file)
+}
+
+pub fn open_beneath(root: &File, folder: &Path, relative: &Path) -> io::Result<File> {
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    let final_path = |file: &File| -> io::Result<PathBuf> {
+        let handle = file.as_raw_handle();
+        let len = unsafe { GetFinalPathNameByHandleW(handle, null_mut(), 0, 0) };
+        let mut name = vec![0; len as usize];
+        let used = unsafe { GetFinalPathNameByHandleW(handle, name.as_mut_ptr(), len, 0) };
+        if used == 0 || used >= len {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(std::ffi::OsString::from_wide(&name[..used as usize]).into())
+    };
+    let file = File::options().read(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(folder.join(relative))?;
+    let root = final_path(root)?;
+    if root != folder || !final_path(&file)?.starts_with(&root) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(file)
+}
+
 fn check(ok: BOOL) -> io::Result<()> {
     if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }

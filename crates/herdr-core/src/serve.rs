@@ -2,6 +2,8 @@
 
 use crate::rpc::RpcError;
 use std::collections::HashMap;
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -38,6 +40,7 @@ struct Site {
 /// One served folder: what a request must name to reach it.
 struct Root {
     folder: PathBuf,
+    directory: File,
     token: String,
     port: u16,
 }
@@ -52,6 +55,8 @@ impl Sites {
         if let Some(site) = served.sites.get(&folder) {
             return Ok(site.url.clone());
         }
+        let directory = crate::platform::open_folder(&folder)
+            .map_err(|e| RpcError::new("io", format!("cannot open the folder to serve: {e}"), ""))?;
         let listen = |port: u16| {
             std::net::TcpListener::bind(("127.0.0.1", port))
                 .and_then(|l| l.set_nonblocking(true).map(|()| l))
@@ -67,7 +72,7 @@ impl Sites {
         };
         let port = bound.local_addr().map_err(|e| RpcError::new("io", e.to_string(), ""))?.port();
         served.addresses.insert(folder.clone(), (port, token.clone()));
-        let root = Arc::new(Root { folder: folder.clone(), token, port });
+        let root = Arc::new(Root { folder: folder.clone(), directory, token, port });
         let url = format!("http://127.0.0.1:{port}/{}/", root.token);
         let listener = tokio::spawn(async move {
             while let Ok((stream, _)) = bound.accept().await {
@@ -253,22 +258,31 @@ fn decoded(part: &str) -> Option<String> {
 
 /// Where a decided request lands in the folder, symlinks resolved.
 enum Found {
-    File(PathBuf),
+    File(File, &'static str),
     /// A folder, with its index.html when it has one.
-    Folder(Option<PathBuf>),
+    Folder(Option<(File, &'static str)>),
     Missing,
 }
 
-fn find(folder: &Path, segments: &[String]) -> Found {
-    let inside = |p: &Path| std::fs::canonicalize(p).ok().filter(|real| real.starts_with(folder));
-    let Some(real) = inside(&segments.iter().fold(folder.to_path_buf(), |p, s| p.join(s))) else {
+fn find(root: &Root, segments: &[String]) -> Found {
+    let inside = |path: &Path| {
+        let real = std::fs::canonicalize(path).ok()?;
+        let relative = real.strip_prefix(&root.folder).ok()?;
+        let file = crate::platform::open_beneath(&root.directory, &root.folder, relative).ok()?;
+        let metadata = file.metadata().ok()?;
+        Some((real, file, metadata))
+    };
+    let Some((real, file, metadata)) = inside(&segments.iter().fold(root.folder.clone(), |p, s| p.join(s))) else {
         return Found::Missing;
     };
-    if real.is_file() {
-        return Found::File(real);
+    if metadata.is_file() {
+        return Found::File(file, content_type(&real));
     }
-    if real.is_dir() {
-        return Found::Folder(inside(&real.join("index.html")).filter(|index| index.is_file()));
+    if metadata.is_dir() {
+        return Found::Folder(
+            inside(&real.join("index.html"))
+                .and_then(|(path, file, metadata)| metadata.is_file().then(|| (file, content_type(&path)))),
+        );
     }
     Found::Missing
 }
@@ -280,12 +294,13 @@ async fn answer(mut stream: TcpStream, root: Arc<Root>) {
     };
     let bytes = match ask(&head, &root.token, root.port) {
         Ask::File { segments, slash, head } => {
-            let folder = root.folder.clone();
+            let site = root.clone();
             let path = segments.clone();
-            let found = tokio::task::spawn_blocking(move || match find(&folder, &path) {
+            let found = tokio::task::spawn_blocking(move || match find(&site, &path) {
                 Found::Folder(_) if !slash => Some(None),
-                Found::File(file) | Found::Folder(Some(file)) => {
-                    std::fs::read(&file).ok().map(|body| Some((content_type(&file), body)))
+                Found::File(mut file, kind) | Found::Folder(Some((mut file, kind))) => {
+                    let mut body = Vec::new();
+                    file.read_to_end(&mut body).ok().map(|_| Some((kind, body)))
                 }
                 Found::Folder(None) | Found::Missing => None,
             })
@@ -457,10 +472,18 @@ mod tests {
         std::fs::write(dir.join("secret.txt"), "secret").unwrap();
         std::fs::write(site.join("sub/index.html"), "hi").unwrap();
         std::os::unix::fs::symlink(dir.join("secret.txt"), site.join("link.txt")).unwrap();
+        std::os::unix::fs::symlink("sub/index.html", site.join("inside.html")).unwrap();
         let site = std::fs::canonicalize(&site).unwrap();
-        let at = |s: &[&str]| find(&site, &s.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let root = Root {
+            directory: crate::platform::open_folder(&site).unwrap(),
+            folder: site,
+            token: String::new(),
+            port: 0,
+        };
+        let at = |s: &[&str]| find(&root, &s.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert!(matches!(at(&["link.txt"]), Found::Missing), "a symlink out");
-        assert!(matches!(at(&["sub"]), Found::Folder(Some(f)) if f.ends_with("sub/index.html")), "a folder's index");
+        assert!(matches!(at(&["inside.html"]), Found::File(_, "text/html; charset=utf-8")));
+        assert!(matches!(at(&["sub"]), Found::Folder(Some((_, "text/html; charset=utf-8")))), "a folder's index");
         assert!(matches!(at(&[]), Found::Folder(None)), "a folder without an index");
         assert!(matches!(at(&["nope"]), Found::Missing));
         std::fs::remove_dir_all(&dir).unwrap();
