@@ -27,6 +27,12 @@ pub fn bin(exe: &Path) -> Option<PathBuf> {
     Some(app(exe)?.join("Contents/MacOS")).filter(|d| d.is_dir())
 }
 
+/// The host app's payload for a Linux machine with CPU `arch` (`aarch64`, `x86_64`),
+/// `Contents/Resources/linux/<arch>`, when `exe` is the server inside it; the folder may be missing.
+pub fn linux_payload(exe: &Path, arch: &str) -> Option<PathBuf> {
+    Some(app(exe)?.join("Contents/Resources/linux").join(arch))
+}
+
 /// This server's own executable, links resolved, as the walks above take it.
 pub fn exe() -> Option<PathBuf> {
     std::env::current_exe().and_then(|e| e.canonicalize()).ok()

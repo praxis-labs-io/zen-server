@@ -3,7 +3,7 @@
 use super::{Reach, WINDOWS, WINDOWS_HC, check_target, control_path, unreachable};
 use crate::addr::check_name;
 use crate::rpc::RpcError;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// `uname -sm` as this binary names platforms: `linux x86_64`, `macos aarch64`.
 fn platform(uname: &str) -> String {
@@ -101,13 +101,44 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
         let out = run_raw(paths, to, &check, b"")?;
         crate::host_app::not_app(target, out.status.code(), &last_line(&out.stdout), &last_line(&out.stderr))?;
     }
-    // Same OS and CPU: this very hc. Else this version's released build for it.
     let scratch = crate::releases::Scratch::new()?;
-    let macos = there.starts_with("macos ");
-    let bundle = !macos || run_there(paths, to, "id -u", b"")? != "0";
     let current = std::env::current_exe()
         .and_then(|path| path.canonicalize())
         .map_err(|e| RpcError::internal(format!("cannot find this hc: {e}")))?;
+    let session = session.map(|s| format!("HC_SESSION={s} ")).unwrap_or_default();
+    let name = crate::brand::EXECUTABLE;
+    let alias = match crate::brand::ALIAS {
+        "" => String::new(),
+        a => format!("command -v {a} > /dev/null 2>&1 || [ -e $d/{a} ] || ln -s {name} $d/{a}; "),
+    };
+    if let Some(arch) = there.strip_prefix("linux ")
+        && let Some(payload) = crate::host_app::linux_payload(&current, arch)
+    {
+        let (tar, n) = pack_linux_payload(target, &there, &payload, &scratch.0)?;
+        let setup = AGENT_SETUP;
+        let cli = crate::brand::AGENT_CLI;
+        let data = crate::brand::DATA_DIR;
+        // Each file goes into a temp name beside its target, then swaps in.
+        let script = format!(
+            "set -e; d=$HOME/.local/bin; s=${{XDG_DATA_HOME:-$HOME/.local/share}}/{data}; mkdir -p \"$d\" \"$s\"; \
+             t=$(mktemp -d); trap \"rm -rf \\\"$t\\\"\" EXIT; p=$t/p; mkdir \"$p\"; \
+             head -c {n} > \"$t/p.tar\"; [ $(($(wc -c < \"$t/p.tar\"))) -eq {n} ] || {{ echo \"the copy arrived incomplete\" >&2; exit 3; }}; \
+             tar -xf \"$t/p.tar\" -C \"$p\"; chmod 755 \"$p/{name}\"; \
+             \"$p/{name}\" --version > /dev/null || {{ echo \"this server does not run there\" >&2; exit 4; }}; \
+             swap() {{ rm -rf \"$2.new\"; cp -R \"$1\" \"$2.new\"; rm -rf \"$2\"; mv \"$2.new\" \"$2\"; }}; \
+             swap \"$p/shell-integration\" \"$s/shell-integration\"; \
+             if command -v tic > /dev/null 2>&1; then \
+             tic -x -o \"$HOME/.terminfo\" \"$p/{TERMINFO_SOURCE}\" > /dev/null 2>&1 || echo \"tic could not compile xterm-ghostty\" >&2; fi; \
+             if [ -f \"$p/{cli}\" ]; then chmod 755 \"$p/{cli}\"; swap \"$p/{cli}\" \"$d/{cli}\"; \
+             [ ! -d \"$p/{setup}\" ] || swap \"$p/{setup}\" \"$d/{setup}\"; fi; \
+             swap \"$p/{name}\" \"$d/{name}\"; {alias}\
+             {session}\"$d/{name}\" server restart > /dev/null; \"$d/{name}\" --version"
+        );
+        return run_there(paths, to, &format!("sh -c '{script}'"), &std::fs::read(&tar).map_err(internal)?);
+    }
+    // Same OS and CPU: this very hc. Else this version's released build for it.
+    let macos = there.starts_with("macos ");
+    let bundle = !macos || run_there(paths, to, "id -u", b"")? != "0";
     let bin = if there == here && (bundle || !current.ends_with(crate::brand::bundled_executable())) {
         current
     } else {
@@ -124,8 +155,6 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
     };
     let (exe, bundled) = install_payload(&bin, &scratch.0)?;
     let n = exe.len();
-    let session = session.map(|s| format!("HC_SESSION={s} ")).unwrap_or_default();
-    let name = crate::brand::EXECUTABLE;
     if bundled {
         let app_exe = crate::brand::bundled_executable();
         let script = format!(
@@ -145,10 +174,6 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
     } else {
         ""
     };
-    let alias = match crate::brand::ALIAS {
-        "" => String::new(),
-        a => format!("command -v {a} > /dev/null 2>&1 || [ -e $d/{a} ] || ln -s {name} $d/{a}; "),
-    };
     // Into a temp file beside the target, checked whole and running, then swapped.
     let script = format!(
         "set -e; d=$HOME/.local/bin; mkdir -p $d; {guard}rm -f $d/.{name}.new.*; t=$d/.{name}.new.$$; \
@@ -158,6 +183,48 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
          {session}$d/{name} server restart > /dev/null; $d/{name} --version"
     );
     run_there(paths, to, &format!("sh -c '{script}'"), &exe)
+}
+
+/// Where a Linux payload keeps ghostty's `xterm-ghostty` terminfo source, `infocmp -x` text.
+const TERMINFO_SOURCE: &str = "terminfo/xterm-ghostty.terminfo";
+
+/// The folder `zen setup` reads the agents' skill and hooks from, beside `zen`.
+const AGENT_SETUP: &str = "ZenTerm_AgentSetup.resources";
+
+fn internal(e: std::io::Error) -> RpcError {
+    RpcError::internal(e.to_string())
+}
+
+/// Packs the host app's payload folder for Linux on `there`'s CPU into one tar in `scratch`:
+/// its path and size. `install_failed`, naming the platform, when the app carries none.
+fn pack_linux_payload(target: &str, there: &str, payload: &Path, scratch: &Path) -> Result<(PathBuf, usize), RpcError> {
+    let name = crate::brand::EXECUTABLE;
+    let missing = [name, "shell-integration", TERMINFO_SOURCE].into_iter().find(|f| !payload.join(f).exists());
+    if let Some(missing) = missing {
+        return Err(RpcError::new(
+            "install_failed",
+            format!(
+                "{target} is {there}, and this app carries no server for it: no {}",
+                payload.join(missing).display()
+            ),
+            "nothing was changed there",
+        ));
+    }
+    let tar = scratch.join("linux-payload.tar");
+    let packed = std::process::Command::new("tar")
+        .arg("-cf")
+        .arg(&tar)
+        .arg("-C")
+        .arg(payload)
+        .arg(".")
+        .env("COPYFILE_DISABLE", "1")
+        .status()
+        .map_err(internal)?;
+    if !packed.success() {
+        return Err(RpcError::internal(format!("cannot pack {}", payload.display())));
+    }
+    let n = std::fs::metadata(&tar).map_err(internal)?.len() as usize;
+    Ok((tar, n))
 }
 
 fn install_payload(bin: &Path, scratch: &Path) -> Result<(Vec<u8>, bool), RpcError> {

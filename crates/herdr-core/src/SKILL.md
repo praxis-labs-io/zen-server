@@ -217,7 +217,7 @@ hello, server.status and each machine carry `build`: the commit the build
 was made from, or null when the build names none.
 Each machine also reports `home`, `shell` (its own shell's argv), `configured_shell`
 (its host app config's `shell` key followed by `shell-args`, or null), `os`,
-`arch`, `integration` and `bin`. `integration` is the core's data folder,
+`arch`, `integration`, `bin` and `terminfo`. `integration` is the core's data folder,
 `$XDG_DATA_HOME/herdr-core` or else `~/.local/share/herdr-core`, once
 ghostty's `shell-integration/` is installed in it, else null. hello and
 server.status report this machine's. machine ls refreshes a connected
@@ -232,6 +232,14 @@ reports a null `bin`. install and update refuse such a Mac with
 `app_managed`: update the app on that machine instead. They also refuse a
 Mac with `install_failed` when that check gives no clean answer, such as a
 dropped line, and change nothing there.
+`terminfo` is `~/.terminfo` once it holds a compiled `xterm-ghostty`, else
+null; terminals still get `TERM=xterm-256color`.
+A server inside a Mac app installs a Linux machine from the app's
+`Contents/Resources/linux/<arch>/`, with no download: the server and, when
+the app carries them, `zen` and `ZenTerm_AgentSetup.resources/` go to
+~/.local/bin, ghostty's `shell-integration/` to the data folder, and its
+terminfo is compiled with `tic -x -o ~/.terminfo` when tic is there. An app
+with no folder for that CPU fails with `install_failed` naming the platform.
 
 `hc machine ls` lists configured machines; see
 `hc machine --help` to configure SSH or `--via <cmd>` connections.

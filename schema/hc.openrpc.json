@@ -576,6 +576,14 @@
               "null"
             ]
           },
+          "terminfo": {
+            "default": null,
+            "description": "The folder holding the compiled `xterm-ghostty` terminfo entry, `~/.terminfo`, for programs\nthat ask for it by name; terminals still get `TERM=xterm-256color`. Null when it holds none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "version": {
             "type": "string"
           }
@@ -859,6 +867,14 @@
             "description": "Short-lived (a sandbox for a task): clients may show it apart from the\nmachines that stay. hc treats it like any other.",
             "type": "boolean"
           },
+          "terminfo": {
+            "default": null,
+            "description": "The folder holding the compiled `xterm-ghostty` terminfo entry, `~/.terminfo`, for programs\nthat ask for it by name; terminals still get `TERM=xterm-256color`. Null when it holds none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "version": {
             "description": "Its hc version when last seen.",
             "type": "string"
@@ -1021,6 +1037,14 @@
             "default": false,
             "description": "Short-lived (a sandbox for a task): clients may show it apart from the\nmachines that stay. hc treats it like any other.",
             "type": "boolean"
+          },
+          "terminfo": {
+            "default": null,
+            "description": "The folder holding the compiled `xterm-ghostty` terminfo entry, `~/.terminfo`, for programs\nthat ask for it by name; terminals still get `TERM=xterm-256color`. Null when it holds none.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "version": {
             "description": "Its hc version when last seen.",
@@ -1638,6 +1662,14 @@
             },
             "type": [
               "array",
+              "null"
+            ]
+          },
+          "terminfo": {
+            "default": null,
+            "description": "The folder holding the compiled `xterm-ghostty` terminfo entry, `~/.terminfo`, for programs\nthat ask for it by name; terminals still get `TERM=xterm-256color`. Null when it holds none.",
+            "type": [
+              "string",
               "null"
             ]
           },

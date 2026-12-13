@@ -69,6 +69,9 @@ pub struct MachineFacts {
     /// The host app's executable folder, which the server appends to its
     /// terminals' PATH. Null when the server is not inside a host app.
     pub bin: Option<String>,
+    /// The folder holding the compiled `xterm-ghostty` terminfo entry, `~/.terminfo`, for programs
+    /// that ask for it by name; terminals still get `TERM=xterm-256color`. Null when it holds none.
+    pub terminfo: Option<String>,
 }
 
 impl MachineFacts {
@@ -84,6 +87,7 @@ impl MachineFacts {
         let integration = in_app
             .or_else(|| data.map(|d| d.join(crate::brand::DATA_DIR)).filter(|d| d.join("shell-integration").is_dir()));
         MachineFacts {
+            terminfo: home.as_deref().and_then(terminfo).map(|d| d.display().to_string()),
             home,
             shell: Some(crate::platform::own_shell()),
             configured_shell: crate::config::host_config(config).and_then(|text| crate::config::host_shell_in(&text)),
@@ -93,6 +97,12 @@ impl MachineFacts {
             bin: exe.as_deref().and_then(crate::host_app::bin).map(|d| d.display().to_string()),
         }
     }
+}
+
+/// `home`'s `.terminfo` when it holds `xterm-ghostty`, filed by first letter (ncurses on Linux) or its hex (macOS).
+fn terminfo(home: &str) -> Option<PathBuf> {
+    let dir = Path::new(home).join(".terminfo");
+    ["x", "78"].iter().any(|first| dir.join(first).join("xterm-ghostty").is_file()).then_some(dir)
 }
 
 impl Machine {
