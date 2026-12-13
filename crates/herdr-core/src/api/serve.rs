@@ -46,7 +46,8 @@ pub struct WatchResult {
 pub const WATCH_TIMEOUT: f64 = 30.0;
 
 pub(super) async fn folder_serve(core: Ctx<'_>, p: FolderParams) -> Result<ServeResult, RpcError> {
-    Ok(ServeResult { url: core.sites.serve(&p.folder).await? })
+    let owner = core.conn.filter(|conn| !crate::remote::is_peer(core, conn));
+    Ok(ServeResult { url: core.sites.serve(&p.folder, owner).await? })
 }
 
 pub(super) async fn folder_stop(core: Ctx<'_>, p: FolderParams) -> Result<StopServingResult, RpcError> {

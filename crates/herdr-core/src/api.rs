@@ -172,13 +172,13 @@ methods! { Ctx<'_>;
         "Edit a text file here or on a machine (`on`): each `old` must be found exactly once in the file as it was, edits must not overlap; all are made or none. Written like file.write.",
         errors ["invalid_params", "edit_failed", "not_found", "not_text", "io", "machine_unknown", "unavailable", "needs_update"];
     "folder.serve" => folder_serve, FolderParams => ServeResult,
-        "Serve a folder's files over http on 127.0.0.1 here or on a machine (`on`), so a page opened from a file has a real origin. A request must name the URL's token and a loopback Host, and reaches nothing above the folder, symlinks included; any other answers 404. Serving a folder already served answers its URL again.",
+        "Serve a folder's files over http on 127.0.0.1 here or on a machine (`on`), so a page opened from a file has a real origin. A request must name the URL's token and a loopback Host, and reaches nothing above the folder, symlinks included; any other answers 404. Serving a folder already served answers its URL again. A direct framed client holds a local folder until its connection closes. Plain and machine-routed calls hold a folder until explicitly stopped.",
         errors ["invalid_params", "not_found", "io", "machine_unknown", "unavailable", "needs_update"];
     "folder.stop" => folder_stop, FolderParams => StopServingResult,
         "Stop serving a folder here or on a machine (`on`), closing its port.",
         errors ["invalid_params", "not_found", "machine_unknown", "unavailable", "needs_update"];
     "folder.watch" => folder_watch, WatchParams => WatchResult,
-        "Wait for a served folder's files to change, here or on a machine (`on`): answers the folder's stamp, at once without `since`, else once the files differ from that stamp and a burst of writes has settled, or unchanged at `timeout`. Polls every 200 ms; hidden entries and those past the first 5,000 are not watched. A folder stopped meanwhile answers not_found.",
+        "Wait for a served folder's files to change, here or on a machine (`on`): answers the folder's stamp, at once without `since`, else once the files differ from that stamp and a burst of writes has settled, or unchanged at `timeout`. A replacement at the same path changes the stamp once the folder is available again. Polls every 200 ms; hidden entries and those past the first 5,000 are not watched. A folder stopped meanwhile answers not_found.",
         errors ["invalid_params", "not_found", "io", "machine_unknown", "unavailable", "needs_update"];
     "app.register" => app_register, AppRegisterParams => Empty,
         "The host app says where it takes control calls: an absolute socket path, kept across restarts.",

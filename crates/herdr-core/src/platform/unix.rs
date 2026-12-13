@@ -46,9 +46,24 @@ pub fn connect(path: &Path) -> io::Result<Stream> {
 }
 
 pub fn open_folder(path: &Path) -> io::Result<File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    File::options().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(path)
+    let relative = path.strip_prefix("/").map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let folder = open_beneath(&File::open("/")?, Path::new("/"), relative)?;
+    if !folder.metadata()?.is_dir() {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    Ok(folder)
 }
+
+pub fn folder_id(folder: &File) -> io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = folder.metadata()?;
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(target_os = "macos")]
+const SEARCH_DIRECTORY: libc::c_int = libc::O_SEARCH;
+#[cfg(target_os = "linux")]
+const SEARCH_DIRECTORY: libc::c_int = libc::O_PATH | libc::O_DIRECTORY;
 
 pub fn open_beneath(root: &File, _folder: &Path, relative: &Path) -> io::Result<File> {
     use std::os::unix::ffi::OsStrExt;
@@ -59,10 +74,9 @@ pub fn open_beneath(root: &File, _folder: &Path, relative: &Path) -> io::Result<
             return Err(io::ErrorKind::InvalidInput.into());
         };
         let name = std::ffi::CString::new(name.as_bytes())?;
-        let mut flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK;
-        if components.peek().is_some() {
-            flags |= libc::O_DIRECTORY;
-        }
+        let flags = libc::O_CLOEXEC
+            | libc::O_NOFOLLOW
+            | if components.peek().is_some() { SEARCH_DIRECTORY } else { libc::O_RDONLY | libc::O_NONBLOCK };
         let fd = unsafe { libc::openat(current.as_raw_fd(), name.as_ptr(), flags) };
         if fd < 0 {
             return Err(io::Error::last_os_error());

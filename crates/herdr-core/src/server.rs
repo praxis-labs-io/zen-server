@@ -297,6 +297,7 @@ async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut write: Write
     let key = crate::remote::conn_key(&conn);
     crate::api::forget_puts(&mut core.lock(), |t| t.conn == key);
     writer.abort();
+    core.sites.release(key).await;
     result
 }
 
