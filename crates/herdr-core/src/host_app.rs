@@ -27,6 +27,12 @@ pub fn bin(exe: &Path) -> Option<PathBuf> {
     Some(app(exe)?.join("Contents/MacOS")).filter(|d| d.is_dir())
 }
 
+/// The folder a started terminal's PATH ends with: [`bin`], else `exe`'s own folder, where a
+/// Linux install puts `zen` beside the server.
+pub fn terminal_bin(exe: &Path) -> Option<PathBuf> {
+    bin(exe).or_else(|| exe.parent().map(Path::to_path_buf))
+}
+
 /// The payload for a Linux machine with CPU `arch` (`aarch64`, `x86_64`): when `exe` is the server
 /// inside the host app, that app's `Contents/Resources/linux/<arch>`, which may be missing; else, for
 /// the app's dev build, `linux/<arch>` beside the server's own bundle when that `linux` folder exists.

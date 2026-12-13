@@ -131,7 +131,7 @@ pub(super) async fn start(
     let env = child_env(
         crate::platform::program_env().await,
         p.env.clone(),
-        crate::host_app::exe().as_deref().and_then(crate::host_app::bin).as_deref(),
+        crate::host_app::exe().as_deref().and_then(crate::host_app::terminal_bin).as_deref(),
     );
     let identity = terminal_identity(&env);
     // Set once, at start: an explicit parent, else the calling terminal.
@@ -259,7 +259,7 @@ pub(crate) fn terminal_identity(env: &BTreeMap<String, String>) -> String {
 }
 
 /// The core's environment with its own terminal identity and explicit client overrides.
-/// `bin` goes on the end of a non-empty PATH unless `extra` sets PATH.
+/// `bin` goes on the end of a non-empty PATH that lacks it, unless `extra` sets PATH.
 pub(crate) fn child_env(
     base: BTreeMap<String, String>,
     extra: BTreeMap<String, String>,

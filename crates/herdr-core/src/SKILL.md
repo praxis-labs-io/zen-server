@@ -227,8 +227,10 @@ integration folder, and is found there over ssh when none is on PATH or
 in ~/.local/bin. So is the app's dev build, `<name> Dev.app`: first for
 the `dev-app` session, after the app otherwise. Its `bin` is the app's
 executable folder, which it appends to the non-empty PATH of every
-terminal it starts unless the run sets PATH. A server outside such an app
-reports a null `bin`. install and update refuse such a Mac with
+terminal it starts unless the run sets PATH or PATH already holds it. A
+server outside such an app reports a null `bin` and appends its own
+executable's folder the same way, so a Linux machine's terminals find the
+`zen` installed beside it. install and update refuse such a Mac with
 `app_managed`: update the app on that machine instead. They also refuse a
 Mac with `install_failed` when that check gives no clean answer, such as a
 dropped line, and change nothing there.
