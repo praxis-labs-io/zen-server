@@ -31,7 +31,7 @@ struct Served {
     sites: HashMap<PathBuf, Site>,
     aliases: HashMap<PathBuf, PathBuf>,
     /// Where each folder served in this run was, so serving it again keeps its origin and a page's restored history.
-    addresses: HashMap<PathBuf, (u16, String)>,
+    addresses: HashMap<PathBuf, Arc<ServedAddress>>,
 }
 
 impl Served {
@@ -58,10 +58,15 @@ impl Site {
 /// One served folder: what a request must name to reach it.
 struct Root {
     folder: PathBuf,
-    token: String,
-    port: u16,
-    forward_ports: Mutex<HashMap<usize, u16>>,
+    address: Arc<ServedAddress>,
     observation: Mutex<FolderObservation>,
+}
+
+#[derive(Default)]
+struct ServedAddress {
+    port: u16,
+    token: String,
+    forward_ports: Mutex<HashMap<usize, u16>>,
 }
 
 #[derive(Default)]
@@ -109,23 +114,23 @@ impl Sites {
                 .and_then(tokio::net::TcpListener::from_std)
         };
         let earlier = served.addresses.get(&folder).cloned();
-        let (bound, token) = match earlier.and_then(|(port, token)| listen(port).ok().map(|l| (l, token))) {
+        let (bound, address) = match earlier.and_then(|address| listen(address.port).ok().map(|l| (l, address))) {
             Some(found) => found,
-            None => (
-                listen(0).map_err(|e| RpcError::new("io", format!("cannot listen on 127.0.0.1: {e}"), ""))?,
-                crate::platform::random_hex(),
-            ),
+            None => {
+                let bound =
+                    listen(0).map_err(|e| RpcError::new("io", format!("cannot listen on 127.0.0.1: {e}"), ""))?;
+                let port = bound.local_addr().map_err(|e| RpcError::new("io", e.to_string(), ""))?.port();
+                let address = Arc::new(ServedAddress {
+                    port,
+                    token: crate::platform::random_hex(),
+                    forward_ports: Mutex::default(),
+                });
+                (bound, address)
+            }
         };
-        let port = bound.local_addr().map_err(|e| RpcError::new("io", e.to_string(), ""))?.port();
-        served.addresses.insert(folder.clone(), (port, token.clone()));
-        let root = Arc::new(Root {
-            folder: folder.clone(),
-            token,
-            port,
-            forward_ports: Mutex::default(),
-            observation: Mutex::default(),
-        });
-        let url = format!("http://127.0.0.1:{port}/{}/", root.token);
+        let url = format!("http://127.0.0.1:{}/{}/", address.port, address.token);
+        served.addresses.insert(folder.clone(), address.clone());
+        let root = Arc::new(Root { folder: folder.clone(), address, observation: Mutex::default() });
         let (stop, mut stopped) = tokio::sync::oneshot::channel();
         let listener_root = root.clone();
         let listener = tokio::spawn(async move {
@@ -151,9 +156,9 @@ impl Sites {
 
     pub(crate) async fn release(&self, owner: usize) {
         let mut served = self.0.lock().await;
-        let Served { sites, aliases, .. } = &mut *served;
-        for site in sites.values() {
-            site.root.forward_ports.lock().unwrap_or_else(|e| e.into_inner()).remove(&owner);
+        let Served { sites, aliases, addresses } = &mut *served;
+        for address in addresses.values() {
+            address.forward_ports.lock().unwrap_or_else(|e| e.into_inner()).remove(&owner);
         }
         let listeners: Vec<_> = sites
             .extract_if(|_, site| site.leases.remove(&Some(owner)) && site.leases.is_empty())
@@ -176,9 +181,9 @@ impl Sites {
             return Err(RpcError::new("unavailable", "the forwarding connection closed", ""));
         }
         let owner = crate::remote::conn_key(conn);
-        for site in served.sites.values() {
-            let mut forwards = site.root.forward_ports.lock().unwrap_or_else(|e| e.into_inner());
-            match ports.get(&site.root.port) {
+        for address in served.addresses.values() {
+            let mut forwards = address.forward_ports.lock().unwrap_or_else(|e| e.into_inner());
+            match ports.get(&address.port) {
                 Some(port) => {
                     forwards.insert(owner, *port);
                 }
@@ -450,8 +455,9 @@ async fn answer(mut stream: TcpStream, root: Arc<Root>) {
         return;
     };
     let request = {
-        let forwarded = root.forward_ports.lock().unwrap_or_else(|e| e.into_inner());
-        ask(&head, &root.token, std::iter::once(root.port).chain(forwarded.values().copied()))
+        let address = &root.address;
+        let forwarded = address.forward_ports.lock().unwrap_or_else(|e| e.into_inner());
+        ask(&head, &address.token, std::iter::once(address.port).chain(forwarded.values().copied()))
     };
     let bytes = match request {
         Ask::File { segments, path, head } => {
@@ -671,13 +677,7 @@ mod tests {
         std::os::unix::fs::symlink(dir.join("secret.txt"), site.join("link.txt")).unwrap();
         std::os::unix::fs::symlink("sub/index.html", site.join("inside.html")).unwrap();
         let site = std::fs::canonicalize(&site).unwrap();
-        let root = Root {
-            folder: site,
-            token: String::new(),
-            port: 0,
-            forward_ports: Mutex::default(),
-            observation: Mutex::default(),
-        };
+        let root = Root { folder: site, address: Arc::default(), observation: Mutex::default() };
         let at = |s: &[&str]| find(&root, &s.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert!(matches!(at(&["link.txt"]), Found::Missing), "a symlink out");
         assert!(matches!(at(&["inside.html"]), Found::File(_, "text/html; charset=utf-8")));

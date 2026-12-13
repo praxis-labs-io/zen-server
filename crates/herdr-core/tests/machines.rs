@@ -55,6 +55,11 @@ fn a_served_folder_accepts_only_registered_forward_hosts() {
     assert!(fetch(&format!("unregistered.example:{local}"), token).starts_with("HTTP/1.1 404"));
     assert!(fetch("127.0.0.1:1", token).starts_with("HTTP/1.1 404"));
 
+    let folder = json!({"on": "rohan", "folder": rohan.root});
+    assert_eq!(c.call(3, "folder.stop", folder.clone())["result"]["stopped"], true);
+    assert_eq!(c.call(4, "folder.serve", folder)["result"]["url"], url);
+    assert!(fetch(&host, token).ends_with("served on rohan"));
+
     assert!(s.hc(&["server", "stop"]).status.success());
     wait_until("the old relay releases its Host", || fetch(&host, token).starts_with("HTTP/1.1 404"));
     s.json(&["server", "status"]);
