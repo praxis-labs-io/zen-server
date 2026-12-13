@@ -105,7 +105,7 @@ fn save_forwards(paths: &Paths, forwards: &[Forward]) -> Result<(), RpcError> {
 
 /// A forward needs a shared login, which a command (`via`) and Windows' ssh lack, and reaches only loopback there.
 fn check(m: &Machine, host: &str, port: u16) -> Result<&'static str, RpcError> {
-    if m.via || cfg!(windows) {
+    if m.via || !crate::platform::HAS_SHARED_SSH {
         let how = if m.via { "through a command" } else { "from Windows" };
         return Err(RpcError::new(
             "no_login",
@@ -284,10 +284,14 @@ mod tests {
         };
         let kind = |r: Result<&str, RpcError>| r.unwrap_err().kind;
         assert_eq!(kind(check(&m(true), "localhost", 3000)), "no_login");
-        assert_eq!(kind(check(&m(false), "example.com", 443)), "invalid_params");
-        assert_eq!(kind(check(&m(false), "localhost", 0)), "invalid_params");
-        assert_eq!(kind(check(&m(false), "0.0.0.0", 5173)), "invalid_params");
-        assert_eq!(check(&m(false), "app.localhost", 5173).unwrap(), "127.0.0.1");
-        assert_eq!(check(&m(false), "[::1]", 5173).unwrap(), "::1");
+        if crate::platform::HAS_SHARED_SSH {
+            assert_eq!(kind(check(&m(false), "localhost", 0)), "invalid_params");
+        } else {
+            assert_eq!(kind(check(&m(false), "localhost", 5173)), "no_login");
+        }
+        assert_eq!(loopback_host("example.com"), None);
+        assert_eq!(loopback_host("0.0.0.0"), None);
+        assert_eq!(loopback_host("app.localhost"), Some("127.0.0.1"));
+        assert_eq!(loopback_host("[::1]"), Some("::1"));
     }
 }

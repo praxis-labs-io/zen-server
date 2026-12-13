@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 
+pub const HAS_SHARED_SSH: bool = true;
+
 pub fn check_via(_target: &str) -> io::Result<()> {
     Ok(())
 }
