@@ -1,6 +1,6 @@
 //! Putting this server on another machine: `machine add --install` and `machine update`.
 
-use super::{Reach, WINDOWS, WINDOWS_HC, check_target, control_path, unreachable};
+use super::{Reach, WINDOWS, WINDOWS_HC, check_target, unreachable};
 use crate::addr::check_name;
 use crate::rpc::RpcError;
 use std::path::{Path, PathBuf};
@@ -341,7 +341,7 @@ fn install_windows(paths: &crate::paths::Paths, target: &str, session: Option<&s
     scp.arg("-q");
     #[cfg(unix)]
     scp.arg("-o")
-        .arg(format!("ControlPath={}", control_path(paths, target).display()))
+        .arg(format!("ControlPath={}", super::control_path(paths, target).display()))
         .args(["-o", "ControlMaster=no"]);
     scp.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]);
     scp.arg(scratch.0.join("hc-install.zip")).arg(&script).arg(format!("{target}:"));
