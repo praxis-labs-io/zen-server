@@ -11,6 +11,12 @@ fn fetch(port: u16, target: &str, host: &str) -> (u16, String) {
     request("GET", port, target, host)
 }
 
+fn load(url: &str) -> (u16, String) {
+    let (host, path) = url.strip_prefix("http://").and_then(|rest| rest.split_once('/')).unwrap();
+    let port = host.split_once(':').unwrap().1.parse().unwrap();
+    fetch(port, &format!("/{path}"), host)
+}
+
 fn request(method: &str, port: u16, target: &str, host: &str) -> (u16, String) {
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
     write!(stream, "{method} {target} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
@@ -197,7 +203,8 @@ fn a_watch_answers_once_a_burst_of_writes_settles_and_ends_with_its_folder() {
     s.json(&["server", "status"]);
     let mut c = s.connect();
     assert_eq!(c.call(1, "folder.watch", json!({"folder": folder}))["error"]["data"]["kind"], "not_found", "unserved");
-    c.call(2, "folder.serve", json!({"folder": folder}));
+    let url = c.call(2, "folder.serve", json!({"folder": folder}))["result"]["url"].as_str().unwrap().to_owned();
+    assert_eq!(load(&url).0, 200, "the page loads its file");
     let now = c.call(3, "folder.watch", json!({"folder": folder}))["result"].clone();
     assert_eq!(now["changed"], false);
     let stamp = now["stamp"].as_str().unwrap().to_string();
@@ -246,9 +253,11 @@ fn a_machine_watches_its_own_folder() {
     wait_until("connected", || s.json(&["machine", "ls"])["machines"][0]["state"] == "connected");
     let site = remote.root.join("site");
     std::fs::create_dir_all(&site).unwrap();
+    std::fs::write(site.join("index.html"), "old").unwrap();
     let folder = site.to_str().unwrap().to_string();
     let mut c = s.connect();
-    c.call(1, "folder.serve", json!({"on": "rohan", "folder": folder}));
+    let url = c.call(1, "folder.serve", json!({"on": "rohan", "folder": folder}))["result"]["url"].clone();
+    assert_eq!(load(url.as_str().unwrap()).0, 200, "the page loads its file");
     let stamp = c.call(2, "folder.watch", json!({"on": "rohan", "folder": folder}))["result"]["stamp"].clone();
     let writer = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(300));

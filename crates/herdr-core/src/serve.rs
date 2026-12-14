@@ -15,10 +15,8 @@ const MAX_HEAD: usize = 16 << 10;
 /// A connection that has not sent its whole head by then is closed.
 const HEAD_DEADLINE: Duration = Duration::from_secs(10);
 const RESPONSE_DEADLINE: Duration = Duration::from_secs(60);
-/// How often a watch reads its folder. Polling needs no watcher of each platform's own.
+/// How often a watch reads the files its site has served. Polling needs no watcher of each platform's own.
 const WATCH_EVERY: Duration = Duration::from_millis(200);
-/// A watch reads at most this many entries, so a folder holding a whole tree stays cheap to poll.
-const MAX_WATCHED: usize = 5_000;
 /// A folder still changing after this long answers anyway, so a file written without end still reloads.
 const SETTLE_AT_MOST: Duration = Duration::from_secs(1);
 
@@ -59,6 +57,8 @@ impl Site {
 struct Root {
     folder: PathBuf,
     address: Arc<ServedAddress>,
+    /// Random each time the folder is served, so a stamp from an earlier serving never matches a later one.
+    serving: String,
     observation: Mutex<FolderObservation>,
 }
 
@@ -73,6 +73,27 @@ struct ServedAddress {
 struct FolderObservation {
     last: Option<crate::platform::FolderIdentity>,
     replacements: u64,
+    /// Each request the site has answered with a file or a 404, and the state of the file it reached when last read.
+    files: BTreeMap<Vec<String>, Option<FileState>>,
+    changes: u64,
+}
+
+/// The file a request reaches, relative to the folder, with its size, modified time and identity. The identity tells
+/// a replacement that kept the size and modified time.
+type FileState = (PathBuf, u64, Option<std::time::SystemTime>, [u64; 3]);
+
+fn file_state(path: PathBuf, file: &File) -> Option<FileState> {
+    let metadata = file.metadata().ok()?;
+    let identity = crate::platform::folder_identity(file.try_clone().ok()?).ok()?;
+    Some((path, metadata.len(), metadata.modified().ok(), identity.id))
+}
+
+impl FolderObservation {
+    /// Keeps the state a request had when first answered, so a change before the next read still counts. A request
+    /// that reached no file is kept as missing, so the file appearing counts as a change.
+    fn record(&mut self, request: Vec<String>, state: Option<FileState>) {
+        self.files.entry(request).or_insert(state);
+    }
 }
 
 impl Sites {
@@ -130,7 +151,12 @@ impl Sites {
         };
         let url = format!("http://127.0.0.1:{}/{}/", address.port, address.token);
         served.addresses.insert(folder.clone(), address.clone());
-        let root = Arc::new(Root { folder: folder.clone(), address, observation: Mutex::default() });
+        let root = Arc::new(Root {
+            folder: folder.clone(),
+            address,
+            serving: crate::platform::random_hex(),
+            observation: Mutex::default(),
+        });
         let (stop, mut stopped) = tokio::sync::oneshot::channel();
         let listener_root = root.clone();
         let listener = tokio::spawn(async move {
@@ -221,7 +247,7 @@ impl Sites {
             let root = root.clone();
             let folder = &folder;
             async move {
-                let stamp = tokio::task::spawn_blocking(move || stamp(&root.folder, &root.observation))
+                let stamp = tokio::task::spawn_blocking(move || stamp(&root))
                     .await
                     .map_err(|e| RpcError::new("io", e.to_string(), ""))?;
                 if self.0.lock().await.sites.get(folder).map(|site| site.listener.id()) != Some(id) {
@@ -298,37 +324,23 @@ fn real_folder(folder: &str) -> Result<PathBuf, RpcError> {
     Ok(real)
 }
 
-/// A hash of each entry below `folder`: its path, size and modified time. Hidden entries are skipped, since a
-/// repository's own folder changes on every git command, and so is everything past `MAX_WATCHED`.
-fn stamp(folder: &Path, observation: &Mutex<FolderObservation>) -> Option<String> {
+/// A hash of the folder's identity, this serving of it, and how often a request the site has answered with a file
+/// reached another file, one of another size or modified time, or none. A request answered since the last read joins
+/// the watch without changing the stamp.
+fn stamp(root: &Root) -> Option<String> {
     use std::hash::{Hash, Hasher};
-    let identity = || crate::platform::folder_identity(crate::platform::open_folder(folder).ok()?).ok();
-    let mut observation = observation.lock().unwrap_or_else(|e| e.into_inner());
+    let identity = || crate::platform::folder_identity(crate::platform::open_folder(&root.folder).ok()?).ok();
+    let mut observation = root.observation.lock().unwrap_or_else(|e| e.into_inner());
     let directory = identity()?;
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    directory.id.hash(&mut hasher);
-    let mut pending = vec![folder.to_path_buf()];
-    let mut seen = 0;
-    'scan: while let Some(dir) = pending.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
-        entries.sort_by_key(|e| e.file_name());
-        for entry in entries {
-            if entry.file_name().to_string_lossy().starts_with('.') {
-                continue;
-            }
-            seen += 1;
-            if seen > MAX_WATCHED {
-                break 'scan;
-            }
-            let Ok(meta) = entry.metadata() else { continue };
-            let path = entry.path();
-            path.strip_prefix(folder).unwrap_or(&path).hash(&mut hasher);
-            meta.len().hash(&mut hasher);
-            meta.modified().ok().hash(&mut hasher);
-            if meta.is_dir() {
-                pending.push(path);
-            }
+    let FolderObservation { files, changes, .. } = &mut *observation;
+    for (request, seen) in files.iter_mut() {
+        let now = match find(root, request) {
+            Found::File(file, path) | Found::Folder(Some((file, path))) => file_state(path, &file),
+            Found::Folder(None) | Found::Missing => None,
+        };
+        if now != *seen {
+            *seen = now;
+            *changes += 1;
         }
     }
     if identity()?.id != directory.id {
@@ -337,8 +349,12 @@ fn stamp(folder: &Path, observation: &Mutex<FolderObservation>) -> Option<String
     if observation.last.as_ref().is_some_and(|last| last.id != directory.id) {
         observation.replacements += 1;
     }
-    observation.last = Some(directory);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    directory.id.hash(&mut hasher);
+    root.serving.hash(&mut hasher);
     observation.replacements.hash(&mut hasher);
+    observation.changes.hash(&mut hasher);
+    observation.last = Some(directory);
     Some(format!("{:016x}", hasher.finish()))
 }
 
@@ -417,11 +433,11 @@ fn decoded(part: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// Where a decided request lands in the folder, symlinks resolved.
+/// Where a decided request lands in the folder, symlinks resolved, with the file's path relative to the folder.
 enum Found {
-    File(File, &'static str),
+    File(File, PathBuf),
     /// A folder, with its index.html when it has one.
-    Folder(Option<(File, &'static str)>),
+    Folder(Option<(File, PathBuf)>),
     Missing,
 }
 
@@ -432,18 +448,18 @@ fn find(root: &Root, segments: &[String]) -> Found {
         let relative = real.strip_prefix(&root.folder).ok()?;
         let file = crate::platform::open_beneath(&directory, &root.folder, relative).ok()?;
         let metadata = file.metadata().ok()?;
-        Some((real, file, metadata))
+        Some((relative.to_path_buf(), file, metadata))
     };
-    let Some((real, file, metadata)) = inside(&segments.iter().fold(root.folder.clone(), |p, s| p.join(s))) else {
+    let Some((relative, file, metadata)) = inside(&segments.iter().fold(root.folder.clone(), |p, s| p.join(s))) else {
         return Found::Missing;
     };
     if metadata.is_file() {
-        return Found::File(file, content_type(&real));
+        return Found::File(file, relative);
     }
     if metadata.is_dir() {
         return Found::Folder(
-            inside(&real.join("index.html"))
-                .and_then(|(path, file, metadata)| metadata.is_file().then(|| (file, content_type(&path)))),
+            inside(&root.folder.join(&relative).join("index.html"))
+                .and_then(|(path, file, metadata)| metadata.is_file().then_some((file, path))),
         );
     }
     Found::Missing
@@ -463,13 +479,18 @@ async fn answer(mut stream: TcpStream, root: Arc<Root>) {
         Ask::File { segments, path, head } => {
             let site = root.clone();
             let slash = path.ends_with('/');
-            let found = tokio::task::spawn_blocking(move || match find(&site, &segments) {
-                Found::Folder(_) if !slash => Some(None),
-                Found::File(file, kind) | Found::Folder(Some((file, kind))) => {
-                    let len = file.metadata().ok()?.len();
-                    Some(Some((file, kind, len)))
-                }
-                Found::Folder(None) | Found::Missing => None,
+            let found = tokio::task::spawn_blocking(move || {
+                let reached = match find(&site, &segments) {
+                    Found::Folder(_) if !slash => return Some(None),
+                    Found::File(file, path) | Found::Folder(Some((file, path))) => {
+                        let kind = content_type(&path);
+                        file_state(path, &file).map(|state| (file, kind, state))
+                    }
+                    Found::Folder(None) | Found::Missing => None,
+                };
+                let state = reached.as_ref().map(|(_, _, state)| state.clone());
+                site.observation.lock().unwrap_or_else(|e| e.into_inner()).record(segments, state);
+                reached.map(|(file, kind, (_, len, ..))| Some((file, kind, len)))
             })
             .await
             .ok()
@@ -656,24 +677,122 @@ mod tests {
         std::fs::remove_dir(&dir).unwrap();
     }
 
-    #[test]
-    fn a_stamp_changes_with_a_file_and_skips_hidden_entries() {
-        let dir = crate::test_tmp().join(format!("hc-stamp-{}", crate::platform::random_hex()));
-        std::fs::create_dir_all(dir.join("sub")).unwrap();
-        std::fs::create_dir_all(dir.join(".git")).unwrap();
+    async fn fetch(url: &str, file: &str) -> String {
+        let (host, path) = url.strip_prefix("http://").and_then(|rest| rest.split_once('/')).unwrap();
+        let mut stream = TcpStream::connect(host).await.unwrap();
+        stream.write_all(get(&format!("/{path}{file}"), host).as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        answer
+    }
+
+    #[tokio::test]
+    async fn a_watch_covers_the_files_its_site_has_served() {
+        let dir = crate::test_tmp().join(format!("hc-served-{}", crate::platform::random_hex()));
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
         let dir = std::fs::canonicalize(dir).unwrap();
-        std::fs::write(dir.join("sub/a.css"), "a").unwrap();
-        let observation = Mutex::default();
-        let read = || stamp(&dir, &observation);
-        let first = read();
-        assert_eq!(read(), first, "unchanged");
-        std::fs::write(dir.join(".git/index"), "x").unwrap();
-        assert_eq!(read(), first, "a hidden folder");
-        std::fs::write(dir.join("sub/a.css"), "ab").unwrap();
-        let grown = read();
-        assert_ne!(grown, first, "a nested file's size");
-        std::fs::write(dir.join("b.html"), "").unwrap();
-        assert_ne!(read(), grown, "a new file");
+        std::fs::write(dir.join("index.html"), "<p>hi</p>").unwrap();
+        std::fs::write(dir.join("lib/app.js"), "1").unwrap();
+        std::fs::write(dir.join("notes.txt"), "a").unwrap();
+        let folder = dir.to_str().unwrap();
+        let sites = Sites::default();
+        let url = sites.serve(folder, None).await.unwrap();
+        let stamp = || async { sites.watch(folder, None, Duration::ZERO).await.unwrap().0 };
+
+        let first = stamp().await;
+        assert!(fetch(&url, "").await.starts_with("HTTP/1.1 200"));
+        assert_eq!(stamp().await, first, "a file joins when served");
+        std::fs::write(dir.join("notes.txt"), "ab").unwrap();
+        assert_eq!(stamp().await, first, "a file no page loaded");
+        std::fs::write(dir.join("index.html"), "<p>hello</p>").unwrap();
+        let changed = stamp().await;
+        assert_ne!(changed, first, "a served file");
+
+        assert!(fetch(&url, "lib/app.js").await.starts_with("HTTP/1.1 200"));
+        assert_eq!(stamp().await, changed, "a file fetched later joins");
+        std::fs::remove_file(dir.join("lib/app.js")).unwrap();
+        let deleted = stamp().await;
+        assert_ne!(deleted, changed, "a served file deleted");
+        std::fs::write(dir.join("lib/app.js"), "1").unwrap();
+        let back = stamp().await;
+        assert_ne!(back, deleted, "a deleted file back");
+
+        assert!(fetch(&url, "data.json").await.starts_with("HTTP/1.1 404"));
+        assert!(fetch(&url, "data.json").await.starts_with("HTTP/1.1 404"));
+        assert_eq!(stamp().await, back, "a request that stays missing");
+        std::fs::write(dir.join("data.json"), "{}").unwrap();
+        assert_ne!(stamp().await, back, "a file a page got a 404 for appears");
+
+        assert!(sites.stop(folder).await.unwrap());
+        sites.serve(folder, None).await.unwrap();
+        assert_ne!(stamp().await, first, "a stamp from an earlier serving");
+        assert!(sites.stop(folder).await.unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn site(folder: PathBuf) -> Root {
+        Root { folder, address: Arc::default(), serving: String::new(), observation: Mutex::default() }
+    }
+
+    fn load(root: &Root, request: &[&str]) {
+        let request: Vec<String> = request.iter().map(|s| s.to_string()).collect();
+        let (Found::File(file, path) | Found::Folder(Some((file, path)))) = find(root, &request) else { panic!() };
+        root.observation.lock().unwrap().record(request, file_state(path, &file));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stamp_follows_what_a_served_request_reaches_inside_the_folder() {
+        let dir = crate::test_tmp().join(format!("hc-retarget-{}", crate::platform::random_hex()));
+        std::fs::create_dir_all(dir.join("site/sub")).unwrap();
+        std::fs::create_dir_all(dir.join("outside")).unwrap();
+        let dir = std::fs::canonicalize(dir).unwrap();
+        let folder = dir.join("site");
+        for file in ["site/a.html", "site/b.html", "site/sub/c.html", "outside/c.html"] {
+            std::fs::write(dir.join(file), "same").unwrap();
+        }
+        std::os::unix::fs::symlink("a.html", folder.join("page.html")).unwrap();
+        let root = site(folder.clone());
+        load(&root, &["page.html"]);
+        load(&root, &["sub", "c.html"]);
+        let first = stamp(&root);
+
+        std::fs::remove_file(folder.join("page.html")).unwrap();
+        std::os::unix::fs::symlink("b.html", folder.join("page.html")).unwrap();
+        let retargeted = stamp(&root);
+        assert_ne!(retargeted, first, "a symlink retargeted");
+
+        let written = std::fs::metadata(folder.join("sub/c.html")).unwrap().modified().unwrap();
+        std::fs::write(folder.join("sub/next.html"), "same").unwrap();
+        File::options().write(true).open(folder.join("sub/next.html")).unwrap().set_modified(written).unwrap();
+        std::fs::rename(folder.join("sub/next.html"), folder.join("sub/c.html")).unwrap();
+        let replaced = stamp(&root);
+        assert_ne!(replaced, retargeted, "a file replaced with the same size and modified time");
+
+        std::fs::remove_dir_all(folder.join("sub")).unwrap();
+        std::os::unix::fs::symlink(dir.join("outside"), folder.join("sub")).unwrap();
+        let escaped = stamp(&root);
+        assert_ne!(escaped, replaced, "a file now reached only outside the folder");
+        std::fs::write(dir.join("outside/c.html"), "changed outside").unwrap();
+        assert_eq!(stamp(&root), escaped, "a write outside the folder");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_stamp_reads_only_the_served_files_of_a_large_folder() {
+        let dir = crate::test_tmp().join(format!("hc-large-{}", crate::platform::random_hex()));
+        std::fs::create_dir_all(dir.join("z")).unwrap();
+        let dir = std::fs::canonicalize(dir).unwrap();
+        for i in 0..50_000 {
+            File::create(dir.join(format!("f{i:05}"))).unwrap();
+        }
+        std::fs::write(dir.join("z/page.html"), "a").unwrap();
+        let root = site(dir.clone());
+        load(&root, &["z", "page.html"]);
+        let first = stamp(&root);
+        std::fs::write(dir.join("z/page.html"), "ab").unwrap();
+        assert_ne!(stamp(&root), first);
+        assert_eq!(root.observation.lock().unwrap().files.len(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -682,14 +801,14 @@ mod tests {
         let dir = crate::test_tmp().join(format!("hc-replace-{}", crate::platform::random_hex()));
         std::fs::create_dir(&dir).unwrap();
         let dir = std::fs::canonicalize(dir).unwrap();
-        let observation = Mutex::default();
-        let first = stamp(&dir, &observation).unwrap();
+        let root = site(dir.clone());
+        let first = stamp(&root).unwrap();
         std::fs::remove_dir(&dir).unwrap();
-        assert_eq!(stamp(&dir, &observation), None);
+        assert_eq!(stamp(&root), None);
         std::fs::create_dir(&dir).unwrap();
-        let next = stamp(&dir, &observation).unwrap();
+        let next = stamp(&root).unwrap();
         assert_ne!(next, first);
-        assert_eq!(stamp(&dir, &observation), Some(next));
+        assert_eq!(stamp(&root), Some(next));
         std::fs::remove_dir(&dir).unwrap();
     }
 
@@ -704,11 +823,12 @@ mod tests {
         std::os::unix::fs::symlink(dir.join("secret.txt"), site.join("link.txt")).unwrap();
         std::os::unix::fs::symlink("sub/index.html", site.join("inside.html")).unwrap();
         let site = std::fs::canonicalize(&site).unwrap();
-        let root = Root { folder: site, address: Arc::default(), observation: Mutex::default() };
+        let root = self::site(site);
         let at = |s: &[&str]| find(&root, &s.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let index = Path::new("sub/index.html");
         assert!(matches!(at(&["link.txt"]), Found::Missing), "a symlink out");
-        assert!(matches!(at(&["inside.html"]), Found::File(_, "text/html; charset=utf-8")));
-        assert!(matches!(at(&["sub"]), Found::Folder(Some((_, "text/html; charset=utf-8")))), "a folder's index");
+        assert!(matches!(at(&["inside.html"]), Found::File(_, path) if path == index));
+        assert!(matches!(at(&["sub"]), Found::Folder(Some((_, path))) if path == index), "a folder's index");
         assert!(matches!(at(&[]), Found::Folder(None)), "a folder without an index");
         assert!(matches!(at(&["nope"]), Found::Missing));
         std::fs::remove_dir_all(&dir).unwrap();
