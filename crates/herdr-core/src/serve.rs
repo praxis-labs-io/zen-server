@@ -15,10 +15,8 @@ const MAX_HEAD: usize = 16 << 10;
 /// A connection that has not sent its whole head by then is closed.
 const HEAD_DEADLINE: Duration = Duration::from_secs(10);
 const RESPONSE_DEADLINE: Duration = Duration::from_secs(60);
-/// How often a watch reads its folder. Polling needs no watcher of each platform's own.
+/// How often a watch reads the files its site has served. Polling needs no watcher of each platform's own.
 const WATCH_EVERY: Duration = Duration::from_millis(200);
-/// A watch reads at most this many entries, so a folder holding a whole tree stays cheap to poll.
-const MAX_WATCHED: usize = 5_000;
 /// A folder still changing after this long answers anyway, so a file written without end still reloads.
 const SETTLE_AT_MOST: Duration = Duration::from_secs(1);
 
@@ -73,6 +71,22 @@ struct ServedAddress {
 struct FolderObservation {
     last: Option<crate::platform::FolderIdentity>,
     replacements: u64,
+    /// Each file the site has served, relative to its folder, with its size and modified time when last read.
+    files: BTreeMap<PathBuf, Option<FileState>>,
+    changes: u64,
+}
+
+type FileState = (u64, Option<std::time::SystemTime>);
+
+fn file_state(metadata: &std::fs::Metadata) -> FileState {
+    (metadata.len(), metadata.modified().ok())
+}
+
+impl FolderObservation {
+    /// Keeps the state a file had when first served, so a change before the next read still counts.
+    fn record(&mut self, file: &Path, metadata: &std::fs::Metadata) {
+        self.files.entry(file.to_path_buf()).or_insert(Some(file_state(metadata)));
+    }
 }
 
 impl Sites {
@@ -298,37 +312,19 @@ fn real_folder(folder: &str) -> Result<PathBuf, RpcError> {
     Ok(real)
 }
 
-/// A hash of each entry below `folder`: its path, size and modified time. Hidden entries are skipped, since a
-/// repository's own folder changes on every git command, and so is everything past `MAX_WATCHED`.
+/// A hash of the folder's identity and of how often a file its site has served changed its size or modified time,
+/// was deleted, or came back. A file recorded since the last read joins the watch without changing the stamp.
 fn stamp(folder: &Path, observation: &Mutex<FolderObservation>) -> Option<String> {
     use std::hash::{Hash, Hasher};
     let identity = || crate::platform::folder_identity(crate::platform::open_folder(folder).ok()?).ok();
     let mut observation = observation.lock().unwrap_or_else(|e| e.into_inner());
     let directory = identity()?;
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    directory.id.hash(&mut hasher);
-    let mut pending = vec![folder.to_path_buf()];
-    let mut seen = 0;
-    'scan: while let Some(dir) = pending.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
-        entries.sort_by_key(|e| e.file_name());
-        for entry in entries {
-            if entry.file_name().to_string_lossy().starts_with('.') {
-                continue;
-            }
-            seen += 1;
-            if seen > MAX_WATCHED {
-                break 'scan;
-            }
-            let Ok(meta) = entry.metadata() else { continue };
-            let path = entry.path();
-            path.strip_prefix(folder).unwrap_or(&path).hash(&mut hasher);
-            meta.len().hash(&mut hasher);
-            meta.modified().ok().hash(&mut hasher);
-            if meta.is_dir() {
-                pending.push(path);
-            }
+    let FolderObservation { files, changes, .. } = &mut *observation;
+    for (file, seen) in files.iter_mut() {
+        let now = std::fs::symlink_metadata(folder.join(file)).ok().map(|metadata| file_state(&metadata));
+        if now != *seen {
+            *seen = now;
+            *changes += 1;
         }
     }
     if identity()?.id != directory.id {
@@ -337,8 +333,11 @@ fn stamp(folder: &Path, observation: &Mutex<FolderObservation>) -> Option<String
     if observation.last.as_ref().is_some_and(|last| last.id != directory.id) {
         observation.replacements += 1;
     }
-    observation.last = Some(directory);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    directory.id.hash(&mut hasher);
     observation.replacements.hash(&mut hasher);
+    observation.changes.hash(&mut hasher);
+    observation.last = Some(directory);
     Some(format!("{:016x}", hasher.finish()))
 }
 
@@ -417,11 +416,11 @@ fn decoded(part: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// Where a decided request lands in the folder, symlinks resolved.
+/// Where a decided request lands in the folder, symlinks resolved, with the file's path relative to the folder.
 enum Found {
-    File(File, &'static str),
+    File(File, PathBuf),
     /// A folder, with its index.html when it has one.
-    Folder(Option<(File, &'static str)>),
+    Folder(Option<(File, PathBuf)>),
     Missing,
 }
 
@@ -432,18 +431,18 @@ fn find(root: &Root, segments: &[String]) -> Found {
         let relative = real.strip_prefix(&root.folder).ok()?;
         let file = crate::platform::open_beneath(&directory, &root.folder, relative).ok()?;
         let metadata = file.metadata().ok()?;
-        Some((real, file, metadata))
+        Some((relative.to_path_buf(), file, metadata))
     };
-    let Some((real, file, metadata)) = inside(&segments.iter().fold(root.folder.clone(), |p, s| p.join(s))) else {
+    let Some((relative, file, metadata)) = inside(&segments.iter().fold(root.folder.clone(), |p, s| p.join(s))) else {
         return Found::Missing;
     };
     if metadata.is_file() {
-        return Found::File(file, content_type(&real));
+        return Found::File(file, relative);
     }
     if metadata.is_dir() {
         return Found::Folder(
-            inside(&real.join("index.html"))
-                .and_then(|(path, file, metadata)| metadata.is_file().then(|| (file, content_type(&path)))),
+            inside(&root.folder.join(&relative).join("index.html"))
+                .and_then(|(path, file, metadata)| metadata.is_file().then_some((file, path))),
         );
     }
     Found::Missing
@@ -465,9 +464,10 @@ async fn answer(mut stream: TcpStream, root: Arc<Root>) {
             let slash = path.ends_with('/');
             let found = tokio::task::spawn_blocking(move || match find(&site, &segments) {
                 Found::Folder(_) if !slash => Some(None),
-                Found::File(file, kind) | Found::Folder(Some((file, kind))) => {
-                    let len = file.metadata().ok()?.len();
-                    Some(Some((file, kind, len)))
+                Found::File(file, path) | Found::Folder(Some((file, path))) => {
+                    let metadata = file.metadata().ok()?;
+                    site.observation.lock().unwrap_or_else(|e| e.into_inner()).record(&path, &metadata);
+                    Some(Some((file, content_type(&path), metadata.len())))
                 }
                 Found::Folder(None) | Found::Missing => None,
             })
@@ -656,24 +656,65 @@ mod tests {
         std::fs::remove_dir(&dir).unwrap();
     }
 
-    #[test]
-    fn a_stamp_changes_with_a_file_and_skips_hidden_entries() {
-        let dir = crate::test_tmp().join(format!("hc-stamp-{}", crate::platform::random_hex()));
-        std::fs::create_dir_all(dir.join("sub")).unwrap();
-        std::fs::create_dir_all(dir.join(".git")).unwrap();
+    async fn fetch(url: &str, file: &str) -> String {
+        let (host, path) = url.strip_prefix("http://").and_then(|rest| rest.split_once('/')).unwrap();
+        let mut stream = TcpStream::connect(host).await.unwrap();
+        stream.write_all(get(&format!("/{path}{file}"), host).as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        answer
+    }
+
+    #[tokio::test]
+    async fn a_watch_covers_the_files_its_site_has_served() {
+        let dir = crate::test_tmp().join(format!("hc-served-{}", crate::platform::random_hex()));
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
         let dir = std::fs::canonicalize(dir).unwrap();
-        std::fs::write(dir.join("sub/a.css"), "a").unwrap();
-        let observation = Mutex::default();
-        let read = || stamp(&dir, &observation);
-        let first = read();
-        assert_eq!(read(), first, "unchanged");
-        std::fs::write(dir.join(".git/index"), "x").unwrap();
-        assert_eq!(read(), first, "a hidden folder");
-        std::fs::write(dir.join("sub/a.css"), "ab").unwrap();
-        let grown = read();
-        assert_ne!(grown, first, "a nested file's size");
-        std::fs::write(dir.join("b.html"), "").unwrap();
-        assert_ne!(read(), grown, "a new file");
+        std::fs::write(dir.join("index.html"), "<p>hi</p>").unwrap();
+        std::fs::write(dir.join("lib/app.js"), "1").unwrap();
+        std::fs::write(dir.join("notes.txt"), "a").unwrap();
+        let folder = dir.to_str().unwrap();
+        let sites = Sites::default();
+        let url = sites.serve(folder, None).await.unwrap();
+        let stamp = || async { sites.watch(folder, None, Duration::ZERO).await.unwrap().0 };
+
+        let first = stamp().await;
+        assert!(fetch(&url, "").await.starts_with("HTTP/1.1 200"));
+        assert_eq!(stamp().await, first, "a file joins when served");
+        std::fs::write(dir.join("notes.txt"), "ab").unwrap();
+        assert_eq!(stamp().await, first, "a file no page loaded");
+        std::fs::write(dir.join("index.html"), "<p>hello</p>").unwrap();
+        let changed = stamp().await;
+        assert_ne!(changed, first, "a served file");
+
+        assert!(fetch(&url, "lib/app.js").await.starts_with("HTTP/1.1 200"));
+        assert_eq!(stamp().await, changed, "a file fetched later joins");
+        std::fs::remove_file(dir.join("lib/app.js")).unwrap();
+        let deleted = stamp().await;
+        assert_ne!(deleted, changed, "a served file deleted");
+        std::fs::write(dir.join("lib/app.js"), "1").unwrap();
+        assert_ne!(stamp().await, deleted, "a deleted file back");
+
+        assert!(sites.stop(folder).await.unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_stamp_reads_only_the_served_files_of_a_large_folder() {
+        let dir = crate::test_tmp().join(format!("hc-large-{}", crate::platform::random_hex()));
+        std::fs::create_dir_all(dir.join("z")).unwrap();
+        let dir = std::fs::canonicalize(dir).unwrap();
+        for i in 0..50_000 {
+            File::create(dir.join(format!("f{i:05}"))).unwrap();
+        }
+        std::fs::write(dir.join("z/page.html"), "a").unwrap();
+        let observation = Mutex::<FolderObservation>::default();
+        let page = Path::new("z/page.html");
+        observation.lock().unwrap().record(page, &std::fs::metadata(dir.join(page)).unwrap());
+        let first = stamp(&dir, &observation);
+        std::fs::write(dir.join(page), "ab").unwrap();
+        assert_ne!(stamp(&dir, &observation), first);
+        assert_eq!(observation.lock().unwrap().files.len(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -706,9 +747,10 @@ mod tests {
         let site = std::fs::canonicalize(&site).unwrap();
         let root = Root { folder: site, address: Arc::default(), observation: Mutex::default() };
         let at = |s: &[&str]| find(&root, &s.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let index = Path::new("sub/index.html");
         assert!(matches!(at(&["link.txt"]), Found::Missing), "a symlink out");
-        assert!(matches!(at(&["inside.html"]), Found::File(_, "text/html; charset=utf-8")));
-        assert!(matches!(at(&["sub"]), Found::Folder(Some((_, "text/html; charset=utf-8")))), "a folder's index");
+        assert!(matches!(at(&["inside.html"]), Found::File(_, path) if path == index));
+        assert!(matches!(at(&["sub"]), Found::Folder(Some((_, path))) if path == index), "a folder's index");
         assert!(matches!(at(&[]), Found::Folder(None)), "a folder without an index");
         assert!(matches!(at(&["nope"]), Found::Missing));
         std::fs::remove_dir_all(&dir).unwrap();

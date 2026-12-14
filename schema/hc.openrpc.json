@@ -2146,11 +2146,11 @@
       "WatchResult": {
         "properties": {
           "changed": {
-            "description": "True when the files changed since `since`; false at the timeout, or without `since`.",
+            "description": "True when a file the folder has served changed, was deleted or came back since `since`; false at the timeout,\nor without `since`. Files no page has loaded are not watched.",
             "type": "boolean"
           },
           "stamp": {
-            "description": "What the folder's files are now: pass it as `since` to wait for the next change.",
+            "description": "What the files the folder has served are now: pass it as `since` to wait for the next change.",
             "type": "string"
           }
         },
