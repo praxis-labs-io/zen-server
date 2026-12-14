@@ -1,0 +1,4 @@
+# The Rust, musl targets and Zig that scripts/zenterm-server builds with; zen-term's mise.toml pins the same.
+[tools]
+rust = { version = "1.95.0", targets = "aarch64-unknown-linux-musl,x86_64-unknown-linux-musl" }
+zig = "0.17.0"
