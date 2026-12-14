@@ -78,6 +78,10 @@ pub struct Terminal {
     /// A sent launch task still awaiting its first completed turn (private).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_task_turn: Option<u64>,
+    /// A block reported from rest, not applied until it lasts `status::block_settle()`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub held: Option<crate::status::HeldBlock>,
     /// Whether the program ever sent a 7501 report.
     #[serde(default)]
     pub reported: bool,
@@ -347,6 +351,7 @@ impl Registry {
                 records: BTreeMap::new(),
                 turn: 0,
                 first_task_turn: None,
+                held: None,
                 reported: false,
                 title: String::new(),
                 parent: new.parent,
@@ -485,6 +490,7 @@ impl Registry {
 /// The core's own bookkeeping in the record: saved with it, never shown.
 const PRIVATE: &[&str] = &[
     "first_task_turn",
+    "held",
     "news",
     "seen",
     "noted",

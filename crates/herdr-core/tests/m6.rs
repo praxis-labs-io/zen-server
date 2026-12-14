@@ -102,6 +102,24 @@ fn a_parent_note_waits_for_a_draft_and_survives_a_dialog_while_waiting() {
 }
 
 #[test]
+fn a_block_that_ends_before_it_settles_is_no_news() {
+    let s = session();
+    let p = run(&s, &[], "stty -echo; r state=idle; while read -r l; do echo \"parent-got:$l\"; done");
+    wait_until("parent ready", || get(&s, &p)["reported"] == true);
+    let antigravity_start =
+        "r state=blocked:kind=auth:app=antigravity:msg=U2lnbiBpbiByZXF1aXJlZA==; r state=idle:app=antigravity";
+    let starting = run(&s, &["--parent", &p], &format!("{antigravity_start}; sleep 100"));
+    let working = run(&s, &["--parent", &p], "r state=working; w go; r state=blocked:kind=permission; sleep 100");
+    wait_until("starting child idle", || get(&s, &starting)["status"]["state"] == "idle");
+    wait_until("working child working", || get(&s, &working)["status"]["state"] == "working");
+    touch(&s, "go");
+    wait_until("the working child's block", || text(&s, &p).contains(&format!("parent-got:<hc>{working} is blocked")));
+    std::thread::sleep(Duration::from_millis(800));
+    let got = text(&s, &p);
+    assert!(!got.contains(&format!("<hc>{starting} ")), "{got}");
+}
+
+#[test]
 fn a_terminal_is_nobodys_caller_in_another_session() {
     let s = session();
     let other = |args: &[&str]| s.cmd().env("HC_SESSION", "other").args(args).output().unwrap();
@@ -530,6 +548,43 @@ fn all_children_means_none_working_at_the_end_and_lists_the_finished_too() {
     let r = all.join().unwrap();
     let gone_result = r["children"].as_array().unwrap().iter().find(|c| c["terminal"] == gone.as_str()).cloned();
     assert_eq!(gone_result.map(|c| c["exit_code"].clone()), Some(json!(7)), "{r}");
+}
+
+#[test]
+fn a_held_block_guards_its_dialog_and_answers_a_waiter_once_it_applies() {
+    let mut s = session();
+    s.env.push(("HC_BLOCK_SETTLE_MS".into(), "3000".into()));
+    let p = run(&s, &[], "sleep 100");
+    let kid =
+        run(&s, &["--parent", &p], "r state=idle; w a; r state=blocked:kind=permission; echo reported; sleep 100");
+    wait_until("idle", || get(&s, &kid)["status"]["state"] == "idle");
+    let any = wait_children(&s, &p, "any");
+    std::thread::sleep(Duration::from_millis(300));
+    let blocked = std::time::Instant::now();
+    touch(&s, "a");
+    wait_until("reported", || text(&s, &kid).contains("reported"));
+    assert_eq!(get(&s, &kid)["status"]["state"], "idle", "held, not applied");
+    let (code, err) = s.err(&["send", &kid, "y"]);
+    assert_eq!((code, err["error"]["kind"].as_str()), (9, Some("blocked")), "the dialog may be up: {err}");
+    assert!(blocked.elapsed() < Duration::from_millis(2500), "checked inside the hold");
+    assert!(!any.is_finished(), "a held block is no news");
+    assert_eq!(ended(&any.join().unwrap()), std::slice::from_ref(&kid));
+    assert!(blocked.elapsed() >= Duration::from_millis(3000), "answered once the block applied");
+    assert_eq!(get(&s, &kid)["status"]["state"], "blocked");
+}
+
+#[test]
+fn a_held_first_report_still_counts_as_working() {
+    let mut s = session();
+    s.env.push(("HC_BLOCK_SETTLE_MS".into(), "3000".into()));
+    let p = run(&s, &[], "sleep 100");
+    let kid = run(&s, &["--parent", &p], "r state=blocked:kind=auth; echo reported; sleep 100");
+    wait_until("reported", || text(&s, &kid).contains("reported"));
+    let all = wait_children(&s, &p, "all");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!all.is_finished(), "a held first report is not yet a status");
+    assert_eq!(ended(&all.join().unwrap()), std::slice::from_ref(&kid));
+    assert_eq!(get(&s, &kid)["status"]["state"], "blocked");
 }
 
 #[test]

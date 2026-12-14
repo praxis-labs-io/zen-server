@@ -365,14 +365,33 @@ impl Core {
         let mut word_changed = false;
         for r in reports {
             let was = word(st);
-            let t = st.reg.terminals.get_mut(&id).expect("live terminal");
-            let change = crate::status::apply(t, r);
-            self.status_changed(st, id, change);
+            self.take_report(st, id, r);
             word_changed |= word(st) != was;
         }
         // Losing the holder too (a reboot) leaves no tail to replay: queue a new word,
         // and with it a turn or news, for immediate persistence. Messages and progress can wait.
         if word_changed { self.save(st) } else { self.save_soon() }
+    }
+
+    /// Applies one 7501 report. A block from rest is held instead, and a later
+    /// root report drops it unapplied: it applies only once it lasts `status::block_settle()`.
+    pub fn take_report(&self, st: &mut State, id: u32, r: &ghostty_vt::StatusReport) {
+        let t = st.reg.terminals.get_mut(&id).expect("live terminal");
+        let held = if r.id.is_empty() { t.held.take() } else { None };
+        if crate::status::waits_to_settle(t, r) {
+            let seq = match held {
+                Some(h) if h.status.state == r.state && h.seq != 0 => h.seq,
+                _ => {
+                    let seq = crate::status::next_hold();
+                    drop(self.jobs.send(crate::notes::Job::Settle(id, seq)));
+                    seq
+                }
+            };
+            t.held = Some(crate::status::HeldBlock { seq, status: crate::status::Status::from(r) });
+            return;
+        }
+        let change = crate::status::apply(t, r);
+        self.status_changed(st, id, change);
     }
 
     pub fn status_changed(&self, st: &mut State, id: u32, change: crate::status::Change) {
@@ -731,7 +750,7 @@ fn paint_state(st: &State, id: u32, screen: Vec<u8>) -> Vec<u8> {
     paint.extend(screen);
     let t = &st.reg.terminals[&id];
     paint.extend(if t.win32_input { b"\x1b[?9001h" } else { b"\x1b[?9001l" });
-    let root = t.status.iter().map(|s| ("", s));
+    let root = crate::status::guarding(t).into_iter().map(|s| ("", s));
     for (rid, status) in root.chain(t.records.iter().map(|(k, s)| (k.as_str(), s))) {
         paint.extend(status.encode(rid).as_bytes());
     }

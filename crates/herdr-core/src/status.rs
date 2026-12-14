@@ -6,6 +6,8 @@ use crate::terminals::Terminal;
 use ghostty_vt::StatusReport;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 const MAX_RECORDS: usize = 256;
 
@@ -29,7 +31,7 @@ pub struct Status {
 }
 
 impl Status {
-    fn from(r: &StatusReport) -> Status {
+    pub(crate) fn from(r: &StatusReport) -> Status {
         Status {
             state: r.state.into(),
             kind: r.kind.map(Into::into),
@@ -56,6 +58,43 @@ impl Status {
         push("msg", &base64(self.msg.as_bytes()));
         format!("\x1b]7501;{}\x1b\\", fields.join(":"))
     }
+}
+
+/// How long a block reported from rest waits before it applies: 1 s, or
+/// `HC_BLOCK_SETTLE_MS`. Antigravity 1.5.30 reports a login block for 15 to 333 ms while it starts.
+pub fn block_settle() -> Duration {
+    crate::input::env_ms("HC_BLOCK_SETTLE_MS", 1000)
+}
+
+/// A root block from rest waiting `block_settle()` to apply; `seq` names its
+/// timer, which a new core starts again.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct HeldBlock {
+    #[serde(skip)]
+    pub seq: u64,
+    pub status: Status,
+}
+
+/// The root status that guards a dialog: a held block counts, since its dialog may be up.
+pub fn guarding(t: &Terminal) -> Option<&Status> {
+    t.held.as_ref().map(|h| &h.status).or(t.status.as_ref())
+}
+
+/// The next held block's timer.
+pub fn next_hold() -> u64 {
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    SEQ.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Whether `r` is a root `blocked` arriving at rest (idle, done or no status), which
+/// waits `block_settle()` before it applies.
+pub fn waits_to_settle(t: &Terminal, r: &StatusReport) -> bool {
+    r.id.is_empty() && r.state == "blocked" && rests(word(t).as_deref())
+}
+
+/// Idle, done or no status: not working, blocked or in error.
+pub fn rests(word: Option<&str>) -> bool {
+    !matches!(word, Some("working" | "blocked" | "error"))
 }
 
 /// What a report changed, for events and waiters.
@@ -98,8 +137,7 @@ fn stamp(t: &mut Terminal, was: Option<String>) {
 }
 
 pub fn apply(t: &mut Terminal, r: &StatusReport) -> Change {
-    let (was_working, was_word) = (working(t), word(t));
-    let was = stuck(t).map(String::from);
+    let before = Before::of(t);
     t.reported = true;
     if r.state == "clear" {
         if r.id.is_empty() {
@@ -119,14 +157,38 @@ pub fn apply(t: &mut Terminal, r: &StatusReport) -> Change {
         }
         t.records.insert(r.id.clone(), Status::from(r));
     }
-    let resumed = was_word.as_deref() == Some("blocked") && working(t);
-    stamp(t, was_word);
-    Change {
-        status: true,
-        root_report: r.id.is_empty(),
-        turn_ended: end_turn(t, was_working),
-        stuck: stuck(t).is_some() && stuck(t) != was.as_deref(),
-        resumed,
+    before.change(t, r.id.is_empty())
+}
+
+/// Applies a held block as the root report it was.
+pub fn apply_held(t: &mut Terminal, held: HeldBlock) -> Change {
+    let before = Before::of(t);
+    t.reported = true;
+    t.status = Some(held.status);
+    before.change(t, true)
+}
+
+struct Before {
+    working: bool,
+    word: Option<String>,
+    stuck: Option<String>,
+}
+
+impl Before {
+    fn of(t: &Terminal) -> Before {
+        Before { working: working(t), word: word(t), stuck: stuck(t).map(String::from) }
+    }
+
+    fn change(self, t: &mut Terminal, root_report: bool) -> Change {
+        let resumed = self.word.as_deref() == Some("blocked") && working(t);
+        stamp(t, self.word);
+        Change {
+            status: true,
+            root_report,
+            turn_ended: end_turn(t, self.working),
+            stuck: stuck(t).is_some() && stuck(t) != self.stuck.as_deref(),
+            resumed,
+        }
     }
 }
 
@@ -134,6 +196,7 @@ pub fn apply(t: &mut Terminal, r: &StatusReport) -> Change {
 pub fn reset(t: &mut Terminal) -> Change {
     let (was_working, was_word) = (working(t), word(t));
     let had = t.status.is_some() || !t.records.is_empty();
+    t.held = None;
     t.status = None;
     t.records.clear();
     stamp(t, was_word);
@@ -173,6 +236,39 @@ mod tests {
             app: String::new(),
             title: String::new(),
             message: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_held_block_is_saved_without_its_timer_and_applies_as_a_root_report() {
+        let mut t = terminal();
+        apply(&mut t, &report("idle", ""));
+        t.held = Some(HeldBlock { seq: 7, status: Status::from(&report("blocked", "")) });
+        assert_eq!(guarding(&t).map(|s| s.state.as_str()), Some("blocked"));
+        let mut back: Terminal = serde_json::from_value(serde_json::to_value(&t).unwrap()).unwrap();
+        let held = back.held.take().expect("saved");
+        assert_eq!((held.seq, held.status.state.as_str()), (0, "blocked"));
+        let change = apply_held(&mut back, held);
+        assert!(change.stuck && change.root_report && !change.turn_ended, "{change:?}");
+        assert_eq!(word(&back).as_deref(), Some("blocked"));
+    }
+
+    #[test]
+    fn only_a_root_block_from_rest_waits_to_settle() {
+        let mut t = terminal();
+        for (from, state, id, waits) in [
+            (None, "blocked", "", true),
+            (Some("idle"), "blocked", "", true),
+            (Some("done"), "blocked", "", true),
+            (Some("idle"), "error", "", false),
+            (Some("idle"), "blocked", "sub", false),
+            (Some("idle"), "idle", "", false),
+            (Some("working"), "blocked", "", false),
+            (Some("blocked"), "blocked", "", false),
+            (Some("error"), "blocked", "", false),
+        ] {
+            t.status = from.map(|w| Status::from(&report(w, "")));
+            assert_eq!(waits_to_settle(&t, &report(state, id)), waits, "{state} {id:?} from {from:?}");
         }
     }
 

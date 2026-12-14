@@ -147,6 +147,23 @@ pub(crate) fn ready_timeout() -> Duration {
 }
 
 impl Core {
+    /// Waits until `id`'s output has been quiet for `OUTPUT_SETTLE` or it ended; false at `deadline`.
+    async fn output_quiet(&self, id: u32, deadline: tokio::time::Instant) -> bool {
+        let quiet = |st: &State| {
+            st.reg.terminals.get(&id).is_none_or(|t| !t.is_live())
+                || st.last_output.get(&id).is_some_and(|t| t.elapsed() >= crate::input::OUTPUT_SETTLE)
+        };
+        loop {
+            if quiet(&self.lock()) {
+                return true;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
     /// Sends a first message once the program is ready for input: its first
     /// `idle` or `done` report (or, with `ready: quiet`, its output going quiet).
     /// A `blocked` or `error` report ends the wait unsent.
@@ -172,25 +189,19 @@ impl Core {
         let address = crate::terminals::address(id);
         let look = crate::hints::Hint::ReadThenSend(&address).say();
         let deadline = tokio::time::Instant::now() + ready_timeout();
+        let word = |t: &Terminal| t.status.as_ref().map(|s| s.state.clone());
+        let settled = |st: &State| {
+            st.reg.terminals.get(&id).is_none_or(|t| {
+                !t.is_live()
+                    || (t.held.is_none() && matches!(word(t).as_deref(), Some("idle" | "done" | "blocked" | "error")))
+            })
+        };
         if quiet {
-            loop {
-                let quiet_since = self.lock().last_output.get(&id).map(|t| t.elapsed() >= crate::input::OUTPUT_SETTLE);
-                if quiet_since == Some(true) || !live(&self.lock()) {
-                    break;
-                }
-                if tokio::time::Instant::now() >= deadline {
-                    return not_sent(Held::NotReady, format!("its output never went quiet; {look}"));
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
+            if !self.output_quiet(id, deadline).await {
+                return not_sent(Held::NotReady, format!("its output never went quiet; {look}"));
             }
         } else {
-            let word = |t: &Terminal| t.status.as_ref().map(|s| s.state.clone());
             let ready = |t: &Terminal| matches!(word(t).as_deref(), Some("idle" | "done"));
-            let settled = |st: &State| {
-                st.reg.terminals.get(&id).is_none_or(|t| {
-                    !t.is_live() || matches!(word(t).as_deref(), Some("idle" | "done" | "blocked" | "error"))
-                })
-            };
             self.wait_for(ready_timeout(), settled).await;
             let st = self.lock();
             let Some(t) = st.reg.terminals.get(&id).filter(|t| t.is_live()) else {
@@ -212,6 +223,10 @@ impl Core {
             return exited();
         }
         let text = self.tagged(from, from_name, id, text, true);
+        let holding = |st: &State| st.reg.terminals.get(&id).is_some_and(|t| t.is_live() && t.held.is_some());
+        let applied_block = |st: &State| {
+            st.reg.terminals.get(&id).and_then(|t| t.status.as_ref()).is_some_and(|s| s.state == "blocked")
+        };
         loop {
             match self.send_first_task(id, &text).await {
                 Ok(sent) => {
@@ -230,6 +245,33 @@ impl Core {
                         && tokio::time::Instant::now() < deadline =>
                 {
                     tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(e)
+                    if e.kind == "blocked"
+                        && !applied_block(&self.lock())
+                        && tokio::time::Instant::now() < deadline =>
+                {
+                    let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    self.wait_for(left, |st| !holding(st)).await;
+                    if quiet && !self.output_quiet(id, deadline).await {
+                        return not_sent(Held::NotReady, format!("its output never went quiet; {look}"));
+                    }
+                    if !quiet {
+                        self.wait_for(deadline.saturating_duration_since(tokio::time::Instant::now()), settled).await;
+                    }
+                    let st = self.lock();
+                    let Some(t) = st.reg.terminals.get(&id).filter(|t| t.is_live()) else { return exited() };
+                    match (t.held.is_some(), t.status.as_ref().map(|s| s.state.as_str())) {
+                        (false, Some("idle" | "done")) => {}
+                        (false, _) if quiet => {}
+                        (true, _) | (false, Some("blocked")) => {
+                            return not_sent(Held::Blocked, format!("{}; {}", e.message, e.hint));
+                        }
+                        (false, word) => {
+                            let word = word.unwrap_or("silent");
+                            return not_sent(Held::NotReady, format!("it is {word}, not idle or done; {look}"));
+                        }
+                    }
                 }
                 Err(e) => {
                     let kind = if e.kind == "blocked" { Held::Blocked } else { Held::NotReady };

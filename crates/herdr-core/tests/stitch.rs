@@ -94,7 +94,7 @@ fn repainting_blocked_and_error_prompts_are_read_without_scrolling() {
     for state in ["blocked", "error"] {
         let flag = format!("--{state}");
         let t = app(&s, &["--lines", "10", "--blink", "600", "--fixed", &flag]);
-        assert_eq!(s.json(&["get", &t])["status"]["state"], state);
+        wait_until(state, || s.json(&["get", &t])["status"]["state"] == state);
         let started = std::time::Instant::now();
         let r = s.json(&["read", &t, "--lines", "30"]);
         let elapsed = started.elapsed();
