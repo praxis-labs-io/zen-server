@@ -78,11 +78,14 @@ struct FolderObservation {
     changes: u64,
 }
 
-/// The file a request reaches, relative to the folder, with its size and modified time.
-type FileState = (PathBuf, u64, Option<std::time::SystemTime>);
+/// The file a request reaches, relative to the folder, with its size, modified time and identity. The identity tells
+/// a replacement that kept the size and modified time.
+type FileState = (PathBuf, u64, Option<std::time::SystemTime>, [u64; 3]);
 
-fn file_state(path: PathBuf, metadata: &std::fs::Metadata) -> FileState {
-    (path, metadata.len(), metadata.modified().ok())
+fn file_state(path: PathBuf, file: &File) -> Option<FileState> {
+    let metadata = file.metadata().ok()?;
+    let identity = crate::platform::folder_identity(file.try_clone().ok()?).ok()?;
+    Some((path, metadata.len(), metadata.modified().ok(), identity.id))
 }
 
 impl FolderObservation {
@@ -332,9 +335,7 @@ fn stamp(root: &Root) -> Option<String> {
     let FolderObservation { files, changes, .. } = &mut *observation;
     for (request, seen) in files.iter_mut() {
         let now = match find(root, request) {
-            Found::File(file, path) | Found::Folder(Some((file, path))) => {
-                file.metadata().ok().map(|metadata| file_state(path, &metadata))
-            }
+            Found::File(file, path) | Found::Folder(Some((file, path))) => file_state(path, &file),
             Found::Folder(None) | Found::Missing => None,
         };
         if now != *seen {
@@ -482,13 +483,14 @@ async fn answer(mut stream: TcpStream, root: Arc<Root>) {
                 let reached = match find(&site, &segments) {
                     Found::Folder(_) if !slash => return Some(None),
                     Found::File(file, path) | Found::Folder(Some((file, path))) => {
-                        file.metadata().ok().map(|metadata| (file, content_type(&path), file_state(path, &metadata)))
+                        let kind = content_type(&path);
+                        file_state(path, &file).map(|state| (file, kind, state))
                     }
                     Found::Folder(None) | Found::Missing => None,
                 };
                 let state = reached.as_ref().map(|(_, _, state)| state.clone());
                 site.observation.lock().unwrap_or_else(|e| e.into_inner()).record(segments, state);
-                reached.map(|(file, kind, (_, len, _))| Some((file, kind, len)))
+                reached.map(|(file, kind, (_, len, ..))| Some((file, kind, len)))
             })
             .await
             .ok()
@@ -735,7 +737,7 @@ mod tests {
     fn load(root: &Root, request: &[&str]) {
         let request: Vec<String> = request.iter().map(|s| s.to_string()).collect();
         let (Found::File(file, path) | Found::Folder(Some((file, path)))) = find(root, &request) else { panic!() };
-        root.observation.lock().unwrap().record(request, Some(file_state(path, &file.metadata().unwrap())));
+        root.observation.lock().unwrap().record(request, file_state(path, &file));
     }
 
     #[cfg(unix)]
@@ -760,10 +762,17 @@ mod tests {
         let retargeted = stamp(&root);
         assert_ne!(retargeted, first, "a symlink retargeted");
 
+        let written = std::fs::metadata(folder.join("sub/c.html")).unwrap().modified().unwrap();
+        std::fs::write(folder.join("sub/next.html"), "same").unwrap();
+        File::options().write(true).open(folder.join("sub/next.html")).unwrap().set_modified(written).unwrap();
+        std::fs::rename(folder.join("sub/next.html"), folder.join("sub/c.html")).unwrap();
+        let replaced = stamp(&root);
+        assert_ne!(replaced, retargeted, "a file replaced with the same size and modified time");
+
         std::fs::remove_dir_all(folder.join("sub")).unwrap();
         std::os::unix::fs::symlink(dir.join("outside"), folder.join("sub")).unwrap();
         let escaped = stamp(&root);
-        assert_ne!(escaped, retargeted, "a file now reached only outside the folder");
+        assert_ne!(escaped, replaced, "a file now reached only outside the folder");
         std::fs::write(dir.join("outside/c.html"), "changed outside").unwrap();
         assert_eq!(stamp(&root), escaped, "a write outside the folder");
         std::fs::remove_dir_all(&dir).unwrap();
