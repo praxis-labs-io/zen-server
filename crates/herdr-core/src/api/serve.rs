@@ -36,10 +36,10 @@ pub struct WatchParams {
 
 #[derive(Serialize, JsonSchema)]
 pub struct WatchResult {
-    /// What the files the folder has served are now: pass it as `since` to wait for the next change.
+    /// What the files pages have requested from the folder are now: pass it as `since` to wait for the next change.
     pub stamp: String,
-    /// True when a file the folder has served changed, was deleted or came back since `since`; false at the timeout,
-    /// or without `since`. Files no page has loaded are not watched.
+    /// True when a file a page requested from the folder changed, was deleted or appeared since `since`; false at the
+    /// timeout, or without `since`. Files no page has requested are not watched.
     pub changed: bool,
 }
 
