@@ -39,6 +39,8 @@ cd "$root"
 # mise trusts only this checkout's mise.toml, beside whatever the caller already trusts.
 export MISE_TRUSTED_CONFIG_PATHS="$root/mise.toml${MISE_TRUSTED_CONFIG_PATHS:+:$MISE_TRUSTED_CONFIG_PATHS}"
 mise install --quiet rust zig
+# build.rs and the musl wrappers prefer ZIG to PATH, so a caller's would replace the pinned Zig.
+unset ZIG
 target=${CARGO_TARGET_DIR:-$root/target}
 if [ -n "$linux" ]; then
     # Zig compiles, archives and links for musl. Its own start files: Rust's self-contained ones give a duplicate `_start`.

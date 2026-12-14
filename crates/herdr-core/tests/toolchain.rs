@@ -19,7 +19,7 @@ fn ci_and_releases_build_with_the_toolchains_mise_toml_pins() {
     for workflow in [&ci, &release] {
         assert_eq!(values(workflow, "RUST_TOOLCHAIN: ").collect::<Vec<_>>(), [rust]);
         let zigs: Vec<_> = values(workflow, "version: ").collect();
-        assert!(!zigs.is_empty() && zigs.iter().all(|v| *v == zig), "{zigs:?} are not all {zig}");
+        assert_eq!(zigs, vec![zig; workflow.matches("mlugg/setup-zig@").count()], "one Zig version per setup-zig step");
     }
     let released: Vec<_> = release
         .split("target: ")
