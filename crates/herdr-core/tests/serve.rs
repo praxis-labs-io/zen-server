@@ -194,7 +194,7 @@ fn serving_a_retargeted_alias_uses_the_new_folder() {
 }
 
 #[test]
-fn a_watch_answers_once_a_burst_of_writes_settles_and_ends_with_its_folder() {
+fn a_watch_answers_on_change_and_ends_with_its_folder() {
     let s = Session::new();
     let site = test_tmp().join(format!("hc-watch-{}", std::process::id()));
     std::fs::create_dir_all(&site).unwrap();
@@ -216,10 +216,8 @@ fn a_watch_answers_once_a_burst_of_writes_settles_and_ends_with_its_folder() {
     let writer = {
         let site = site.clone();
         std::thread::spawn(move || {
-            for i in 0..5 {
-                std::thread::sleep(std::time::Duration::from_millis(60));
-                std::fs::write(site.join("index.html"), format!("burst {i}")).unwrap();
-            }
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            std::fs::write(site.join("index.html"), "updated").unwrap();
         })
     };
     let changed = c.call(5, "folder.watch", json!({"folder": folder, "since": stamp, "timeout": 5}))["result"].clone();
@@ -228,7 +226,7 @@ fn a_watch_answers_once_a_burst_of_writes_settles_and_ends_with_its_folder() {
     let settled = changed["stamp"].clone();
     let after =
         c.call(6, "folder.watch", json!({"folder": folder, "since": settled, "timeout": 0.5}))["result"].clone();
-    assert_eq!(after["changed"], false, "the burst answered once: {after}");
+    assert_eq!(after["changed"], false, "no change after settle: {after}");
 
     let stop = {
         let folder = folder.clone();

@@ -262,29 +262,7 @@ impl Sites {
                 .map(|now| (now, false))
                 .ok_or_else(|| RpcError::new("not_found", format!("{} is unavailable", folder.display()), ""));
         };
-        let deadline = tokio::time::Instant::now() + timeout;
-        let mut candidate = None;
-        let mut settle_by = None;
-        loop {
-            let now = read().await?;
-            let time = tokio::time::Instant::now();
-            let next = time + WATCH_EVERY;
-            if let Some(now) = now.filter(|now| now != since) {
-                let settle_by = *settle_by.get_or_insert(time + SETTLE_AT_MOST);
-                if candidate.as_ref() == Some(&now) || time >= settle_by {
-                    return Ok((now, true));
-                }
-                candidate = Some(now);
-                tokio::time::sleep_until(next.min(settle_by)).await;
-            } else {
-                candidate = None;
-                settle_by = None;
-                if time >= deadline {
-                    return Ok((since.to_owned(), false));
-                }
-                tokio::time::sleep_until(next.min(deadline)).await;
-            }
-        }
+        settle_watch(since, timeout, read).await
     }
 
     /// Stops serving `folder`, closing its port. False when it was not served.
@@ -309,6 +287,36 @@ impl Sites {
         served.aliases.retain(|_, canonical| *canonical != folder);
         let _ = site.close().await;
         Ok(true)
+    }
+}
+
+async fn settle_watch<F, Fut>(since: &str, timeout: Duration, mut read: F) -> Result<(String, bool), RpcError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<Option<String>, RpcError>>,
+{
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut candidate = None;
+    let mut settle_by = None;
+    loop {
+        let now = read().await?;
+        let time = tokio::time::Instant::now();
+        let next = time + WATCH_EVERY;
+        if let Some(now) = now.filter(|now| now != since) {
+            let settle_by = *settle_by.get_or_insert(time + SETTLE_AT_MOST);
+            if candidate.as_ref() == Some(&now) || time >= settle_by {
+                return Ok((now, true));
+            }
+            candidate = Some(now);
+            tokio::time::sleep_until(next.min(settle_by)).await;
+        } else {
+            candidate = None;
+            settle_by = None;
+            if time >= deadline {
+                return Ok((since.to_owned(), false));
+            }
+            tokio::time::sleep_until(next.min(deadline)).await;
+        }
     }
 }
 
@@ -675,6 +683,42 @@ mod tests {
 
         assert!(sites.stop(folder).await.unwrap());
         std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_watch_answers_once_after_a_burst_of_writes_settles() {
+        let current = Arc::new(Mutex::new("one".to_owned()));
+        let read = {
+            let current = current.clone();
+            move || {
+                let stamp = current.lock().unwrap().clone();
+                async move { Ok(Some(stamp)) }
+            }
+        };
+
+        let watch = settle_watch("one", Duration::from_secs(5), read.clone());
+        tokio::pin!(watch);
+        tokio::select! {
+            biased;
+            result = &mut watch => panic!("the watch answered before any write: {result:?}"),
+            _ = tokio::time::sleep(WATCH_EVERY / 2) => {}
+        }
+
+        for body in ["burst 0", "burst 11", "burst 222"] {
+            *current.lock().unwrap() = body.to_owned();
+            tokio::select! {
+                biased;
+                result = &mut watch => panic!("the watch answered during the burst ({body}): {result:?}"),
+                _ = tokio::time::sleep(WATCH_EVERY) => {}
+            }
+        }
+
+        let (settled, changed) = watch.await.unwrap();
+        assert!(changed);
+        assert_eq!(settled, "burst 222");
+        let (after_stamp, after_changed) = settle_watch(&settled, Duration::from_millis(500), read).await.unwrap();
+        assert_eq!(after_stamp, settled);
+        assert!(!after_changed);
     }
 
     async fn fetch(url: &str, file: &str) -> String {
