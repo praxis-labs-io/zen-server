@@ -73,7 +73,7 @@ struct ServedAddress {
 struct FolderObservation {
     last: Option<crate::platform::FolderIdentity>,
     replacements: u64,
-    /// Each request the site has answered with a file, and that file's state when last read.
+    /// Each request the site has answered with a file or a 404, and the state of the file it reached when last read.
     files: BTreeMap<Vec<String>, Option<FileState>>,
     changes: u64,
 }
@@ -86,9 +86,10 @@ fn file_state(path: PathBuf, metadata: &std::fs::Metadata) -> FileState {
 }
 
 impl FolderObservation {
-    /// Keeps the state a file had when first served, so a change before the next read still counts.
-    fn record(&mut self, request: Vec<String>, state: FileState) {
-        self.files.entry(request).or_insert(Some(state));
+    /// Keeps the state a request had when first answered, so a change before the next read still counts. A request
+    /// that reached no file is kept as missing, so the file appearing counts as a change.
+    fn record(&mut self, request: Vec<String>, state: Option<FileState>) {
+        self.files.entry(request).or_insert(state);
     }
 }
 
@@ -477,18 +478,17 @@ async fn answer(mut stream: TcpStream, root: Arc<Root>) {
         Ask::File { segments, path, head } => {
             let site = root.clone();
             let slash = path.ends_with('/');
-            let found = tokio::task::spawn_blocking(move || match find(&site, &segments) {
-                Found::Folder(_) if !slash => Some(None),
-                Found::File(file, path) | Found::Folder(Some((file, path))) => {
-                    let metadata = file.metadata().ok()?;
-                    let kind = content_type(&path);
-                    site.observation
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .record(segments, file_state(path, &metadata));
-                    Some(Some((file, kind, metadata.len())))
-                }
-                Found::Folder(None) | Found::Missing => None,
+            let found = tokio::task::spawn_blocking(move || {
+                let reached = match find(&site, &segments) {
+                    Found::Folder(_) if !slash => return Some(None),
+                    Found::File(file, path) | Found::Folder(Some((file, path))) => {
+                        file.metadata().ok().map(|metadata| (file, content_type(&path), file_state(path, &metadata)))
+                    }
+                    Found::Folder(None) | Found::Missing => None,
+                };
+                let state = reached.as_ref().map(|(_, _, state)| state.clone());
+                site.observation.lock().unwrap_or_else(|e| e.into_inner()).record(segments, state);
+                reached.map(|(file, kind, (_, len, _))| Some((file, kind, len)))
             })
             .await
             .ok()
@@ -712,7 +712,14 @@ mod tests {
         let deleted = stamp().await;
         assert_ne!(deleted, changed, "a served file deleted");
         std::fs::write(dir.join("lib/app.js"), "1").unwrap();
-        assert_ne!(stamp().await, deleted, "a deleted file back");
+        let back = stamp().await;
+        assert_ne!(back, deleted, "a deleted file back");
+
+        assert!(fetch(&url, "data.json").await.starts_with("HTTP/1.1 404"));
+        assert!(fetch(&url, "data.json").await.starts_with("HTTP/1.1 404"));
+        assert_eq!(stamp().await, back, "a request that stays missing");
+        std::fs::write(dir.join("data.json"), "{}").unwrap();
+        assert_ne!(stamp().await, back, "a file a page got a 404 for appears");
 
         assert!(sites.stop(folder).await.unwrap());
         sites.serve(folder, None).await.unwrap();
@@ -728,7 +735,7 @@ mod tests {
     fn load(root: &Root, request: &[&str]) {
         let request: Vec<String> = request.iter().map(|s| s.to_string()).collect();
         let (Found::File(file, path) | Found::Folder(Some((file, path)))) = find(root, &request) else { panic!() };
-        root.observation.lock().unwrap().record(request, file_state(path, &file.metadata().unwrap()));
+        root.observation.lock().unwrap().record(request, Some(file_state(path, &file.metadata().unwrap())));
     }
 
     #[cfg(unix)]
