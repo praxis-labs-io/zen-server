@@ -3,8 +3,9 @@
 # clippy/tests, plus upgrade from the last release. Updates must keep terminals.
 #
 # Rust caches use one pinned toolchain and only main runs save, so PR
-# caches can't evict the ones everybody restores. Zig and old-release binary
-# caches save separately; libghostty-vt stays with the workspace crates.
+# caches can't evict the ones everybody restores. Zig's tarball and
+# old-release binaries save separately; setup-zig's per-run Zig cache stays
+# off because libghostty-vt is already cached with the workspace crates.
 name: ci
 
 on:
@@ -92,6 +93,7 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.0
+          use-cache: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.target }}-dev
@@ -134,6 +136,7 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.0
+          use-cache: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # Upgrade builds native GNU, unlike the musl test jobs.
@@ -177,6 +180,7 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.0
+          use-cache: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: zenterm-dev
