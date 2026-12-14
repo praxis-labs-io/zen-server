@@ -101,6 +101,7 @@ fn serve_until_stopped() -> io::Result<()> {
         if let Some(jobs) = core.jobs_rx.lock().unwrap_or_else(|p| p.into_inner()).take() {
             tokio::spawn(core.clone().run_jobs(jobs));
         }
+        core.recover_deferred_notes();
         crate::remote::start_all(&core);
         tokio::spawn(core.clone().watch_foreground());
         tokio::spawn(core.clone().save_when_due());
@@ -561,11 +562,33 @@ async fn handle(
             }
         },
         Ok(Some((to, routed))) => {
-            let result = crate::remote::forward_to(core, &to, method, routed).await;
-            if method == "terminal.send" && result.is_ok() {
-                core.sent_to(params["caller"].as_str(), params["terminal"].as_str().unwrap_or_default());
+            let submits = method == "terminal.send" && params["enter"] != false;
+            let caller = params["caller"].as_str();
+            let target = params["terminal"].as_str().unwrap_or_default();
+            let queued = submits && params["queue"] == true;
+            let report = if queued { core.queue_report(caller, target) } else { None };
+            let result = crate::remote::forward_to(core, &to, method, routed, report).await;
+            if submits && !queued && result.is_ok() {
+                core.sent_to(caller, target);
             }
             result
+        }
+        Ok(None)
+            if method == "terminal.send"
+                && params["delivery_id"].is_u64()
+                && let Some(conn) = conn.filter(|conn| crate::remote::is_peer(core, conn)) =>
+        {
+            let conn = conn.clone();
+            let id = params["delivery_id"].as_u64().expect("checked");
+            crate::remote::send_with_receipt(
+                &call,
+                params,
+                move |reply| {
+                    conn.with(|out| out.control(wire::encode(0, wire::DATA, reply.to_string().as_bytes())));
+                },
+                id,
+            )
+            .await
         }
         Ok(None) => api::dispatch(&call, method, params).await,
         Err(e) => Err(e),

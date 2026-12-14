@@ -60,6 +60,8 @@ impl Core {
             let t = st.reg.terminals.get_mut(&id).expect("lost");
             t.news += 1;
             t.told_parent = false;
+            t.deferred_stop = false;
+            t.end_report_turn();
         } else {
             self.news(st, id);
             if by_parent && let Some(t) = st.reg.terminals.get_mut(&id) {

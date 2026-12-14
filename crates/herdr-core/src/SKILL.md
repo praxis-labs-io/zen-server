@@ -71,6 +71,10 @@ hc read --since task review         # from where the last send or task went in; 
 hc interrupt review                # stop its current turn, not the process
 ```
 
+A queued report to your parent defers the stop note for your current turn.
+The report replaces that note once it reaches your parent. If the send drops,
+your parent can still receive the stop note.
+
 In human-readable output, `ls` shows the `where` label or the current folder;
 `get` shows the full current folder. Both fall back to the launch folder when
 it is unknown. JSON keeps `cwd` as the launch folder; `get` also includes the

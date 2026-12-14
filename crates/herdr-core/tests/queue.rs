@@ -263,3 +263,88 @@ fn a_childs_send_to_its_blocked_parent_waits_out_the_block() {
     touch(&s, "answered");
     wait_until("x goes in", || read(&s, &parent) == ["78", "0d"]);
 }
+
+#[test]
+fn a_childs_queued_report_replaces_only_its_own_stop_note() {
+    let s = session();
+    let parent = blocked_parent(&s);
+    let body = "r state=working; w block; r state=blocked:kind=permission; w resume; r state=working; w done; r state=done; w again; r state=working; w end; r state=idle; sleep 100";
+    let child = run(&s, &["--parent", &parent, "sh", "-c", &script(&s, body)]);
+    wait_until("the child works", || get(&s, &child)["status"]["state"] == "working");
+    let out = s
+        .cmd()
+        .env("HC_TERMINAL_ID", &child)
+        .args(["--json", "send", "--queue", &parent, "my result"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let reply: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(reply["queued"], true, "{reply}");
+    touch(&s, "block");
+    wait_until("the child blocks while the report is held", || get(&s, &child)["status"]["state"] == "blocked");
+    touch(&s, "resume");
+    wait_until("the child resumes while the report is held", || get(&s, &child)["status"]["state"] == "working");
+    touch(&s, "done");
+    wait_until("the child stops while the report is held", || get(&s, &child)["status"]["state"] == "done");
+    touch(&s, "answered");
+    wait_until("the parent's PTY sees the report", || text(&s, &parent).contains("my result"));
+    touch(&s, "again");
+    wait_until("the child starts another turn", || get(&s, &child)["status"]["state"] == "working");
+    touch(&s, "end");
+    wait_until("the silent turn's note", || {
+        let screen = text(&s, &parent);
+        assert!(!screen.contains("stopped (done)"), "the reported turn got a note: {screen}");
+        screen.contains("stopped (idle)")
+    });
+}
+
+#[test]
+fn a_dropped_report_releases_the_childs_stop_note() {
+    let s = session();
+    let parent = blocked_parent(&s);
+    let body = "r state=working; w done; r state=done; sleep 100";
+    let child = run(&s, &["--parent", &parent, "sh", "-c", &script(&s, body)]);
+    wait_until("the child works", || get(&s, &child)["status"]["state"] == "working");
+    let out = s
+        .cmd()
+        .env("HC_TERMINAL_ID", &child)
+        .args(["--json", "send", "--queue", "--if", "working", &parent, "my result"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let reply: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(reply["queued"], true, "{reply}");
+    touch(&s, "done");
+    wait_until("the child stops while the report is held", || get(&s, &child)["status"]["state"] == "done");
+    touch(&s, "answered");
+    wait_until("the rejected report releases the stop note", || text(&s, &parent).contains("stopped (done)"));
+    assert!(!text(&s, &parent).contains("my result"));
+}
+
+#[test]
+fn a_restart_releases_the_stop_note_for_a_lost_queued_report() {
+    let s = session();
+    let parent = blocked_parent(&s);
+    let body = "r state=working; w done; r state=done; sleep 100";
+    let child = run(&s, &["--parent", &parent, "sh", "-c", &script(&s, body)]);
+    wait_until("the child works", || get(&s, &child)["status"]["state"] == "working");
+    let reply = s.connect().call(
+        1,
+        "terminal.send",
+        json!({"terminal": parent, "caller": child, "text": "my result", "queue": true}),
+    );
+    assert_eq!(reply["result"]["queued"], true, "{reply}");
+    touch(&s, "done");
+    wait_until("the child stops while the report is held", || get(&s, &child)["status"]["state"] == "done");
+    let pid = s.json(&["server", "status"])["pid"].clone();
+    assert_ne!(s.json(&["server", "restart"])["pid"], pid);
+    touch(&s, "answered");
+    wait_until("the restarted core sends the fallback stop note", || text(&s, &parent).contains("stopped (done)"));
+    assert!(!text(&s, &parent).contains("my result"));
+}
+
+fn blocked_parent(s: &Session) -> String {
+    let parent = run(s, &["sh", "-c", &script(s, "r state=blocked:kind=permission; w answered; r state=idle; cat")]);
+    wait_until("the parent blocks", || get(s, &parent)["status"]["state"] == "blocked");
+    parent
+}

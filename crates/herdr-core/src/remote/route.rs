@@ -94,6 +94,9 @@ pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Va
         None
     };
     let Some(to) = to else { return Ok(None) };
+    if method == "terminal.send" {
+        params.as_object_mut().expect("terminal send params").remove("delivery_id");
+    }
     // A caller's name goes with it: the other side has no record of it.
     if matches!(method, "terminal.send" | "terminal.run")
         && let Some(t) =

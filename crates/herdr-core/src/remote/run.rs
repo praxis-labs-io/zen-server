@@ -92,7 +92,13 @@ fn needs_features(method: &str, params: &Value) -> Vec<(&'static str, &'static s
     .collect()
 }
 
-pub(super) async fn forward_once(core: &Core, m: &Machine, method: &str, mut params: Value) -> Result<Value, RpcError> {
+pub(super) async fn forward_once(
+    core: &Core,
+    m: &Machine,
+    method: &str,
+    mut params: Value,
+    report: Option<QueuedReport>,
+) -> Result<Value, RpcError> {
     if method == "terminal.run" {
         // An older core ends a child with its parent only when asked to.
         params["die_with_parent"] = json!(params["outlive_parent"] != true);
@@ -109,7 +115,7 @@ pub(super) async fn forward_once(core: &Core, m: &Machine, method: &str, mut par
         ));
     }
     let grant = RunGrant::start(core, m, method, &params);
-    let result = line.call(&m.name, method, params, deadline).await;
+    let result = line.call_with_report(&m.name, method, params, deadline, report).await;
     if let Some(grant) = grant {
         grant.answered(&result);
     }
