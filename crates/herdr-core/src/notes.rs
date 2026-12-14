@@ -20,6 +20,45 @@ pub enum Job {
     NotesAfar(String),
 }
 
+pub(crate) struct QueuedReport {
+    core: Arc<Core>,
+    child: u32,
+    turn: u64,
+    delivered: bool,
+}
+
+impl QueuedReport {
+    pub(crate) fn delivered(mut self) {
+        self.delivered = true;
+    }
+}
+
+impl Drop for QueuedReport {
+    fn drop(&mut self) {
+        let mut st = self.core.lock();
+        let key = (self.child, self.turn);
+        let pending = st.queued_reports.get_mut(&key).expect("registered report");
+        *pending -= 1;
+        let last = *pending == 0;
+        if last {
+            st.queued_reports.remove(&key);
+        }
+        let Some(child) = st.reg.terminals.get_mut(&self.child).filter(|t| t.is_live()) else { return };
+        if self.delivered && child.report_turn == self.turn {
+            child.queued_report_delivered = true;
+            self.core.save(&st);
+        } else if child.deferred_stop && child.report_turn == self.turn + 1 {
+            if self.delivered {
+                child.seen = child.news;
+                child.deferred_stop = false;
+                self.core.save(&st);
+            } else if last {
+                self.core.wake_parent(child);
+            }
+        }
+    }
+}
+
 fn parent_id(t: &Terminal) -> Option<u32> {
     t.parent.as_deref().and_then(parse_id)
 }
@@ -206,8 +245,18 @@ impl Core {
         let Some(t) = st.reg.terminals.get_mut(&id) else { return };
         t.news += 1;
         t.working_again = None;
-        if std::mem::take(&mut t.told_parent) && !stuck(t) && t.is_live() {
-            t.seen = t.news; // a turn that ended after reporting to the parent
+        t.deferred_stop = false;
+        let told = std::mem::take(&mut t.told_parent);
+        if !blocked(t) {
+            let held = st.queued_reports.contains_key(&(id, t.report_turn));
+            let delivered = t.end_report_turn();
+            if t.is_live() && !stuck(t) {
+                if told || delivered {
+                    t.seen = t.news;
+                } else {
+                    t.deferred_stop = held;
+                }
+            }
         }
         self.wake_parent(t);
     }
@@ -228,16 +277,34 @@ impl Core {
         }
     }
 
+    pub(crate) fn recover_deferred_notes(&self) {
+        for t in self.lock().reg.terminals.values().filter(|t| t.deferred_stop && t.news > t.seen.max(t.noted)) {
+            self.wake_parent(t);
+        }
+    }
+
     /// `caller` sent text that reached `to` (`t3`, or `laptop/t3` on another
     /// machine): if `to` is its parent, the end of this turn is no news.
     pub fn sent_to(&self, caller: Option<&str>, to: &str) {
         let mut st = self.lock();
-        let to = crate::remote::peer_address(self, &st, to).unwrap_or_else(|| to.to_string());
-        if let Some(c) = caller.and_then(parse_id).and_then(|c| st.reg.terminals.get_mut(&c))
-            && c.parent.as_deref() == Some(to.as_str())
-        {
-            c.told_parent = true;
+        if let Some(child) = self.reporting_child(&st, caller, to) {
+            st.reg.terminals.get_mut(&child).expect("found").told_parent = true;
         }
+    }
+
+    pub(crate) fn queue_report(self: &Arc<Self>, caller: Option<&str>, to: &str) -> Option<QueuedReport> {
+        let mut st = self.lock();
+        let child = self.reporting_child(&st, caller, to)?;
+        let turn = st.reg.terminals[&child].report_turn;
+        *st.queued_reports.entry((child, turn)).or_default() += 1;
+        Some(QueuedReport { core: self.clone(), child, turn, delivered: false })
+    }
+
+    fn reporting_child(&self, st: &State, caller: Option<&str>, to: &str) -> Option<u32> {
+        let peer = crate::remote::peer_address(self, st, to);
+        let id = caller.and_then(parse_id)?;
+        let child = st.reg.terminals.get(&id)?;
+        (child.parent.as_deref() == Some(peer.as_deref().unwrap_or(to))).then_some(id)
     }
 
     /// The caller looked at `id`; if it is the parent, that news is seen.
@@ -297,6 +364,10 @@ impl Core {
             .values()
             .filter(|t| t.parent.as_deref() == Some(address.as_str()) && t.notify)
             .filter(|t| t.news > t.seen.max(t.noted) || t.working_again.is_some())
+            .filter(|t| {
+                !t.deferred_stop
+                    || t.report_turn.checked_sub(1).is_none_or(|turn| !st.queued_reports.contains_key(&(t.id(), turn)))
+            })
             .filter(|t| !st.waiting.contains_key(&(address.clone(), t.id())))
             .map(Terminal::id)
             .collect()
@@ -421,6 +492,13 @@ impl Core {
         }
         self.save(&st);
         Ok(!told.is_empty() || had_afar)
+    }
+}
+
+impl Terminal {
+    pub(crate) fn end_report_turn(&mut self) -> bool {
+        self.report_turn += 1;
+        std::mem::take(&mut self.queued_report_delivered)
     }
 }
 

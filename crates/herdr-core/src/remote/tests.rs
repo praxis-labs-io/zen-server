@@ -95,6 +95,55 @@ async fn a_send_on_an_already_closed_line_fails_without_waiting() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_delivery_receipt_survives_a_waited_sends_rpc_timeout() {
+    let root = crate::test_tmp().join(format!("hc-receipt-{}", crate::platform::random_hex()));
+    let paths = Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.clone(),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    let child = core
+        .lock()
+        .reg
+        .create(
+            crate::terminals::NewTerminal { parent: Some("t7".into()), argv: vec!["x".into()], ..Default::default() },
+            0,
+        )
+        .unwrap();
+    let report = core.queue_report(Some(&crate::terminals::address(child)), "t7").unwrap();
+    core.news(&mut core.lock(), child);
+    let (frames, mut rx) = mpsc::unbounded_channel();
+    let line = Line::new(frames, &json!({"features": ["queued_report_receipt"]}));
+    let send = tokio::spawn({
+        let line = line.clone();
+        async move {
+            line.call_with_report(
+                "away",
+                "terminal.send",
+                json!({"queue": true, "wait": true}),
+                Duration::from_secs(1),
+                Some(report),
+            )
+            .await
+        }
+    });
+    let frame = rx.recv().await.unwrap();
+    let request: Value = serde_json::from_slice(&frame[wire::HEADER..]).unwrap();
+    let delivery_id = request["params"]["delivery_id"].as_u64().unwrap();
+    line.take_reply(crate::rpc::response(delivery_id.into(), Ok(true.into())));
+    assert!(send.await.unwrap().unwrap_err().message.contains("didn't answer"));
+    let st = core.lock();
+    assert_eq!(st.reg.terminals[&child].seen, 1);
+    assert!(!st.reg.terminals[&child].deferred_stop);
+    drop(st);
+    drop(core);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn automatic_input_requires_support_at_every_hop() {
     for features in [json!([]), json!(["automatic_input"])] {

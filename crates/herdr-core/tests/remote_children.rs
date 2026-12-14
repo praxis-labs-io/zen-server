@@ -421,26 +421,61 @@ fn a_note_made_while_the_line_is_down_arrives_when_it_is_back() {
 #[test]
 fn a_childs_queued_send_from_another_machine_waits_out_its_parents_block() {
     let (rohan, s) = with_rohan();
-    let parent = run(&s, &["sh", "-c", &script(&s, "r state=blocked:kind=permission; w answered; r state=idle; cat")]);
-    wait_until("the parent blocks", || get(&s, &parent)["status"]["state"] == "blocked");
-    let out = s
-        .cmd()
-        .env("HC_TERMINAL_ID", &parent)
-        .args(["--json", "run", "--bg", "--on", "rohan", "sleep", "100"])
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let parent_there = get(&rohan, "t1")["parent"].as_str().unwrap().to_string();
-    let out =
-        rohan.cmd().env("HC_TERMINAL_ID", "t1").args(["--json", "send", "--queue", &parent_there, "report"]).output();
-    let out = out.unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(r["queued"], true, "{r}");
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    assert!(!text(&s, &parent).contains("report"), "typed into the dialog");
-    touch(&s, "answered");
-    wait_until("the report goes in", || text(&s, &parent).contains("report"));
+    queued_reports_cross_the_line(&rohan, &s);
+}
+
+#[test]
+fn a_child_can_queue_its_report_when_both_machines_added_each_other() {
+    let (rohan, s) = added_each_other();
+    queued_reports_cross_the_line(&rohan, &s);
+    rohan.json(&["machine", "rm", "desk"]);
+}
+
+fn queued_reports_cross_the_line(rohan: &Session, s: &Session) {
+    let parent = run(s, &["sh", "-c", &script(s, "r state=blocked:kind=permission; w answered; r state=idle; cat")]);
+    wait_until("the parent blocks", || get(s, &parent)["status"]["state"] == "blocked");
+    let body = script(s, "r state=working; w done; r state=done; sleep 100");
+    for (child, flags, report) in [("t1", &[][..], "my result"), ("t2", &["--if", "working"][..], "rejected report")] {
+        let out = s
+            .cmd()
+            .env("HC_TERMINAL_ID", &parent)
+            .args(["--json", "run", "--bg", "--on", "rohan", "sh", "-c", &body])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let address = format!("rohan/{child}");
+        wait_until("the parent's core sees its working child", || {
+            let snapshot = s.connect().call(1, "events.subscribe", json!({}));
+            snapshot["result"]["terminals"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|t| t["address"] == address && t["status"]["state"] == "working"))
+        });
+        let record = get(rohan, child);
+        let parent_there = record["parent"].as_str().unwrap();
+        let out = rohan
+            .cmd()
+            .env("HC_TERMINAL_ID", child)
+            .args(["--json", "send", "--queue"])
+            .args(flags)
+            .args([parent_there, report])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(r["queued"], true, "{r}");
+    }
+    touch(s, "done");
+    wait_until("both children stop while their reports are held", || {
+        ["t1", "t2"].into_iter().all(|child| get(rohan, child)["status"]["state"] == "done")
+    });
+    assert!(!text(s, &parent).contains("my result"), "typed into the dialog");
+    touch(s, "answered");
+    wait_until("the good report and the rejected report's stop note go in", || {
+        let screen = text(s, &parent);
+        assert!(!screen.contains("rohan/t1 stopped (done)"), "the reported turn got a note: {screen}");
+        assert!(!screen.contains("rejected report"), "the rejected report went in: {screen}");
+        screen.contains("my result") && screen.contains("rohan/t2 stopped (done)")
+    });
 }
 
 #[test]

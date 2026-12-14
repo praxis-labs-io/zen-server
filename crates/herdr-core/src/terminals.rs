@@ -109,6 +109,12 @@ pub struct Terminal {
     /// It messaged its parent during this turn: the turn's end tells nothing new.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub told_parent: bool,
+    #[serde(skip)]
+    pub(crate) report_turn: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) queued_report_delivered: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) deferred_stop: bool,
     /// Lines it printed, at least: more than its history holds means some
     /// were dropped, so a read reaching back that far is not complete.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -358,6 +364,9 @@ impl Registry {
                 noted: 0,
                 working_again: None,
                 told_parent: false,
+                report_turn: 0,
+                queued_report_delivered: false,
+                deferred_stop: false,
                 scope: None,
                 resume: None,
                 printed: 0,
@@ -491,6 +500,8 @@ const PRIVATE: &[&str] = &[
     "working_again",
     "seen_ms",
     "told_parent",
+    "queued_report_delivered",
+    "deferred_stop",
     "scope",
     "resume",
     "holder",

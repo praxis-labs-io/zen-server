@@ -5,6 +5,7 @@
 //! hear from them over the same line, or later from an outbox kept here.
 
 use crate::machines::Machine;
+use crate::notes::QueuedReport;
 use crate::rpc::RpcError;
 use crate::runtime::{Core, State, now_ms};
 use crate::wire::{self, Conn};
@@ -130,6 +131,66 @@ impl Line {
         deadline: Duration,
     ) -> Result<Value, RpcError> {
         self.call_into(machine, method, params, None, deadline).await
+    }
+
+    async fn call_with_report(
+        &self,
+        machine: &str,
+        method: &str,
+        mut params: Value,
+        deadline: Duration,
+        report: Option<QueuedReport>,
+    ) -> Result<Value, RpcError> {
+        let Some(report) = report else { return self.call(machine, method, params, deadline).await };
+        let receipt = if self.features.iter().any(|f| f == "queued_report_receipt") {
+            let id = self.next.fetch_add(1, Ordering::Relaxed);
+            let (tx, rx) = oneshot::channel();
+            let mut pending = lock(&self.pending);
+            if self.closed.load(Ordering::Relaxed) {
+                None
+            } else {
+                pending.insert(id, (tx, None));
+                params["delivery_id"] = id.into();
+                Some((id, rx))
+            }
+        } else {
+            None
+        };
+        let call = self.call(machine, method, params, deadline);
+        let Some((id, mut receipt)) = receipt else {
+            let result = call.await;
+            if result.as_ref().is_ok_and(|r| r["queued"] != true) {
+                report.delivered();
+            }
+            return result;
+        };
+        tokio::pin!(call);
+        tokio::select! {
+            biased;
+            reply = &mut receipt => {
+                if reply.is_ok_and(|r| r["result"] == true) {
+                    report.delivered();
+                } else {
+                    drop(report);
+                }
+                call.await
+            }
+            result = &mut call => {
+                if result.as_ref().is_ok_and(|r| r["queued"] == true) {
+                    tokio::spawn(async move {
+                        if receipt.await.is_ok_and(|r| r["result"] == true) {
+                            report.delivered();
+                        }
+                    });
+                } else {
+                    lock(&self.pending).remove(&id);
+                    if result.is_ok() {
+                        report.delivered();
+                    }
+                }
+                result
+            }
+        }
     }
 
     /// A call whose reply may open a stream (`channel`): it goes to `sink`
@@ -603,12 +664,35 @@ async fn from_machine(core: Arc<Core>, m: Machine, line: Arc<Line>, message: Val
                 params["caller"] = format!("{}/{caller}", m.name).into();
             }
             let call = crate::api::Call { core: &core, conn: None, plain: None };
-            crate::api::dispatch(&call, method, params).await
+            if method == "terminal.send"
+                && let Some(id) = params["delivery_id"].as_u64()
+            {
+                let line = line.clone();
+                send_with_receipt(&call, params, move |reply| line.message(&reply), id).await
+            } else {
+                crate::api::dispatch(&call, method, params).await
+            }
         }
     };
     if let Some(id) = message.get("id") {
         line.message(&crate::rpc::response(id.clone(), result));
     }
+}
+
+pub(crate) async fn send_with_receipt(
+    call: &crate::api::Call<'_>,
+    params: Value,
+    reply: impl FnOnce(Value) + Send + 'static,
+    id: u64,
+) -> Result<Value, RpcError> {
+    let params = crate::rpc::parse_params(params)?;
+    let sent = crate::api::send_with_receipt(
+        call,
+        params,
+        Some(Box::new(move |delivered| reply(crate::rpc::response(id.into(), Ok(delivered.into()))))),
+    )
+    .await?;
+    Ok(json!(sent))
 }
 
 /// A machine's terminal calls the app here, which decides what that terminal may reach.
@@ -729,7 +813,7 @@ async fn forward_waiting(core: &Core, m: &Machine, method: &str, mut params: Val
     if let Some(mark) = &mark {
         params["labels"]["hc.run"] = mark.clone().into();
     }
-    let first = match forward_once(core, m, method, params.clone()).await {
+    let first = match forward_once(core, m, method, params.clone(), None).await {
         Err(e) if line_lost(&e) && method != "terminal.send" => e,
         done => return done,
     };
@@ -747,7 +831,8 @@ async fn forward_waiting(core: &Core, m: &Machine, method: &str, mut params: Val
         if target.is_none()
             && let Some(mark) = &mark
         {
-            let found = forward_once(core, m, "terminal.list", json!({"all": true, "labels": {"hc.run": mark}})).await;
+            let found =
+                forward_once(core, m, "terminal.list", json!({"all": true, "labels": {"hc.run": mark}}), None).await;
             target = found.ok().and_then(|r| r["terminals"][0]["address"].as_str().map(String::from));
             if target.is_none() {
                 return Err(first); // it never started there
@@ -758,16 +843,18 @@ async fn forward_waiting(core: &Core, m: &Machine, method: &str, mut params: Val
         let left = deadline.saturating_duration_since(tokio::time::Instant::now()).as_secs_f64();
         let from_start = method == "terminal.run" || params["from_start"] == true;
         let wait = json!({"terminal": local, "timeout": left, "caller": caller, "output": params["output"], "from_start": from_start});
-        let r = match forward_once(core, m, "terminal.wait", wait).await {
+        let r = match forward_once(core, m, "terminal.wait", wait, None).await {
             Err(e) if line_lost(&e) => continue,
             other => other?,
         };
         return Ok(match method {
             "terminal.run" => {
-                let mut record = forward_once(core, m, "terminal.get", json!({"terminal": local})).await?;
+                let mut record = forward_once(core, m, "terminal.get", json!({"terminal": local}), None).await?;
                 let read = json!({"terminal": local, "lines": crate::api::FINISHED_LINES});
-                let text =
-                    forward_once(core, m, "terminal.read", read).await.map(|r| r["text"].clone()).unwrap_or_default();
+                let text = forward_once(core, m, "terminal.read", read, None)
+                    .await
+                    .map(|r| r["text"].clone())
+                    .unwrap_or_default();
                 let id = crate::terminals::parse_id(&local).unwrap_or_default();
                 record["wait"] = r;
                 record["output"] = crate::api::tail(text.as_str().unwrap_or_default().to_string(), id).into();
@@ -785,12 +872,19 @@ pub async fn forward(core: &Core, m: &Machine, method: &str, params: Value) -> R
     }
     match waits(method, &params) {
         true => forward_waiting(core, m, method, params).await,
-        false => forward_once(core, m, method, params).await,
+        false => forward_once(core, m, method, params, None).await,
     }
 }
 
-pub async fn forward_to(core: &Core, to: &To, method: &str, params: Value) -> Result<Value, RpcError> {
+pub(crate) async fn forward_to(
+    core: &Core,
+    to: &To,
+    method: &str,
+    params: Value,
+    report: Option<QueuedReport>,
+) -> Result<Value, RpcError> {
     match to {
+        To::Machine(m) if report.is_some() => forward_once(core, m, method, params, report).await,
         To::Machine(m) => forward(core, m, method, params).await,
         To::Peer { id, name } => {
             let found = core.lock().peer_lines.get(id).map(|(_, l)| l.clone());
@@ -809,7 +903,7 @@ pub async fn forward_to(core: &Core, to: &To, method: &str, params: Value) -> Re
                 Duration::ZERO
             };
             let deadline = deadline_for(core, method, &params) + draft;
-            let reply = line.call(name, method, params, deadline).await?;
+            let reply = line.call_with_report(name, method, params, deadline, report).await?;
             Ok(if method.starts_with("doc.") { reply } else { localize(core, name, &[calls_me.as_str()], reply) })
         }
     }

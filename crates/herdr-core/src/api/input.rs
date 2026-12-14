@@ -3,6 +3,16 @@
 use super::*;
 
 pub(super) async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendResult, RpcError> {
+    send_with_receipt(core, p, None).await
+}
+
+pub(crate) type SendReceipt = Box<dyn FnOnce(bool) + Send>;
+
+pub(crate) async fn send_with_receipt(
+    core: Ctx<'_>,
+    p: SendParams,
+    receipt: Option<SendReceipt>,
+) -> Result<SendResult, RpcError> {
     let timeout = wait_timeout(core, p.timeout)?; // checked before anything is typed
     if p.wait && !p.enter {
         return Err(RpcError::invalid_params("wait needs enter: a paste alone starts no turn"));
@@ -27,12 +37,18 @@ pub(super) async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendRe
     let (sent, timeout) = match hold {
         None => {
             let sent = core.send(id, &text, how).await?;
+            if let Some(receipt) = receipt {
+                receipt(true);
+            }
+            if p.enter {
+                core.sent_to(p.caller.as_deref(), &crate::terminals::address(id));
+            }
             delivered(core, &p, id, &sent);
             (sent, timeout)
         }
         Some(crate::input::Hold { waits_out_block, .. }) => {
             let asked = tokio::time::Instant::now();
-            let (queued, typed, sent) = queue(core, id, text, p, waits_out_block);
+            let (queued, typed, sent) = queue(core, id, text, p, waits_out_block, receipt);
             if !wait {
                 return Ok(queued);
             }
@@ -80,7 +96,10 @@ fn held_for<'a>(core: &Core, id: u32, p: &'a SendParams) -> Result<Option<crate:
 fn parent_of(st: &crate::runtime::State, address: &str) -> Option<String> {
     match crate::terminals::parse_id(address) {
         Some(id) => st.reg.terminals.get(&id).and_then(|t| t.parent.clone()),
-        None => st.mirrors.values().find_map(|m| m.get(address)).and_then(|r| r["parent"].as_str()).map(String::from),
+        None => {
+            let address = crate::remote::as_listed(st, address);
+            st.mirrors.values().find_map(|m| m.get(&address)).and_then(|r| r["parent"].as_str()).map(String::from)
+        }
     }
 }
 
@@ -95,6 +114,7 @@ fn queue(
     text: String,
     p: SendParams,
     waits_out_block: bool,
+    mut receipt: Option<SendReceipt>,
 ) -> (SendResult, tokio::sync::oneshot::Receiver<()>, Outcome) {
     let (status, turn) = {
         let st = core.lock();
@@ -102,6 +122,7 @@ fn queue(
         (t.and_then(|t| t.status.as_ref().map(|s| s.state.clone())), t.map_or(0, |t| t.turn))
     };
     let place = core.core.take_place(id);
+    let report = p.enter.then(|| core.core.queue_report(p.caller.as_deref(), &crate::terminals::address(id))).flatten();
     let core = Arc::clone(core.core);
     let (tx, rx) = tokio::sync::oneshot::channel();
     let (typed_tx, typed_rx) = tokio::sync::oneshot::channel();
@@ -116,9 +137,18 @@ fn queue(
         let hold = crate::input::Hold { set_aside: p.set_aside.as_deref(), waits_out_block };
         let sent = core
             .send_held(place, &text, how, hold, || {
+                if let Some(report) = report {
+                    report.delivered();
+                }
+                if let Some(receipt) = receipt.take() {
+                    receipt(true);
+                }
                 let _ = typed_tx.send(());
             })
             .await;
+        if let Some(receipt) = receipt {
+            receipt(false);
+        }
         if let Ok(sent) = &sent {
             delivered(&core, &p, id, sent);
             let _ = core.flush_observed().await;
@@ -130,12 +160,7 @@ fn queue(
     (SendResult { status, turn, started: None, wait: None, queued: Some(true) }, typed_rx, rx)
 }
 
-/// What a send that went in tells the core: a child's report, a message to a
-/// working agent, and the turn a bare wait from its caller follows.
 fn delivered(core: &Core, p: &SendParams, id: u32, sent: &crate::input::Sent) {
-    if p.enter {
-        core.sent_to(p.caller.as_deref(), &crate::terminals::address(id));
-    }
     if p.enter && sent.status.as_deref() == Some("working") {
         let mut st = core.lock();
         let from = p

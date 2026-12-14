@@ -32,6 +32,7 @@ pub const FEATURES: &[&str] = &[
     "queue",
     "held_input",
     "folder_forward_ports",
+    "queued_report_receipt",
 ];
 pub const FINISHED_LINES: usize = 1000;
 /// Terminal identity variables replaced by the core's defaults unless explicitly overridden.
@@ -57,6 +58,7 @@ pub use put::{begin_read, forget_puts};
 use serve::{FolderForwardPortsParams, folder_forward_ports, folder_serve, folder_stop, folder_watch};
 pub use serve::{FolderParams, ServeResult, StopServingResult, WATCH_TIMEOUT, WatchParams, WatchResult};
 mod input;
+pub(crate) use input::send_with_receipt;
 mod machine;
 mod waiting;
 use run::*;
