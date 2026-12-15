@@ -268,31 +268,96 @@ fn a_machine_watches_its_own_folder() {
 
 #[test]
 fn killing_the_connection_owner_closes_its_folders() {
-    use std::io::{BufRead, BufReader};
-    use std::process::Stdio;
-
-    if let Some(root) = std::env::var_os("HC_SERVE_OWNER_ROOT") {
-        let s = std::mem::ManuallyDrop::new(Session { root: root.into(), env: Vec::new(), bin: BIN.into() });
-        let mut owner = framed::Framed::open(&s);
-        let reply = owner.call("folder.serve", json!({"folder": s.root.join("site")}));
-        println!("serving {}", reply["result"]["url"].as_str().unwrap());
-        let _ = std::io::stdin().read(&mut [0]);
+    if serve_from_owner_process() {
         return;
     }
-
     let s = Session::new();
     let site = s.root.join("site");
     std::fs::create_dir(&site).unwrap();
     std::fs::write(site.join("index.html"), "leased").unwrap();
-    let mut child = s
-        .program(std::env::current_exe().unwrap())
-        .args(["--exact", "killing_the_connection_owner_closes_its_folders", "--nocapture"])
+    let (authority, mut stream) = kill_folder_owner(&s, &site, None);
+    wait_until("the owner's HTTP port closed", || std::net::TcpStream::connect(&authority).is_err());
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+    match stream.read(&mut [0]) {
+        Ok(0) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+        other => panic!("an existing connection should close: {other:?}"),
+    }
+}
+
+#[test]
+fn killing_the_connection_owner_closes_its_remote_folders() {
+    if serve_from_owner_process() {
+        return;
+    }
+    let (remote, s) = with_rohan();
+    let (authority, _) = kill_folder_owner(&s, &remote.root, Some("rohan"));
+    wait_until("the owner's remote HTTP port closed", || std::net::TcpStream::connect(&authority).is_err());
+}
+
+#[test]
+fn a_remote_folder_closes_after_the_requesting_machine_stays_unreachable() {
+    let (remote, s) = with_rohan();
+    let mut owner = framed::Framed::open(&s);
+    let served = owner.call("folder.serve", json!({"folder": remote.root, "on": "rohan"}));
+    let authority = served["result"]["url"].as_str().unwrap().split('/').nth(2).unwrap();
+    s.json(&["machine", "rm", "rohan"]);
+    assert!(std::net::TcpStream::connect(authority).is_ok(), "the folder survives the lost line");
+    wait_until_for("the unreachable owner's HTTP port closed", std::time::Duration::from_secs(25), || {
+        std::net::TcpStream::connect(authority).is_err()
+    });
+    assert!(owner.call("server.status", json!({}))["result"].is_object(), "the owner never quit");
+}
+
+#[test]
+fn a_remote_folder_keeps_its_page_when_the_owner_reconnects() {
+    let (remote, s) = with_rohan();
+    std::fs::write(remote.root.join("index.html"), "kept").unwrap();
+    let mut owner = framed::Framed::open(&s);
+    let served = owner.call("folder.serve", json!({"folder": remote.root, "on": "rohan"}));
+    let url = served["result"]["url"].as_str().unwrap();
+    s.json(&["machine", "rm", "rohan"]);
+    assert!(load(url).1.ends_with("kept"));
+    s.json(&["machine", "add", "rohan"]);
+    let watched = owner.call("folder.watch", json!({"folder": remote.root, "on": "rohan"}));
+    assert!(watched["result"]["stamp"].is_string(), "{watched}");
+    assert!(load(url).1.ends_with("kept"));
+    drop(owner);
+    let authority = url.split('/').nth(2).unwrap();
+    wait_until("the reconnected owner's HTTP port closed", || std::net::TcpStream::connect(authority).is_err());
+}
+
+fn serve_from_owner_process() -> bool {
+    let Some(root) = std::env::var_os("HC_SERVE_OWNER_ROOT") else { return false };
+    let s = std::mem::ManuallyDrop::new(Session { root: root.into(), env: Vec::new(), bin: BIN.into() });
+    let mut owner = framed::Framed::open(&s);
+    let reply = owner.call(
+        "folder.serve",
+        json!({"folder": std::env::var("HC_SERVE_OWNER_FOLDER").unwrap(), "on": std::env::var("HC_SERVE_OWNER_ON").ok()}),
+    );
+    println!("serving {}", reply["result"]["url"].as_str().unwrap_or_else(|| panic!("{reply}")));
+    let _ = std::io::stdin().read(&mut [0]);
+    true
+}
+
+fn kill_folder_owner(s: &Session, site: &std::path::Path, on: Option<&str>) -> (String, std::net::TcpStream) {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+
+    let test = if on.is_some() {
+        "killing_the_connection_owner_closes_its_remote_folders"
+    } else {
+        "killing_the_connection_owner_closes_its_folders"
+    };
+    let mut command = s.program(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", test, "--nocapture"])
         .env("HC_SERVE_OWNER_ROOT", &s.root)
-        .arg("--test-threads=1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .env("HC_SERVE_OWNER_FOLDER", site);
+    if let Some(on) = on {
+        command.env("HC_SERVE_OWNER_ON", on);
+    }
+    let mut child = command.arg("--test-threads=1").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap());
     let url = (&mut output)
         .lines()
@@ -304,14 +369,8 @@ fn killing_the_connection_owner_closes_its_folders() {
         .map(|authority| std::net::TcpStream::connect(authority).map(|stream| (authority, stream)));
     child.kill().unwrap();
     assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGKILL));
-    let (authority, mut stream) = held.expect("the owner reported a URL").expect("the port was open");
-    wait_until("the owner's HTTP port closed", || std::net::TcpStream::connect(authority).is_err());
-    stream.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
-    match stream.read(&mut [0]) {
-        Ok(0) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
-        other => panic!("an existing connection should close: {other:?}"),
-    }
+    let (authority, stream) = held.expect("the owner reported a URL").expect("the port was open");
+    (authority.to_owned(), stream)
 }
 
 #[test]
