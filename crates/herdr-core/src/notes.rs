@@ -186,15 +186,10 @@ fn escaped(text: &str) -> String {
     text.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-/// ZenTerm's words for a child's news, as if the child sent them.
-/// A pane on this Mac goes by its app number (`zen.pane`), which `zen` takes
-/// whether it talks to the app or to this server; anything else by its address.
 fn zen_note(t: &Terminal, address: &str, last: &[String]) -> String {
-    let number = t.labels.get("zen.pane").filter(|p| p.parse::<u32>().is_ok_and(|n| n > 0 && n.to_string() == **p));
-    let pane = number.filter(|_| address == t.address).map_or(address, String::as_str).to_string();
     let name = t.labels.get("zen.name").or(t.name.as_ref()).or(t.template.as_ref()).map(|n| escaped(n));
-    let who = name.clone().unwrap_or_else(|| format!("pane {pane}"));
-    let read = format!("read it with zen pane read --pane {pane}");
+    let who = name.clone().unwrap_or_else(|| format!("pane {address}"));
+    let read = format!("read it with zen pane read --pane {address}");
     let text = if blocked(t) {
         match t.status.as_ref().and_then(|s| s.kind.as_deref()) {
             Some("question") => {
@@ -207,7 +202,7 @@ fn zen_note(t: &Terminal, address: &str, last: &[String]) -> String {
             _ => format!("{who} is blocked; that decision is the user's"),
         }
     } else if t.working_again.is_some() {
-        format!("{who} is working again; wait on it with zen wait {pane}")
+        format!("{who} is working again; wait on it with zen wait {address}")
     } else if t.is_live() {
         format!("{who} stopped{}: {read}", stopped_word(t))
     } else {
@@ -223,8 +218,8 @@ fn zen_note(t: &Terminal, address: &str, last: &[String]) -> String {
             None => format!("{who} exited{code}{lines}"),
         }
     };
-    let from = name.map_or_else(|| pane.clone(), |n| format!("{pane} {n}"));
-    Cli::Zen.envelope(&from, Some(&pane), &text)
+    let from = name.map_or_else(|| address.to_owned(), |n| format!("{address} {n}"));
+    Cli::Zen.envelope(&from, Some(address), &text)
 }
 
 impl Core {
