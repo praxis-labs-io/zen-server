@@ -1,6 +1,8 @@
 //! Folders served over http on 127.0.0.1, so a page opened from a file has a real origin.
 
+use crate::remote::folders::RemoteOwner;
 use crate::rpc::RpcError;
+use crate::runtime::Core;
 use crate::wire::Conn;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
@@ -28,6 +30,7 @@ pub struct Sites(tokio::sync::Mutex<Served>);
 struct Served {
     sites: HashMap<PathBuf, Site>,
     aliases: HashMap<PathBuf, PathBuf>,
+    remote_owners: HashSet<RemoteOwner>,
     /// Where each folder served in this run was, so serving it again keeps its origin and a page's restored history.
     addresses: HashMap<PathBuf, Arc<ServedAddress>>,
 }
@@ -36,6 +39,46 @@ impl Served {
     fn registered_folder(&self, path: &Path) -> Option<&PathBuf> {
         self.aliases.get(path).or_else(|| self.sites.get_key_value(path).map(|(folder, _)| folder))
     }
+
+    fn lease(&mut self, owner: FolderOwner<'_>) -> Lease {
+        match owner {
+            FolderOwner::Persistent => Lease::Persistent,
+            FolderOwner::Local(conn) => Lease::Local(crate::remote::conn_key(conn)),
+            FolderOwner::Remote(core, owner) => {
+                if self.remote_owners.insert(owner.clone()) {
+                    tokio::spawn(owner.clone().watch(core.clone()));
+                }
+                Lease::Remote(owner)
+            }
+        }
+    }
+
+    async fn release(&mut self, lease: &Lease) {
+        let listeners: Vec<_> = self
+            .sites
+            .extract_if(|_, site| site.leases.remove(lease) && site.leases.is_empty())
+            .map(|(_, site)| site.close())
+            .collect();
+        if !listeners.is_empty() {
+            self.aliases.retain(|_, canonical| self.sites.contains_key(canonical));
+        }
+        for listener in listeners {
+            let _ = listener.await;
+        }
+    }
+}
+
+pub(crate) enum FolderOwner<'a> {
+    Persistent,
+    Local(&'a Arc<Conn>),
+    Remote(&'a Arc<Core>, RemoteOwner),
+}
+
+#[derive(Eq, Hash, PartialEq)]
+enum Lease {
+    Persistent,
+    Local(usize),
+    Remote(RemoteOwner),
 }
 
 struct Site {
@@ -43,7 +86,7 @@ struct Site {
     root: Arc<Root>,
     listener: tokio::task::JoinHandle<()>,
     stop: tokio::sync::oneshot::Sender<()>,
-    leases: HashSet<Option<usize>>,
+    leases: HashSet<Lease>,
 }
 
 impl Site {
@@ -98,8 +141,7 @@ impl FolderObservation {
 
 impl Sites {
     /// Serves an absolute folder at a loopback URL, reusing its old URL while its port is free.
-    /// The owner holds a connection lease. With no owner, the folder is held until stopped.
-    pub async fn serve(&self, folder: &str, owner: Option<&Arc<Conn>>) -> Result<String, RpcError> {
+    pub(crate) async fn serve(&self, folder: &str, owner: FolderOwner<'_>) -> Result<String, RpcError> {
         let requested = PathBuf::from(folder);
         let path = folder.to_owned();
         let resolved = crate::api::blocking(move || {
@@ -109,19 +151,18 @@ impl Sites {
         })
         .await;
         let mut served = self.0.lock().await;
-        if owner.is_some_and(|conn| conn.gone.load(std::sync::atomic::Ordering::SeqCst)) {
+        if matches!(&owner, FolderOwner::Local(conn) if conn.gone.load(std::sync::atomic::Ordering::SeqCst)) {
             return Err(RpcError::new("unavailable", "the serving connection closed", ""));
         }
-        let lease = owner.map(crate::remote::conn_key);
         let registered = served
             .sites
             .contains_key(&requested)
             .then_some(&requested)
             .or_else(|| resolved.as_ref().ok().map(|(folder, _)| folder))
             .cloned();
-        if let Some(folder) = registered
-            && let Some(site) = served.sites.get_mut(&folder)
-        {
+        if let Some(folder) = registered.filter(|folder| served.sites.contains_key(folder)) {
+            let lease = served.lease(owner);
+            let site = served.sites.get_mut(&folder).expect("registered site");
             site.leases.insert(lease);
             let url = site.url.clone();
             served.aliases.insert(requested, folder);
@@ -176,26 +217,33 @@ impl Sites {
             connections.shutdown().await;
         });
         served.aliases.insert(requested, folder.clone());
+        let lease = served.lease(owner);
         served.sites.insert(folder, Site { url: url.clone(), root, listener, stop, leases: HashSet::from([lease]) });
         Ok(url)
     }
 
     pub(crate) async fn release(&self, owner: usize) {
         let mut served = self.0.lock().await;
-        let Served { sites, aliases, addresses } = &mut *served;
-        for address in addresses.values() {
+        for address in served.addresses.values() {
             address.forward_ports.lock().unwrap_or_else(|e| e.into_inner()).remove(&owner);
         }
-        let listeners: Vec<_> = sites
-            .extract_if(|_, site| site.leases.remove(&Some(owner)) && site.leases.is_empty())
-            .map(|(_, site)| site.close())
-            .collect();
-        if !listeners.is_empty() {
-            aliases.retain(|_, canonical| sites.contains_key(canonical));
+        served.release(&Lease::Local(owner)).await;
+    }
+
+    pub(crate) async fn checks_remote_owner(&self, owner: &RemoteOwner) -> bool {
+        let mut served = self.0.lock().await;
+        let lease = Lease::Remote(owner.clone());
+        let active = served.sites.values().any(|site| site.leases.contains(&lease));
+        if !active {
+            served.remote_owners.remove(owner);
         }
-        for listener in listeners {
-            let _ = listener.await;
-        }
+        active
+    }
+
+    pub(crate) async fn release_remote_owner(&self, owner: RemoteOwner) {
+        let mut served = self.0.lock().await;
+        served.remote_owners.remove(&owner);
+        served.release(&Lease::Remote(owner)).await;
     }
 
     pub(crate) async fn set_forward_ports(&self, conn: &Arc<Conn>, ports: &BTreeMap<u16, u16>) -> Result<(), RpcError> {
@@ -665,7 +713,7 @@ mod tests {
         let canonical = dir.canonicalize().unwrap();
         let folder = canonical.to_str().unwrap();
         let sites = Sites::default();
-        sites.serve(folder, None).await.unwrap();
+        sites.serve(folder, FolderOwner::Persistent).await.unwrap();
         let root = sites.0.lock().await.sites[&canonical].root.clone();
 
         let watch = sites.watch(folder, Some("old stamp"), Duration::from_secs(5));
@@ -678,7 +726,7 @@ mod tests {
         assert!(root.observation.lock().unwrap().last.is_some());
 
         assert!(sites.stop(folder).await.unwrap());
-        sites.serve(folder, None).await.unwrap();
+        sites.serve(folder, FolderOwner::Persistent).await.unwrap();
         assert_eq!(watch.await.unwrap_err().kind, "not_found");
 
         assert!(sites.stop(folder).await.unwrap());
@@ -740,7 +788,7 @@ mod tests {
         std::fs::write(dir.join("notes.txt"), "a").unwrap();
         let folder = dir.to_str().unwrap();
         let sites = Sites::default();
-        let url = sites.serve(folder, None).await.unwrap();
+        let url = sites.serve(folder, FolderOwner::Persistent).await.unwrap();
         let stamp = || async { sites.watch(folder, None, Duration::ZERO).await.unwrap().0 };
 
         let first = stamp().await;
@@ -768,7 +816,7 @@ mod tests {
         assert_ne!(stamp().await, back, "a file a page got a 404 for appears");
 
         assert!(sites.stop(folder).await.unwrap());
-        sites.serve(folder, None).await.unwrap();
+        sites.serve(folder, FolderOwner::Persistent).await.unwrap();
         assert_ne!(stamp().await, first, "a stamp from an earlier serving");
         assert!(sites.stop(folder).await.unwrap());
         std::fs::remove_dir_all(&dir).unwrap();

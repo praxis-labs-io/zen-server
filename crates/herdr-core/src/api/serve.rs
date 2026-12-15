@@ -52,7 +52,11 @@ pub(super) struct FolderForwardPortsParams {
 pub const WATCH_TIMEOUT: f64 = 30.0;
 
 pub(super) async fn folder_serve(core: Ctx<'_>, p: FolderParams) -> Result<ServeResult, RpcError> {
-    let owner = core.conn.filter(|conn| !conn.peer.load(std::sync::atomic::Ordering::Relaxed));
+    use crate::serve::FolderOwner;
+    let owner = core
+        .conn
+        .filter(|conn| !conn.peer.load(std::sync::atomic::Ordering::Relaxed))
+        .map_or(FolderOwner::Persistent, FolderOwner::Local);
     Ok(ServeResult { url: core.sites.serve(&p.folder, owner).await? })
 }
 

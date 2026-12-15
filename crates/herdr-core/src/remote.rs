@@ -24,6 +24,7 @@ type Sink = (Arc<Conn>, u32);
 /// A pending reply, its stream sink and the stream features its reply must confirm.
 type Waiting = (oneshot::Sender<Value>, Option<(Sink, Vec<&'static str>)>);
 
+pub(crate) mod folders;
 mod mirror;
 mod orphans;
 mod peers;
@@ -631,6 +632,10 @@ const CALLS_BACK: &[&str] = &["terminal.send", "terminal.get", "terminal.read", 
 /// that started work there: adding a machine gives it no say over the rest.
 async fn from_machine(core: Arc<Core>, m: Machine, line: Arc<Line>, message: Value) {
     let method = message["method"].as_str().unwrap_or_default();
+    if method == folders::OWNER_ALIVE {
+        folders::answer_owner_probe(&core, &m, &line, &message);
+        return;
+    }
     let mut params = message["params"].clone();
     let key = if method == "notes" { "parent" } else { "terminal" };
     let parent = params[key].as_str().and_then(|t| {

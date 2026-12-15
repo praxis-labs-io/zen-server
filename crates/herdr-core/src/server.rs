@@ -296,7 +296,11 @@ async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut write: Write
     crate::remote::peer_left(&core, &conn);
     conn.gone.store(true, std::sync::atomic::Ordering::SeqCst);
     let key = crate::remote::conn_key(&conn);
-    crate::api::forget_puts(&mut core.lock(), |t| t.conn == key);
+    {
+        let mut st = core.lock();
+        crate::api::forget_puts(&mut st, |t| t.conn == key);
+        st.remote_folder_tokens.retain(|(owner, _), _| *owner != key);
+    }
     writer.abort();
     core.sites.release(key).await;
     result
@@ -555,6 +559,15 @@ async fn handle(
     let params = crate::remote::from_peer(core, conn, request["params"].clone());
     let result = match crate::remote::route(core, method, &params) {
         _ if method == "$/orphaned" => crate::remote::orphaned(core, conn, &params).await,
+        Ok(None) if method == crate::remote::folders::SERVE_OWNED => {
+            crate::remote::folders::serve_owned(core, conn, params).await
+        }
+        Ok(Some((crate::remote::To::Machine(machine), params)))
+            if method == "folder.serve"
+                && let Some(conn) = conn.filter(|conn| !conn.peer.load(std::sync::atomic::Ordering::Relaxed)) =>
+        {
+            crate::remote::folders::forward_serve(core, conn, &machine, params).await
+        }
         Ok(Some((crate::remote::To::Machine(machine), params))) if method == "terminal.attach" => match conn {
             Some(conn) => crate::remote::attach(core, conn, &machine, params).await,
             None => {

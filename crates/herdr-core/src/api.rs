@@ -32,6 +32,7 @@ pub const FEATURES: &[&str] = &[
     "queue",
     "held_input",
     "folder_forward_ports",
+    crate::remote::folders::FEATURE,
     "queued_report_receipt",
 ];
 pub const FINISHED_LINES: usize = 1000;
@@ -175,7 +176,7 @@ methods! { Ctx<'_>;
         "Edit a text file here or on a machine (`on`): each `old` must be found exactly once in the file as it was, edits must not overlap; all are made or none. Written like file.write.",
         errors ["invalid_params", "edit_failed", "not_found", "not_text", "io", "machine_unknown", "unavailable", "needs_update"];
     "folder.serve" => folder_serve, FolderParams => ServeResult,
-        "Serve a folder's files over http on 127.0.0.1 here or on a machine (`on`), so a page opened from a file has a real origin. A request must name the URL's token and a loopback Host, and reaches nothing above the folder, symlinks included; any other answers 404. Serving a folder already served answers its URL again. A direct framed client holds a local folder until its connection closes. Plain and machine-routed calls hold a folder until explicitly stopped.",
+        "Serve a folder's files over http on 127.0.0.1 here or on a machine (`on`), so a page opened from a file has a real origin. A request must name the URL's token and a loopback Host, and reaches nothing above the folder, symlinks included; any other answers 404. Serving a folder already served answers its URL again. A framed client holds a folder until its connection closes. On another machine that supports remote folder leases, the folder also stops when the owner's server cannot confirm the connection for 15 seconds. Plain calls and relays without lease support hold a folder until explicitly stopped.",
         errors ["invalid_params", "not_found", "io", "machine_unknown", "unavailable", "needs_update"];
     "folder.stop" => folder_stop, FolderParams => StopServingResult,
         "Stop serving a folder here or on a machine (`on`), closing its port.",
