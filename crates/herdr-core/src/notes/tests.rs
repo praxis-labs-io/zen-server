@@ -94,21 +94,20 @@ fn status(state: &str, kind: Option<&str>) -> Option<crate::status::Status> {
 }
 
 #[test]
-fn a_zenterm_build_words_notes_as_the_app_does_and_names_a_pane_by_its_number() {
+fn zen_notes_use_the_pane_address_and_preserve_its_name() {
     let mut r = Registry::default();
     let labels = [("zen.pane", "2740"), ("zen.name", "zen-1181")].map(|(k, v)| (k.into(), v.into())).into();
     let id = r.create(NewTerminal { labels, argv: vec!["x".into()], ..Default::default() }, 0).unwrap();
     let t = r.terminals.get_mut(&id).unwrap();
-    let says =
-        |text: &str| format!("<zen from=\"2740 zen-1181\" reply=\"zen pane send --pane 2740 --enter\">{text}</zen>");
+    let says = |text: &str| format!("<zen from=\"t1 zen-1181\" reply=\"zen pane send --pane t1 --enter\">{text}</zen>");
     let cases = [
-        ("idle", None, "zen-1181 stopped (idle): read it with zen pane read --pane 2740"),
-        ("error", None, "zen-1181 stopped (error): read it with zen pane read --pane 2740"),
-        ("working", None, "zen-1181 stopped: read it with zen pane read --pane 2740"),
+        ("idle", None, "zen-1181 stopped (idle): read it with zen pane read --pane t1"),
+        ("error", None, "zen-1181 stopped (error): read it with zen pane read --pane t1"),
+        ("working", None, "zen-1181 stopped: read it with zen pane read --pane t1"),
         (
             "blocked",
             Some("question"),
-            "zen-1181 is asking a question: read it with zen pane read --pane 2740 and answer it, \
+            "zen-1181 is asking a question: read it with zen pane read --pane t1 and answer it, \
              or ask the user when it is a product or scope call",
         ),
         ("blocked", Some("permission"), "zen-1181 is blocked on a permission prompt; that decision is the user's"),
@@ -121,32 +120,23 @@ fn a_zenterm_build_words_notes_as_the_app_does_and_names_a_pane_by_its_number() 
     }
     t.status = status("working", None);
     t.working_again = Some(1);
-    assert_eq!(note(Cli::Zen, t, "t1", &[]), says("zen-1181 is working again; wait on it with zen wait 2740"));
+    assert_eq!(note(Cli::Zen, t, "t1", &[]), says("zen-1181 is working again; wait on it with zen wait t1"));
     t.working_again = None;
     t.status = None;
-    assert_eq!(note(Cli::Zen, t, "t1", &[]), says("zen-1181 stopped: read it with zen pane read --pane 2740"));
+    assert_eq!(note(Cli::Zen, t, "t1", &[]), says("zen-1181 stopped: read it with zen pane read --pane t1"));
     assert_eq!(
         note(Cli::Zen, t, "rohan/t1", &[]),
         "<zen from=\"rohan/t1 zen-1181\" reply=\"zen pane send --pane rohan/t1 --enter\">zen-1181 stopped: \
-         read it with zen pane read --pane rohan/t1</zen>",
-        "the number is this Mac's app's: from another machine, the address"
+         read it with zen pane read --pane rohan/t1</zen>"
     );
     t.labels.insert("zen.name".into(), "a\"<b>&".into());
     assert!(note(Cli::Zen, t, "t1", &[]).starts_with(
-        "<zen from=\"2740 a&quot;&lt;b&gt;&amp;\" reply=\"zen pane send --pane 2740 --enter\">a&quot;&lt;b&gt;&amp; stopped"
+        "<zen from=\"t1 a&quot;&lt;b&gt;&amp;\" reply=\"zen pane send --pane t1 --enter\">a&quot;&lt;b&gt;&amp; stopped"
     ));
-    for not_a_pane in ["", "abc", "0", "+5", "007", "-1"] {
-        t.labels.insert("zen.pane".into(), not_a_pane.into());
-        assert!(
-            note(Cli::Zen, t, "t1", &[]).contains("reply=\"zen pane send --pane t1 --enter\""),
-            "{not_a_pane:?} is no app pane: the address"
-        );
-    }
     t.labels.clear();
     assert_eq!(
         note(Cli::Zen, t, "t1", &[]),
-        "<zen from=\"t1\" reply=\"zen pane send --pane t1 --enter\">pane t1 stopped: read it with zen pane read --pane t1</zen>",
-        "no pane: the address, which zen takes once it talks to this server"
+        "<zen from=\"t1\" reply=\"zen pane send --pane t1 --enter\">pane t1 stopped: read it with zen pane read --pane t1</zen>"
     );
     r.finish(id, Some(3), None, "exited", 1);
     let t = &r.terminals[&id];
