@@ -124,6 +124,7 @@ impl Core {
             t.cwd = cwd.clone();
             t.template = None;
             t.reported = false;
+            t.held = None;
             t.title.clear();
             t.full_screen = false;
             t.win32_input = false;

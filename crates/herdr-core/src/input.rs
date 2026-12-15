@@ -410,14 +410,15 @@ fn state_word(t: &Terminal) -> Option<String> {
 /// caller's to answer, unless `force`. A question is its parent's to answer:
 /// the parent gave it the task it asks about.
 pub(crate) fn may_type(t: &Terminal, force: bool, caller: Option<&str>) -> Result<(), RpcError> {
-    if force || state_word(t).as_deref() != Some("blocked") {
+    let status = crate::status::guarding(t);
+    if force || status.is_none_or(|s| s.state != "blocked") {
         return Ok(());
     }
-    let asks = t.status.as_ref().and_then(|s| s.kind.as_deref()) == Some("question");
+    let asks = status.and_then(|s| s.kind.as_deref()) == Some("question");
     if asks && caller.is_some() && t.parent.as_deref() == caller {
         return Ok(());
     }
-    let kind = t.status.as_ref().and_then(|s| s.kind.as_deref()).unwrap_or("waiting");
+    let kind = status.and_then(|s| s.kind.as_deref()).unwrap_or("waiting");
     Err(RpcError::new(
         "blocked",
         format!("{} is blocked ({kind})", t.address),

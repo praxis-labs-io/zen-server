@@ -318,6 +318,9 @@ paths start at your current folder. Prefer explicit paths for remote work.
   screen and ask your user. `send` and `keys` refuse unless `--force`; don't use it to
   bypass a permission decision. A child's question is its parent's to answer:
   from its parent they go in without `--force`. `error`: read why, then send or kill.
+  A `blocked` report from rest (idle, done or no status yet) takes effect after a
+  second, and not at all if another report arrives first, since some agents
+  report one for a few milliseconds while they start. One from `working` takes effect at once.
 - A new Linux core started over SSH loads the account shell's non-interactive
   login environment once, so remote terminals and commands can find programs
   from login PATH settings. Local Linux starts, macOS and Windows are unchanged.

@@ -37,14 +37,16 @@ const ECHO_AGENT: &str = r#"sh -c 'printf "\033]7501;state=idle\033\\"; stty -ec
 #[test]
 fn first_task_can_finish_without_a_working_report() {
     for mode in ["all", "any"] {
-        for state in ["done", "blocked", "error", "exit"] {
+        for state in ["done", "blocked", "error", "exit", "blocked, then done"] {
             let mut s = session();
             s.env.push(("HC_STARTED_MS".into(), "100".into()));
             let gate = s.root.join("finish");
-            let end = if state == "exit" {
-                "exit 7".to_string()
-            } else {
-                format!(r#"printf "\033]7501;state={state}\033\\"; sleep 100"#)
+            let end = match state {
+                "exit" => "exit 7".to_string(),
+                "blocked, then done" => {
+                    r#"printf "\033]7501;state=blocked\033\\"; printf "\033]7501;state=done\033\\"; sleep 100"#.into()
+                }
+                _ => format!(r#"printf "\033]7501;state={state}\033\\"; sleep 100"#),
             };
             let command = format!(
                 r#"sh -c 'stty -echo; printf "\033]7501;state=idle\033\\"; read -r task; while [ ! -f "{}" ]; do sleep 0.01; done; {end}'"#,
@@ -61,7 +63,7 @@ fn first_task_can_finish_without_a_working_report() {
             if state == "exit" {
                 assert_eq!(r["children"][0]["exit_code"], 7, "{r}");
             } else {
-                assert_eq!(r["children"][0]["status"], state, "{r}");
+                assert_eq!(r["children"][0]["status"], state.rsplit(' ').next().unwrap(), "{r}");
             }
         }
     }
@@ -345,6 +347,10 @@ fn a_wait_on_a_launch_task_that_exits_while_working_answers_exit() {
     assert_eq!(r["exit_code"], 3, "{r}");
 }
 
+/// Antigravity 1.5.30's first two reports, 15 ms apart: a login block, then idle.
+const ANTIGRAVITY_START: &str =
+    "r state=blocked:kind=auth:app=antigravity:msg=U2lnbiBpbiByZXF1aXJlZA==; r state=idle:app=antigravity";
+
 #[test]
 fn a_task_goes_to_any_program_on_its_first_idle_or_done_report() {
     let s = session();
@@ -361,6 +367,17 @@ fn a_task_goes_to_any_program_on_its_first_idle_or_done_report() {
     assert_eq!(r["first_message"]["sent"], true, "a working report first only delays it: {r}");
     let t = r["address"].as_str().unwrap().to_string();
     wait_until("late task typed", || text(&s, &t).contains("got:late"));
+
+    let flicker = script(&s, &format!("stty -echo; {ANTIGRAVITY_START}; read -r l; echo got:$l; sleep 100"));
+    let r = s.json(&["run", "--bg", "--task", "flicker", "--", "sh", "-c", &flicker]);
+    assert_eq!(r["first_message"]["sent"], true, "a block that ends at once only delays it: {r}");
+    let t = r["address"].as_str().unwrap().to_string();
+    wait_until("flicker task typed", || text(&s, &t).contains("got:flicker"));
+
+    let late = "r state=idle; r state=blocked:kind=auth; sleep 0.1; r state=idle";
+    let flicker = script(&s, &format!("stty -echo; {late}; read -r l; echo got:$l; sleep 100"));
+    let r = s.json(&["run", "--bg", "--task", "late flicker", "--", "sh", "-c", &flicker]);
+    assert_eq!(r["first_message"]["sent"], true, "a block held after idle only delays it: {r}");
 
     let held = [
         ("blocked", true, "r state=blocked; read -r l; echo got:$l; sleep 100"),

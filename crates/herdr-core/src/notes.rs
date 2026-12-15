@@ -18,6 +18,8 @@ pub enum Job {
     Orphaned(u32),
     /// News for a parent on a core that dialed in (`desktop/t3`).
     NotesAfar(String),
+    /// Apply `id`'s held block, if it is still the one `seq` names, once it lasts `status::block_settle()`.
+    Settle(u32, u64),
 }
 
 pub(crate) struct QueuedReport {
@@ -100,7 +102,8 @@ fn last_lines(text: &str) -> Vec<String> {
 /// it), with a program to type into. A working agent takes typed text as a
 /// message, like any steer.
 fn can_take_note(t: &Terminal) -> bool {
-    t.is_live() && t.reported && !blocked(t) && t.check_program().is_ok()
+    let dialog = crate::status::guarding(t).is_some_and(|s| s.state == "blocked");
+    t.is_live() && t.reported && !dialog && t.check_program().is_ok()
 }
 
 /// `t7 reviewer`: address, then name or template.
@@ -369,6 +372,16 @@ impl Core {
     }
 
     /// Runs jobs for as long as the core runs.
+    async fn settle_block(self: Arc<Self>, id: u32, seq: u64) {
+        tokio::time::sleep(crate::status::block_settle()).await;
+        let mut st = self.lock();
+        let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.is_live()) else { return };
+        let Some(held) = t.held.take_if(|h| h.seq == seq) else { return };
+        let change = crate::status::apply_held(t, held);
+        self.status_changed(&mut st, id, change);
+        self.save(&st);
+    }
+
     pub async fn run_jobs(self: Arc<Self>, mut jobs: tokio::sync::mpsc::UnboundedReceiver<Job>) {
         while let Some(job) = jobs.recv().await {
             match job {
@@ -377,6 +390,9 @@ impl Core {
                     if start {
                         tokio::spawn(self.clone().deliver_notes(parent));
                     }
+                }
+                Job::Settle(id, seq) => {
+                    tokio::spawn(self.clone().settle_block(id, seq));
                 }
                 Job::NotesAfar(parent) => {
                     let mut st = self.lock();

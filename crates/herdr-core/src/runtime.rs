@@ -575,12 +575,14 @@ impl Core {
             rec.rows = h.rows;
             rec.screen = if exact { "exact" } else { "inexact" }.into();
             let spawning = rec.reason.is_some() || st.pending.contains_key(&id);
+            if let Some(held) = rec.held.as_mut() {
+                held.seq = crate::status::next_hold();
+                drop(self.jobs.send(crate::notes::Job::Settle(id, held.seq)));
+            }
             if exact {
                 // Every handover report is fresh, including endpoints followed by idle.
                 for r in &reports {
-                    let rec = st.reg.terminals.get_mut(&id).expect("live id");
-                    let change = crate::status::apply(rec, r);
-                    self.status_changed(st, id, change);
+                    self.take_report(st, id, r);
                 }
             } else {
                 // A crash tail repeats reports we already counted: take its final word,
@@ -588,10 +590,34 @@ impl Core {
                 let (turn, was, since) = (rec.turn, rec.status.as_ref().map(|s| s.state.clone()), rec.status_ms);
                 let facts = |t: &crate::terminals::Terminal| (t.status.clone(), t.records.clone(), t.reported);
                 let heard = facts(rec);
+                let (mut prior, saved) = (rec.status.clone(), rec.held.take());
                 for r in &reports {
                     crate::status::apply(rec, r);
+                    if r.id.is_empty() && r.state != "blocked" {
+                        prior.clone_from(&rec.status);
+                    }
                 }
-                let now = rec.status.as_ref().map(|s| s.state.clone());
+                let mut now = rec.status.as_ref().map(|s| s.state.clone());
+                let rested =
+                    was.as_deref() != Some("blocked") && crate::status::rests(prior.as_ref().map(|s| s.state.as_str()));
+                rec.held = if !reports.iter().any(|r| r.id.is_empty()) {
+                    saved
+                } else if rested && now.as_deref() == Some("blocked") {
+                    // The tail ends in a block from rest that was not applied before: hold it, as live.
+                    let status = std::mem::replace(&mut rec.status, prior).expect("a block");
+                    now = rec.status.as_ref().map(|s| s.state.clone());
+                    let seq = saved.filter(|h| h.status.state == status.state).map_or_else(
+                        || {
+                            let seq = crate::status::next_hold();
+                            drop(self.jobs.send(crate::notes::Job::Settle(id, seq)));
+                            seq
+                        },
+                        |h| h.seq,
+                    );
+                    Some(crate::status::HeldBlock { seq, status })
+                } else {
+                    None
+                };
                 rec.turn = turn + (was.as_deref() == Some("working") && now.as_deref() != Some("working")) as u64;
                 if now == was {
                     rec.status_ms = since;
