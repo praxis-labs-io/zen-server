@@ -6,6 +6,7 @@ use crate::brand::Cli;
 use crate::input::Step;
 use crate::rpc::RpcError;
 use crate::runtime::{Core, State, now_ms};
+use crate::status::Status;
 use crate::terminals::{Terminal, UserEnd, parse_id};
 use std::sync::Arc;
 use std::time::Duration;
@@ -150,8 +151,8 @@ fn hc_note(t: &Terminal, address: &str, last: &[String]) -> String {
         let kind = status.and_then(|s| s.kind.as_deref()).unwrap_or("waiting");
         (format!("is blocked ({kind})"), "See", read)
     } else if stuck(t) {
-        match status.and_then(|s| s.msg.lines().next()).map(|m| m.trim_end_matches('.')).filter(|m| !m.is_empty()) {
-            Some(msg) => (format!("hit an error: {}", msg.chars().take(200).collect::<String>()), "See", read),
+        match status.and_then(message) {
+            Some(msg) => (format!("hit an error: {msg}"), "See", read),
             None => ("hit an error".into(), "See", read),
         }
     } else if t.working_again.is_some() {
@@ -178,6 +179,17 @@ fn hc_note(t: &Terminal, address: &str, last: &[String]) -> String {
         false => format!(". Last lines:\n{}\n", last.join("\n")),
     };
     format!("<hc>{address}{name} {what}{gap}{look}: {how}</hc>")
+}
+
+/// The first line of what a program said with its status, short and safe to type.
+fn message(status: &Status) -> Option<String> {
+    const WIDTH: usize = 200;
+    let line = status.msg.lines().next()?.trim().trim_end_matches('.');
+    let mut said: String = line.chars().filter(|c| !c.is_control()).take(WIDTH).collect();
+    if line.chars().count() > WIDTH {
+        said.push('…');
+    }
+    (!said.is_empty()).then_some(said)
 }
 
 /// ` (idle)`: the word it stopped with, unless it is already at work again.
@@ -207,7 +219,9 @@ fn zen_note(t: &Terminal, address: &str, last: &[String]) -> String {
     } else if t.working_again.is_some() {
         format!("{who} is working again; wait on it with zen wait {address}")
     } else if t.is_live() {
-        format!("{who} stopped{}: {read}", stopped_word(t))
+        let said = t.status.as_ref().filter(|_| !working(t)).and_then(message);
+        let said = said.map(|m| format!(" and says \"{}\"", escaped(&m))).unwrap_or_default();
+        format!("{who} stopped{}{said}: {read}", stopped_word(t))
     } else {
         let code = t.exit_code.map(|c| format!(" with code {c}")).unwrap_or_default();
         let lines = match last.is_empty() {
@@ -360,7 +374,7 @@ impl Core {
         st.reg
             .terminals
             .values()
-            .filter(|t| t.parent.as_deref() == Some(address.as_str()) && t.notify)
+            .filter(|t| t.parent.as_deref() == Some(address.as_str()) && t.notify && !t.interrupted)
             .filter(|t| t.news > t.seen.max(t.noted) || t.working_again.is_some())
             .filter(|t| {
                 !t.deferred_stop

@@ -278,6 +278,21 @@ fn a_child_its_parent_killed_is_no_news_to_wait_for() {
 }
 
 #[test]
+fn a_child_its_parent_interrupted_sends_no_exit_note_and_one_that_crashed_does() {
+    let s = session();
+    let p = run(&s, &[], "stty -echo; r state=idle; while read -r l; do echo \"parent-got:$l\"; done");
+    let interrupted = run(&s, &["--parent", &p], "echo up; sleep 100");
+    let crashed = run(&s, &["--parent", &p], "w crash; exit 3");
+    wait_until("the child running", || text(&s, &interrupted).contains("up"));
+    assert_eq!(hc_in(&s, &p, &["--json", "interrupt", &interrupted])["outcome"], "exited");
+    touch(&s, "crash");
+    wait_until("crash note", || text(&s, &p).contains(&format!("parent-got:<hc>{crashed} exited (exit 3)")));
+    assert!(!text(&s, &p).contains(&format!("<hc>{interrupted} ")), "{}", text(&s, &p));
+    let wait = hc_in(&s, &p, &["--json", "wait", "--children", "any", "--timeout", "5"]);
+    assert_eq!(wait["children"][0]["terminal"], interrupted.as_str(), "a wait still answers with it: {wait}");
+}
+
+#[test]
 fn a_plain_programs_end_is_a_note_with_its_last_lines_unless_the_parent_saw_it() {
     let s = session();
     let p = run(&s, &[], "stty -echo; r state=idle; while read -r l; do echo \"parent-got:$l\"; done");

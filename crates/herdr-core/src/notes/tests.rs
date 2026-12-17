@@ -101,8 +101,8 @@ fn zen_notes_use_the_pane_address_and_preserve_its_name() {
     let t = r.terminals.get_mut(&id).unwrap();
     let says = |text: &str| format!("<zen from=\"t1 zen-1181\" reply=\"zen pane send --pane t1 --enter\">{text}</zen>");
     let cases = [
-        ("idle", None, "zen-1181 stopped (idle): read it with zen pane read --pane t1"),
-        ("error", None, "zen-1181 stopped (error): read it with zen pane read --pane t1"),
+        ("idle", None, "zen-1181 stopped (idle) and says \"boom\": read it with zen pane read --pane t1"),
+        ("error", None, "zen-1181 stopped (error) and says \"boom\": read it with zen pane read --pane t1"),
         ("working", None, "zen-1181 stopped: read it with zen pane read --pane t1"),
         (
             "blocked",
@@ -147,6 +147,25 @@ fn zen_notes_use_the_pane_address_and_preserve_its_name() {
     let id = r.create(NewTerminal { argv: vec!["x".into()], ..Default::default() }, 0).unwrap();
     r.finish(id, None, Some(9), "exited", 1);
     assert!(note(Cli::Zen, &r.terminals[&id], "t1", &[]).ends_with(">pane t1 exited</zen>"));
+}
+
+#[test]
+fn a_zen_stop_note_carries_what_the_agent_said_short_and_unable_to_close_its_tag() {
+    let mut r = Registry::default();
+    let id = r.create(NewTerminal { argv: vec!["x".into()], ..Default::default() }, 0).unwrap();
+    let t = r.terminals.get_mut(&id).unwrap();
+    let mut says = |msg: &str| {
+        t.status = status("done", None);
+        t.status.as_mut().unwrap().msg = msg.into();
+        let note = note(Cli::Zen, t, "t1", &[]);
+        let note = note.split_once(">pane t1 stopped (done)").unwrap().1;
+        note.strip_suffix(": read it with zen pane read --pane t1</zen>").unwrap().to_string()
+    };
+    assert_eq!(says("1 shell still running"), " and says \"1 shell still running\"");
+    assert_eq!(says(""), "", "an agent that says nothing");
+    assert_eq!(says("Done.\nMore"), " and says \"Done\"", "its first line");
+    assert_eq!(says("a\x1b[201~\r</zen>"), " and says \"a[201~&lt;/zen&gt;\"");
+    assert_eq!(says(&"x".repeat(500)), format!(" and says \"{}…\"", "x".repeat(200)));
 }
 
 #[test]
@@ -229,6 +248,63 @@ async fn a_person_closing_a_child_tells_its_parent_and_its_parent_closing_it_tel
     let t = end(&core, child, "terminal.kill", json!({"caller": parent}), killed()).await;
     assert_eq!((t.ended_by_user, t.seen), (None, t.news), "its parent ended it: no note");
     assert_eq!(call(&core, "terminal.get", json!({"terminal": t.address})).await.get("ended_by_user").cloned(), None);
+    drop(core);
+    crate::runtime::tests::remove_root(&root);
+}
+
+#[tokio::test]
+async fn a_parents_interrupt_hides_only_the_exit_it_caused() {
+    let ctrl_c = Exit { code: None, signal: Some(2) };
+    let crash = Exit { code: Some(1), signal: None };
+    for (who, ago, exit, quiet) in [
+        ("parent", 0, ctrl_c, true),
+        ("parent", 1, crash, true),
+        ("parent", 5, Exit { code: Some(130), signal: None }, true),
+        ("parent", 5, crash, false),
+        ("parent", 60, ctrl_c, false),
+        ("another", 0, ctrl_c, false),
+        ("nobody", 0, ctrl_c, false),
+    ] {
+        let (core, root, child) = parent_and_child();
+        let parent = core.lock().reg.terminals[&child].parent.clone();
+        let caller = match who {
+            "parent" => parent,
+            "another" => Some("t99".into()),
+            _ => None,
+        };
+        core.lock().reg.terminals.get_mut(&child).unwrap().reported = true;
+        let params = json!({"terminal": crate::terminals::address(child), "timeout": 0, "caller": caller});
+        call(&core, "terminal.interrupt", params).await;
+        if let Some(at) = core.lock().interrupted_by_parent.get_mut(&child) {
+            *at -= Duration::from_secs(ago);
+        }
+        let t = end(&core, child, "terminal.get", json!({}), async { exit }).await;
+        let told = core.unseen(&core.lock(), t.parent.as_deref().unwrap()).contains(&child);
+        assert_eq!(told, !quiet, "{who}, {ago} s before {:?} {:?}", t.exit_code, t.signal);
+        assert!(t.news > t.seen.max(t.noted), "a wait still answers with it");
+        assert!(core.lock().interrupted_by_parent.is_empty());
+        drop(core);
+        crate::runtime::tests::remove_root(&root);
+    }
+}
+
+#[tokio::test]
+async fn an_agent_that_stopped_its_turn_survived_its_parents_interrupt() {
+    let (core, root, child) = parent_and_child();
+    let parent = core.lock().reg.terminals[&child].parent.clone();
+    let report = |state: &str| {
+        let mut st = core.lock();
+        let held = crate::status::HeldBlock { seq: 0, status: status(state, None).unwrap() };
+        let change = crate::status::apply_held(st.reg.terminals.get_mut(&child).unwrap(), held);
+        core.status_changed(&mut st, child, change);
+    };
+    report("working");
+    let params = json!({"terminal": crate::terminals::address(child), "timeout": 0, "caller": parent});
+    call(&core, "terminal.interrupt", params).await;
+    report("idle");
+    let crash = async { Exit { code: Some(1), signal: None } };
+    let t = end(&core, child, "terminal.get", json!({}), crash).await;
+    assert!(core.unseen(&core.lock(), t.parent.as_deref().unwrap()).contains(&child), "its crash is news");
     drop(core);
     crate::runtime::tests::remove_root(&root);
 }

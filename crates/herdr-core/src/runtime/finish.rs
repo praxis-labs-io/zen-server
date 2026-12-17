@@ -40,6 +40,9 @@ impl Core {
         let pending_end = st.ending_by_user.remove(&id).map(|(end, at)| (end, at.elapsed()));
         let since_keys = st.gates.get_mut(&id).and_then(|g| g.take_keys()).map(|at| at.elapsed());
         let user_end = crate::terminals::user_end(pending_end, since_keys, observed);
+        let interrupted = st.interrupted_by_parent.remove(&id).is_some_and(|at| {
+            user_end.is_none() && observed == "exited" && crate::terminals::ended_by_interrupt(at.elapsed(), &exit)
+        });
         st.reg.finish(id, exit.code, exit.signal, reason, now_ms());
         crate::log::line(format_args!(
             "core: {} ended: {reason}, exit code {}, signal {}",
@@ -64,6 +67,7 @@ impl Core {
             t.end_report_turn();
         } else {
             self.news(st, id);
+            st.reg.terminals.get_mut(&id).expect("finished").interrupted = interrupted;
             if by_parent && let Some(t) = st.reg.terminals.get_mut(&id) {
                 t.seen = t.news;
                 t.seen_ms = Some(now_ms());
@@ -110,6 +114,7 @@ impl Core {
         let Some(was) = st.reg.terminals.remove(&id) else { return };
         st.task_marks.remove(&id);
         st.ended_by_parent.remove(&id);
+        st.interrupted_by_parent.remove(&id);
         st.ending_by_user.remove(&id);
         self.emit_from(st, "removed", id, serde_json::json!({}), Some(&was));
         if was.awake.is_some() {

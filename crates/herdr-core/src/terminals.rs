@@ -119,6 +119,9 @@ pub struct Terminal {
     pub(crate) queued_report_delivered: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) deferred_stop: bool,
+    /// Its parent's interrupt ended it: no note, though a wait still answers with the exit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) interrupted: bool,
     /// Lines it printed, at least: more than its history holds means some
     /// were dropped, so a read reaching back that far is not complete.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -197,6 +200,13 @@ pub fn user_end(
     });
     let keys = since_keys.is_some_and(|since| reason == "exited" && since <= KEYS_WINDOW);
     pending.or(keys.then_some(UserEnd::Keys))
+}
+
+/// Whether an exit `since` after an interrupt is that interrupt's doing: one that names it (SIGINT, or a
+/// shell's 130) within `QUIT_WINDOW`, since programs clean up first, else any within `KEYS_WINDOW`.
+pub fn ended_by_interrupt(since: std::time::Duration, exit: &crate::holder_proto::Exit) -> bool {
+    let names_it = exit.signal == Some(2) || exit.code == Some(130);
+    since <= if names_it { QUIT_WINDOW } else { KEYS_WINDOW }
 }
 
 /// A terminal's hold on idle sleep.
@@ -372,6 +382,7 @@ impl Registry {
                 report_turn: 0,
                 queued_report_delivered: false,
                 deferred_stop: false,
+                interrupted: false,
                 scope: None,
                 resume: None,
                 printed: 0,
@@ -508,6 +519,7 @@ const PRIVATE: &[&str] = &[
     "told_parent",
     "queued_report_delivered",
     "deferred_stop",
+    "interrupted",
     "scope",
     "resume",
     "holder",
