@@ -226,6 +226,7 @@ impl Core {
                 }
                 let returned = !t.foreground.as_ref().is_some_and(|f| f.shell);
                 let pending_task = returned && t.first_task_turn.is_some();
+                let kept_task_over = at_shell && returned && t.kept_task.is_some();
                 let change = (at_shell
                     && (t.status.is_some() || t.held.is_some() || !t.records.is_empty() || pending_task))
                     .then(|| {
@@ -242,6 +243,9 @@ impl Core {
                 }
                 if let Some(change) = change {
                     self.status_changed(&mut st, id, change);
+                }
+                if kept_task_over {
+                    self.drop_kept_task(&mut st, id, "its program ended first");
                 }
                 if foreground_changed {
                     self.emit(&mut st, "foreground", id, serde_json::to_value(&now).unwrap_or_default());

@@ -222,7 +222,7 @@ impl Core {
         let Some(start) = start.filter(|t| t.is_live() && !t.program_lost()) else {
             return result(true, "exit", None);
         };
-        let first_task = spec.first_task && start.first_task_turn.is_some();
+        let first_task = spec.first_task && start.awaits_first_task();
         if spec.output.as_deref().is_some_and(|needle| seen.contains(needle)) {
             return result(true, "output", None);
         }

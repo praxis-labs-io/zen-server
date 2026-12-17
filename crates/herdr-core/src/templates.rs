@@ -136,9 +136,23 @@ pub struct FirstMessage {
     /// Why it was not sent, and what to do.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// It was not sent yet, and goes in once the agent reports `idle` or `done`: don't send it again. Its parent
+    /// gets a note when it is sent, or dropped because the agent worked on something else first, ended or was not
+    /// ready within an hour.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept: bool,
+    /// In a run's answer, when it was not sent: the last lines on the screen, such as the prompt it waits at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
     /// The turn when it went in (see terminal.send).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turn: Option<u64>,
+}
+
+impl FirstMessage {
+    pub(crate) fn unsent(kind: Option<Held>, reason: Option<String>) -> FirstMessage {
+        FirstMessage { sent: false, started: None, kind, reason, kept: false, text: None, turn: None }
+    }
 }
 
 pub(crate) fn ready_timeout() -> Duration {
@@ -148,7 +162,7 @@ pub(crate) fn ready_timeout() -> Duration {
 
 impl Core {
     /// Waits until `id`'s output has been quiet for `OUTPUT_SETTLE` or it ended; false at `deadline`.
-    async fn output_quiet(&self, id: u32, deadline: tokio::time::Instant) -> bool {
+    pub(crate) async fn output_quiet(&self, id: u32, deadline: tokio::time::Instant) -> bool {
         let quiet = |st: &State| {
             st.reg.terminals.get(&id).is_none_or(|t| !t.is_live())
                 || st.last_output.get(&id).is_some_and(|t| t.elapsed() >= crate::input::OUTPUT_SETTLE)
@@ -167,7 +181,8 @@ impl Core {
     /// Sends a first message once the program is ready for input: its first
     /// `idle` or `done` report (or, with `ready: quiet`, its output going quiet).
     /// A `blocked` or `error` report ends the wait unsent.
-    /// Without that, nothing is typed: the screen may be a dialog.
+    /// Without that, nothing is typed: the screen may be a dialog. The answer is
+    /// `kept` when nothing was typed and a later report can still make it ready.
     /// From an agent, it says who asked and how to answer.
     pub async fn first_message(
         &self,
@@ -177,12 +192,13 @@ impl Core {
         from: Option<&str>,
         from_name: Option<&str>,
     ) -> FirstMessage {
-        let not_sent = |kind, reason: String| FirstMessage {
-            sent: false,
-            started: None,
-            kind: Some(kind),
-            reason: Some(reason),
-            turn: None,
+        let not_sent = |kind, reason: String| FirstMessage::unsent(Some(kind), Some(reason));
+        let keep = |kind, why: &str| FirstMessage {
+            kept: true,
+            ..not_sent(
+                kind,
+                format!("{why}; the task is kept and goes in once it is idle or done, so don't send it again"),
+            )
         };
         let exited = || not_sent(Held::NotReady, "it exited before it was ready".into());
         let live = |st: &State| st.reg.terminals.get(&id).is_some_and(|t| t.is_live());
@@ -209,13 +225,10 @@ impl Core {
             };
             if !ready(t) {
                 return match t.status.as_ref().map(|s| s.state.as_str()) {
-                    Some("blocked") => not_sent(Held::Blocked, format!("it is blocked, waiting on a person; {look}")),
-                    Some(word) => not_sent(Held::NotReady, format!("it is {word}, not idle or done; {look}")),
-                    None if t.reported => not_sent(Held::NotReady, format!("it reported no state; {look}")),
-                    None => not_sent(
-                        Held::NoStatus,
-                        format!("it never reported its status, so it may be showing a dialog; {look}"),
-                    ),
+                    Some("blocked") => keep(Held::Blocked, "it is blocked, waiting on a person"),
+                    Some(word) => keep(Held::NotReady, &format!("it is {word}, not idle or done")),
+                    None if t.reported => keep(Held::NotReady, "it reported no state"),
+                    None => keep(Held::NoStatus, "it never reported its status, so it may be showing a dialog"),
                 };
             }
         }
@@ -233,9 +246,8 @@ impl Core {
                     return FirstMessage {
                         sent: true,
                         started: sent.started,
-                        kind: None,
-                        reason: None,
                         turn: Some(sent.turn),
+                        ..FirstMessage::unsent(None, None)
                     };
                 }
                 // Only settle failures guarantee no input was typed. Never retry a paste.
@@ -265,16 +277,22 @@ impl Core {
                         (false, Some("idle" | "done")) => {}
                         (false, _) if quiet => {}
                         (true, _) | (false, Some("blocked")) => {
-                            return not_sent(Held::Blocked, format!("{}; {}", e.message, e.hint));
+                            return match quiet {
+                                true => not_sent(Held::Blocked, format!("{}; {}", e.message, e.hint)),
+                                false => keep(Held::Blocked, &e.message),
+                            };
                         }
                         (false, word) => {
                             let word = word.unwrap_or("silent");
-                            return not_sent(Held::NotReady, format!("it is {word}, not idle or done; {look}"));
+                            return keep(Held::NotReady, &format!("it is {word}, not idle or done"));
                         }
                     }
                 }
                 Err(e) => {
                     let kind = if e.kind == "blocked" { Held::Blocked } else { Held::NotReady };
+                    if !quiet && matches!(e.kind.as_str(), "blocked" | "unavailable") {
+                        return keep(kind, &e.message);
+                    }
                     return not_sent(kind, format!("{}; {}", e.message, e.hint));
                 }
             }

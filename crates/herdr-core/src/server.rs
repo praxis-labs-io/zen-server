@@ -102,6 +102,7 @@ fn serve_until_stopped() -> io::Result<()> {
             tokio::spawn(core.clone().run_jobs(jobs));
         }
         core.recover_deferred_notes();
+        core.recover_kept_tasks();
         crate::remote::start_all(&core);
         tokio::spawn(core.clone().watch_foreground());
         tokio::spawn(core.clone().save_when_due());

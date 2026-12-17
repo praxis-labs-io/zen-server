@@ -405,7 +405,7 @@ impl Core {
             t.first_task_turn = None;
         }
         let (status, records, turn, reported) = (t.status.clone(), t.records.clone(), t.turn, t.reported);
-        let first_task = t.first_task_turn.is_some();
+        let first_task = t.awaits_first_task();
         if change.status {
             self.emit(
                 st,

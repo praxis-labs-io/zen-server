@@ -23,6 +23,13 @@ pub enum Job {
     Settle(u32, u64),
 }
 
+/// What a typed note told a parent about its child `id`; `news`: its state news up to there, if it told any.
+struct Told {
+    id: u32,
+    news: Option<u64>,
+    working_again: Option<u64>,
+}
+
 pub(crate) struct QueuedReport {
     core: Arc<Core>,
     child: u32,
@@ -83,9 +90,9 @@ fn stuck(t: &Terminal) -> bool {
     blocked(t) || says(t, "error")
 }
 
-/// The last lines a plain program wrote, for its exit note: blanks dropped,
+/// The last lines on a screen, for an exit note or an unsent first task: blanks dropped,
 /// long lines cut, no control characters (the note is typed in).
-fn last_lines(text: &str) -> Vec<String> {
+pub(crate) fn last_lines(text: &str) -> Vec<String> {
     const LINES: usize = 20;
     const WIDTH: usize = 300;
     let mut lines: Vec<String> = text
@@ -144,6 +151,31 @@ fn note(cli: Cli, t: &Terminal, address: &str, last: &[String]) -> String {
     }
 }
 
+/// What became of a first task the child was not ready for in time.
+fn task_note(cli: Cli, t: &Terminal, address: &str) -> String {
+    let first = t.first_message.as_ref();
+    let why = first.filter(|f| !f.sent).map(|f| f.reason.as_deref().unwrap_or("it was dropped"));
+    let read = cli.read(address);
+    match cli {
+        Cli::Hc => {
+            let name = t.name.as_ref().or(t.template.as_ref()).map(|n| format!(" {n}")).unwrap_or_default();
+            match why {
+                None => format!("<hc>{address}{name} was ready and got its first task. Wait: hc wait {address}</hc>"),
+                Some(why) => format!("<hc>{address}{name} did not get its first task: {why}. Read: {read}</hc>"),
+            }
+        }
+        Cli::Zen => zen_envelope(t, address, |who| match why {
+            None => format!("{who} was ready and got its first task; wait on it with zen wait {address}"),
+            Some(why) => format!("{who} did not get its first task: {}; read it with {read}", escaped(why)),
+        }),
+    }
+}
+
+/// Whether it ended without the first task its parent gave it.
+fn never_got_task(t: &Terminal) -> bool {
+    !t.is_live() && t.first_message.as_ref().is_some_and(|f| !f.sent)
+}
+
 fn hc_note(t: &Terminal, address: &str, last: &[String]) -> String {
     let status = t.status.as_ref();
     let read = Cli::Hc.read(address);
@@ -171,7 +203,8 @@ fn hc_note(t: &Terminal, address: &str, last: &[String]) -> String {
             Some(UserEnd::Keys) => format!("{how}, after the user pressed keys"),
             None => how,
         };
-        (format!("exited ({how})"), "Read", read)
+        let untold = if never_got_task(t) { " before it got its first task" } else { "" };
+        (format!("exited ({how}){untold}"), "Read", read)
     };
     let name = t.name.as_ref().or(t.template.as_ref()).map(|n| format!(" {n}")).unwrap_or_default();
     let gap = match last.is_empty() {
@@ -201,11 +234,21 @@ fn escaped(text: &str) -> String {
     text.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-fn zen_note(t: &Terminal, address: &str, last: &[String]) -> String {
+/// A note about `t` in zen's envelope; `text` writes it from what `t` is called.
+fn zen_envelope(t: &Terminal, address: &str, text: impl FnOnce(&str) -> String) -> String {
     let name = t.labels.get("zen.name").or(t.name.as_ref()).or(t.template.as_ref()).map(|n| escaped(n));
-    let who = name.clone().unwrap_or_else(|| format!("pane {address}"));
+    let text = text(&name.clone().unwrap_or_else(|| format!("pane {address}")));
+    let from = name.map_or_else(|| address.to_owned(), |n| format!("{address} {n}"));
+    Cli::Zen.envelope(&from, Some(address), &text)
+}
+
+fn zen_note(t: &Terminal, address: &str, last: &[String]) -> String {
+    zen_envelope(t, address, |who| zen_text(t, address, last, who))
+}
+
+fn zen_text(t: &Terminal, address: &str, last: &[String], who: &str) -> String {
     let read = format!("read it with zen pane read --pane {address}");
-    let text = if blocked(t) {
+    if blocked(t) {
         match t.status.as_ref().and_then(|s| s.kind.as_deref()) {
             Some("question") => {
                 format!(
@@ -224,32 +267,35 @@ fn zen_note(t: &Terminal, address: &str, last: &[String]) -> String {
         format!("{who} stopped{}{said}: {read}", stopped_word(t))
     } else {
         let code = t.exit_code.map(|c| format!(" with code {c}")).unwrap_or_default();
+        let untold = if never_got_task(t) { " before it got its first task" } else { "" };
         let lines = match last.is_empty() {
             true => String::new(),
             false => format!(", last lines:\n{}", last.join("\n")),
         };
         match t.ended_by_user {
-            Some(UserEnd::Close) => format!("{who} ended when the user closed its pane{lines}"),
-            Some(UserEnd::Quit) => format!("{who} exited{code} after the user quit it{lines}"),
-            Some(UserEnd::Keys) => format!("{who} exited{code} after the user pressed keys in it{lines}"),
-            None => format!("{who} exited{code}{lines}"),
+            Some(UserEnd::Close) => format!("{who} ended when the user closed its pane{untold}{lines}"),
+            Some(UserEnd::Quit) => format!("{who} exited{code} after the user quit it{untold}{lines}"),
+            Some(UserEnd::Keys) => format!("{who} exited{code} after the user pressed keys in it{untold}{lines}"),
+            None => format!("{who} exited{code}{untold}{lines}"),
         }
-    };
-    let from = name.map_or_else(|| address.to_owned(), |n| format!("{address} {n}"));
-    Cli::Zen.envelope(&from, Some(address), &text)
+    }
 }
 
 impl Core {
-    /// The note about child `id`, called `address` by its parent.
-    fn note_for(&self, st: &State, id: u32, address: &str) -> String {
+    /// The notes about child `id`, called `address` by its parent; `news`: one about its state too.
+    fn notes_for(&self, st: &State, id: u32, address: &str, news: bool) -> Vec<String> {
         let t = &st.reg.terminals[&id];
+        let task = t.task_news.then(|| task_note(Cli::of_build(), t, address));
+        if !news {
+            return task.into_iter().collect();
+        }
         // Any end the parent hasn't seen is news, a success too: a background
         // build that worked is what it waits to hear. A plain program's shows its last lines.
         let last = match !t.is_live() && !t.reported {
             true => last_lines(&self.screen_text(st, id).unwrap_or_default()),
             false => Vec::new(),
         };
-        note(Cli::of_build(), t, address, &last)
+        task.into_iter().chain([note(Cli::of_build(), t, address, &last)]).collect()
     }
 
     /// Something notable happened to `id` (a turn ended, it got stuck, it exited).
@@ -281,7 +327,13 @@ impl Core {
         self.wake_parent(t);
     }
 
-    fn wake_parent(&self, t: &Terminal) {
+    pub(crate) fn wake_parent_of(&self, id: u32) {
+        if let Some(t) = self.lock().reg.terminals.get(&id) {
+            self.wake_parent(t);
+        }
+    }
+
+    pub(crate) fn wake_parent(&self, t: &Terminal) {
         match (parent_id(t), &t.parent) {
             (Some(p), _) if t.notify => drop(self.jobs.send(Job::Notes(p))),
             (None, Some(afar)) if t.notify => drop(self.jobs.send(Job::NotesAfar(afar.clone()))),
@@ -290,7 +342,13 @@ impl Core {
     }
 
     pub(crate) fn recover_deferred_notes(&self) {
-        for t in self.lock().reg.terminals.values().filter(|t| t.deferred_stop && t.news > t.seen.max(t.noted)) {
+        for t in self
+            .lock()
+            .reg
+            .terminals
+            .values()
+            .filter(|t| t.task_news || t.deferred_stop && t.news > t.seen.max(t.noted))
+        {
             self.wake_parent(t);
         }
     }
@@ -367,22 +425,28 @@ impl Core {
         }
     }
 
-    /// Children of `parent` with news it hasn't seen or been told, or back at
-    /// work unheard, that it isn't already waiting for.
-    fn unseen(&self, st: &State, address: &str) -> Vec<u32> {
-        let address = address.to_string();
+    /// Children of the parent at `address` it should hear about now, and whether each has news of its state: else only
+    /// its kept first task was sent or dropped.
+    fn unseen(&self, st: &State, address: &str) -> Vec<(u32, bool)> {
         st.reg
             .terminals
             .values()
-            .filter(|t| t.parent.as_deref() == Some(address.as_str()) && t.notify && !t.interrupted)
-            .filter(|t| t.news > t.seen.max(t.noted) || t.working_again.is_some())
-            .filter(|t| {
-                !t.deferred_stop
-                    || t.report_turn.checked_sub(1).is_none_or(|turn| !st.queued_reports.contains_key(&(t.id(), turn)))
-            })
-            .filter(|t| !st.waiting.contains_key(&(address.clone(), t.id())))
-            .map(Terminal::id)
+            .filter(|t| t.parent.as_deref() == Some(address) && t.notify)
+            .map(|t| (t, self.has_news(st, t, address)))
+            .filter(|(t, news)| *news || t.task_news)
+            .map(|(t, news)| (t.id(), news))
             .collect()
+    }
+
+    /// Whether `t` has news its parent hasn't seen or been told, or is back at work unheard, and its parent isn't
+    /// already waiting for it.
+    fn has_news(&self, st: &State, t: &Terminal, parent: &str) -> bool {
+        let reporting =
+            || t.report_turn.checked_sub(1).is_some_and(|turn| st.queued_reports.contains_key(&(t.id(), turn)));
+        !t.interrupted
+            && (t.news > t.seen.max(t.noted) || t.working_again.is_some())
+            && !(t.deferred_stop && reporting())
+            && !st.waiting.contains_key(&(parent.to_string(), t.id()))
     }
 
     /// Runs jobs for as long as the core runs.
@@ -417,12 +481,17 @@ impl Core {
                     }
                     let notes: Vec<String> = kids
                         .iter()
-                        .map(|id| self.note_for(&st, *id, &format!("{called}/{}", crate::terminals::address(*id))))
+                        .flat_map(|(id, news)| {
+                            self.notes_for(&st, *id, &format!("{called}/{}", crate::terminals::address(*id)), *news)
+                        })
                         .collect();
-                    for id in &kids {
+                    for (id, news) in &kids {
                         let t = st.reg.terminals.get_mut(id).expect("listed");
-                        t.noted = t.noted.max(t.news);
-                        t.working_again = None;
+                        t.task_news = false;
+                        if *news {
+                            t.noted = t.noted.max(t.news);
+                            t.working_again = None;
+                        }
                     }
                     self.save(&st);
                     crate::remote::tell_peer(&self, &mut st, &parent, &notes);
@@ -480,13 +549,18 @@ impl Core {
                 if kids.is_empty() && afar.is_empty() {
                     return Ok((Vec::new(), Vec::new()));
                 }
-                let mut text: Vec<String> =
-                    kids.iter().map(|id| self.note_for(st, *id, &st.reg.terminals[id].address)).collect();
+                let mut text: Vec<String> = kids
+                    .iter()
+                    .flat_map(|(id, news)| self.notes_for(st, *id, &st.reg.terminals[id].address, *news))
+                    .collect();
                 text.extend(afar.iter().cloned());
                 let bracketed = st.screens.get(&parent).is_some_and(|s| s.dec_mode(2004));
                 let told = kids
                     .iter()
-                    .map(|id| (*id, st.reg.terminals[id].news, st.reg.terminals[id].working_again))
+                    .map(|(id, news)| {
+                        let t = &st.reg.terminals[id];
+                        Told { id: *id, news: news.then_some(t.news), working_again: t.working_again }
+                    })
                     .collect();
                 let steps = vec![
                     Step::Write(note_paste(&text.join("\n"), bracketed)),
@@ -496,7 +570,7 @@ impl Core {
                 Ok((told, steps))
             })
             .await;
-        let told: Vec<(u32, u64, Option<u64>)> = match typed {
+        let told: Vec<Told> = match typed {
             Ok(told) => told,
             Err(e) => {
                 if !afar.is_empty() {
@@ -507,8 +581,10 @@ impl Core {
         };
         let had_afar = !afar.is_empty();
         let mut st = self.lock();
-        for (id, news, working_again) in &told {
-            if let Some(t) = st.reg.terminals.get_mut(id) {
+        for Told { id, news, working_again } in &told {
+            let Some(t) = st.reg.terminals.get_mut(id) else { continue };
+            t.task_news = false;
+            if let Some(news) = news {
                 t.noted = t.noted.max(*news);
                 if t.working_again == *working_again {
                     t.working_again = None;

@@ -158,7 +158,7 @@ impl Core {
                     continue;
                 }
             }
-            match self.type_message(id, text, how, false, Some(hold)).await {
+            match self.type_message(id, text, how, Message::Held(hold)).await {
                 Err(e) if e.kind == "blocked" || e.kind == "held" => continue,
                 Err(e) if e.kind == "finished" => return Err(dropped(id, "its terminal finished")),
                 Err(e) => return Err(e),

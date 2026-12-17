@@ -338,6 +338,10 @@
       },
       "FirstMessage": {
         "properties": {
+          "kept": {
+            "description": "It was not sent yet, and goes in once the agent reports `idle` or `done`: don't send it again. Its parent\ngets a note when it is sent, or dropped because the agent worked on something else first, ended or was not\nready within an hour.",
+            "type": "boolean"
+          },
           "kind": {
             "anyOf": [
               {
@@ -363,6 +367,13 @@
             "description": "Whether the agent started working on it (see terminal.send).",
             "type": [
               "boolean",
+              "null"
+            ]
+          },
+          "text": {
+            "description": "In a run's answer, when it was not sent: the last lines on the screen, such as the prompt it waits at.",
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -1871,7 +1882,7 @@
                 "type": "null"
               }
             ],
-            "description": "A template first message that was not sent; retained for later inspection."
+            "description": "A first message that was not sent in time: why, whether it is kept, and later whether it went in or was dropped."
           },
           "foreground": {
             "anyOf": [

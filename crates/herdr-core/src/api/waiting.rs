@@ -40,6 +40,14 @@ pub(super) async fn terminal_wait(core: Ctx<'_>, p: WaitParams) -> Result<WaitRe
     Ok(r)
 }
 
+pub(super) fn watching(core: &Arc<Core>, caller: Option<String>, id: u32) -> Watching {
+    let key = caller.map(|c| (c, id));
+    if let Some(key) = &key {
+        *core.lock().waiting.entry(key.clone()).or_default() += 1;
+    }
+    Watching { core: core.clone(), key }
+}
+
 /// A caller's wait in progress: while it runs, its parent needs no note about it.
 pub(super) struct Watching {
     core: Arc<Core>,
@@ -72,12 +80,8 @@ pub(super) async fn watched(core: &Arc<Core>, caller: Option<String>, id: u32, s
 /// caller needs no note, and what it returns is seen before that ends (an
 /// exit it reports never becomes a note too).
 pub(super) async fn watch(core: &Arc<Core>, caller: Option<String>, id: u32, spec: WaitSpec) -> WaitResult {
-    let key = caller.clone().map(|c| (c, id));
     let waiter = caller.as_deref().and_then(crate::terminals::parse_id).map(|id| (id, std::time::Instant::now()));
-    if let Some(key) = &key {
-        *core.lock().waiting.entry(key.clone()).or_default() += 1;
-    }
-    let guard = Watching { core: core.clone(), key };
+    let guard = watching(core, caller.clone(), id);
     let result = core.wait(id, spec, waiter).await;
     core.saw(caller.as_deref(), id);
     drop(guard);
@@ -236,7 +240,7 @@ pub(super) async fn wait_children(
     let busy = |t: &Terminal| {
         t.is_live()
             && !t.program_lost()
-            && (!t.reported || t.first_task_turn.is_some() || t.status.as_ref().is_some_and(|s| s.state == "working"))
+            && (!t.reported || t.awaits_first_task() || t.status.as_ref().is_some_and(|s| s.state == "working"))
     };
     let begun = std::time::Instant::now();
     // While the caller waits on them, it needs no notes about them.
@@ -271,7 +275,7 @@ pub(super) async fn wait_children(
         let ready: Option<Vec<&Terminal>> = match any {
             true => {
                 let fresh: Vec<&Terminal> =
-                    kids.iter().filter(|t| news(t) && (!busy(t) || t.first_task_turn.is_none())).collect();
+                    kids.iter().filter(|t| news(t) && (!busy(t) || !t.awaits_first_task())).collect();
                 let nothing_can_happen = !others && !kids.iter().any(Terminal::is_live) && message.is_none();
                 (!fresh.is_empty() || message.is_some() || nothing_can_happen).then_some(fresh)
             }

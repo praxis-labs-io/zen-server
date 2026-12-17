@@ -94,10 +94,12 @@ task85
     let got = s.json(&["get", t]);
     eprintln!("run: {r}\nget: {got}");
     assert_eq!(r["first_message"]["sent"], false, "{r}");
-    assert_eq!(got["first_message"], r["first_message"], "{got}");
+    let mut first = r["first_message"].clone();
+    assert!(first.as_object_mut().unwrap().remove("text").is_some(), "only the run's answer carries the screen: {r}");
+    assert_eq!(got["first_message"], first, "{got}");
     assert!(!text(&s, t).contains("task85"));
     s.json(&["server", "restart"]);
-    assert_eq!(s.json(&["get", t])["first_message"], r["first_message"]);
+    assert_eq!(s.json(&["get", t])["first_message"], first);
 }
 
 #[test]
