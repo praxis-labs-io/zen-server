@@ -103,6 +103,9 @@ full-screen app, then restore its view. While its status is `working`,
 `blocked` or `error`, history reads return only the screen immediately,
 marked incomplete with `why` set to that status; no scroll input is sent.
 
+A full-screen app redraws its rows in place, so `read --since task` on one returns
+the screen showing, marked truncated. Use `--lines` for what scrolled off it.
+
 Keep doing useful work while children work. When you need their results:
 
 ```sh

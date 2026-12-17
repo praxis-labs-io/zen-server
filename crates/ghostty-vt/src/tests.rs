@@ -634,7 +634,12 @@ fn a_mark_reads_from_its_row_and_says_when_it_scrolled_out_or_sits_on_the_other_
     assert_eq!(t.mark_at(&mark), MarkAt::Aside);
     t.write(b"\x1b[Hfull screen");
     assert_eq!(t.text_from(MarkAt::Aside), ("full screen".into(), true), "the screen showing, some missing");
+    t.write(b"\x1b[4;1H> ");
+    let prompt = t.mark_cursor_row().unwrap();
+    t.write(b"\x1b[2;1Hanswer");
+    assert_eq!(t.text_from(t.mark_at(&prompt)), ("full screen\nanswer\n\n>".into(), true), "redrawn above its mark");
     t.write(b"\x1b[?1049l");
+    assert_eq!(t.mark_at(&prompt), MarkAt::Aside);
 
     let mut small = Terminal::new(20, 2, 1 << 16);
     small.write(b"> ");

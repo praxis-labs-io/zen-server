@@ -430,7 +430,8 @@ pub struct ReadParams {
     #[arg(long, default_value_t = 0, conflicts_with = "since")]
     #[serde(default)]
     pub lines: usize,
-    /// `task`: from the row the last task or send went in on, to the end.
+    /// `task`: from the row the last task or send went in on, to the end. A
+    /// full-screen app redraws its rows in place: the screen showing.
     #[arg(long)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<Since>,
@@ -455,7 +456,7 @@ pub struct ReadResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
     /// With `since`: the start scrolled out of history (read from the oldest
-    /// row kept), or is on the screen not showing (read the screen showing).
+    /// row kept), or a full-screen app shows or took it (read the screen showing).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub truncated: Option<bool>,
 }

@@ -66,6 +66,19 @@ fn a_full_screen_agent_is_read_whole_and_left_where_it_was() {
 }
 
 #[test]
+fn a_read_since_task_of_a_full_screen_agent_is_the_screen_showing() {
+    let s = session();
+    let t = app(&s, &["--lines", "5"]);
+    s.json(&["send", &t, "go"]);
+    wait_until("sent", || screen(&s, &t).contains("keys=go"));
+    let r = s.json(&["read", &t, "--since", "task"]);
+    let text = r["text"].as_str().unwrap();
+    assert!(whole(text, 5), "the answer is drawn above the cursor's row: {r}");
+    assert_eq!(text, screen(&s, &t), "blank rows included");
+    assert_eq!((r["truncated"].as_bool(), r["complete"].as_bool()), (Some(true), Some(false)), "{r}");
+}
+
+#[test]
 fn after_a_full_screen_agent_exits_its_history_is_never_called_complete() {
     let s = session();
     let t = app(&s, &["--lines", "50"]);
