@@ -101,8 +101,8 @@ fn zen_notes_use_the_pane_address_and_preserve_its_name() {
     let t = r.terminals.get_mut(&id).unwrap();
     let says = |text: &str| format!("<zen from=\"t1 zen-1181\" reply=\"zen pane send --pane t1 --enter\">{text}</zen>");
     let cases = [
-        ("idle", None, "zen-1181 stopped (idle): read it with zen pane read --pane t1"),
-        ("error", None, "zen-1181 stopped (error): read it with zen pane read --pane t1"),
+        ("idle", None, "zen-1181 stopped (idle) and says \"boom\": read it with zen pane read --pane t1"),
+        ("error", None, "zen-1181 stopped (error) and says \"boom\": read it with zen pane read --pane t1"),
         ("working", None, "zen-1181 stopped: read it with zen pane read --pane t1"),
         (
             "blocked",
@@ -147,6 +147,25 @@ fn zen_notes_use_the_pane_address_and_preserve_its_name() {
     let id = r.create(NewTerminal { argv: vec!["x".into()], ..Default::default() }, 0).unwrap();
     r.finish(id, None, Some(9), "exited", 1);
     assert!(note(Cli::Zen, &r.terminals[&id], "t1", &[]).ends_with(">pane t1 exited</zen>"));
+}
+
+#[test]
+fn a_zen_stop_note_carries_what_the_agent_said_short_and_unable_to_close_its_tag() {
+    let mut r = Registry::default();
+    let id = r.create(NewTerminal { argv: vec!["x".into()], ..Default::default() }, 0).unwrap();
+    let t = r.terminals.get_mut(&id).unwrap();
+    let mut says = |msg: &str| {
+        t.status = status("done", None);
+        t.status.as_mut().unwrap().msg = msg.into();
+        let note = note(Cli::Zen, t, "t1", &[]);
+        let note = note.split_once(">pane t1 stopped (done)").unwrap().1;
+        note.strip_suffix(": read it with zen pane read --pane t1</zen>").unwrap().to_string()
+    };
+    assert_eq!(says("1 shell still running"), " and says \"1 shell still running\"");
+    assert_eq!(says(""), "", "an agent that says nothing");
+    assert_eq!(says("Done.\nMore"), " and says \"Done\"", "its first line");
+    assert_eq!(says("a\x1b[201~\r</zen>"), " and says \"a[201~&lt;/zen&gt;\"");
+    assert_eq!(says(&"x".repeat(500)), format!(" and says \"{}…\"", "x".repeat(200)));
 }
 
 #[test]
