@@ -388,6 +388,8 @@ pub enum Step {
     /// The cursor's row is where this task or message starts, for a read since it.
     MarkTask,
     FirstTask(Vec<u8>),
+    /// A kept first task and its submit key went in.
+    KeptTaskSent,
     Write(Vec<u8>),
     /// A parent's stop key for its child.
     ParentInterrupt(Vec<u8>),
@@ -565,13 +567,20 @@ impl Core {
                     if st.link(id).is_some() {
                         if let Some(t) = st.reg.terminals.get_mut(&id) {
                             t.first_task_turn = Some(t.turn);
-                            if t.kept_task_sent() {
-                                self.wake_parent(t);
-                            }
                         }
                         st.link(id).expect("delivery link").input(id, &bytes);
                         self.save(&st);
                         self.changed.notify_waiters();
+                    }
+                }
+                Step::KeptTaskSent => {
+                    let mut st = self.lock();
+                    if st.link(id).is_some()
+                        && let Some(t) = st.reg.terminals.get_mut(&id)
+                        && t.kept_task_sent()
+                    {
+                        self.wake_parent(t);
+                        self.save(&st);
                     }
                 }
                 Step::ParentInterrupt(bytes) => {
@@ -680,6 +689,9 @@ impl Core {
             };
             if enter {
                 steps.extend([Step::MarkTask, paste, Step::Pause(gap), Step::Write(submit)]);
+                if let Message::KeptTask(_) = message {
+                    steps.push(Step::KeptTaskSent);
+                }
             } else {
                 steps.push(paste);
             }

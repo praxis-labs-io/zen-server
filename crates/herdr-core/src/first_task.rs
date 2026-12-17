@@ -27,6 +27,11 @@ pub struct KeptTask {
     last_turn: u64,
     /// It may be going in: a core that starts now can't tell whether it arrived.
     sending: bool,
+    /// Its program is idle or done.
+    ready: bool,
+    /// Since when; a person's or an agent's message after it goes first.
+    #[serde(skip)]
+    ready_at: Option<Instant>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -44,10 +49,7 @@ impl KeptTask {
         if u128::from(now_ms.saturating_sub(self.kept_ms)) >= keep_for().as_millis() {
             return Next::Drop("it was not ready in time");
         }
-        match t.status.as_ref().map(|s| s.state.as_str()) {
-            Some("idle" | "done") if t.held.is_none() => Next::Send,
-            _ => Next::Wait,
-        }
+        if rests(t) { Next::Send } else { Next::Wait }
     }
 }
 
@@ -58,12 +60,25 @@ impl Terminal {
         self.first_task_turn.is_some() || (self.kept_task.is_some() && !stuck)
     }
 
-    /// Its kept task goes in now. False when it had none.
+    /// Follows a root report for its kept task. True when its program just got ready: a person's keys until now
+    /// answered a prompt that is gone.
+    pub(crate) fn kept_task_got_ready(&mut self) -> bool {
+        let rests = rests(self);
+        let Some(kept) = &mut self.kept_task else { return false };
+        let got_ready = rests && !kept.ready;
+        if got_ready {
+            kept.ready_at = Some(Instant::now());
+        }
+        kept.ready = rests;
+        got_ready
+    }
+
+    /// Its kept task went in. False when it had none.
     pub(crate) fn kept_task_sent(&mut self) -> bool {
         let kept = self.kept_task.take().is_some();
         if kept {
             self.first_message =
-                Some(FirstMessage { sent: true, turn: Some(self.turn), ..FirstMessage::unsent(None, None) });
+                Some(FirstMessage { sent: true, turn: self.first_task_turn, ..FirstMessage::unsent(None, None) });
             self.task_news = true;
         }
         kept
@@ -78,6 +93,10 @@ impl Terminal {
         }
         kept
     }
+}
+
+fn rests(t: &Terminal) -> bool {
+    t.held.is_none() && t.status.as_ref().is_some_and(|s| matches!(s.state.as_str(), "idle" | "done"))
 }
 
 fn next(st: &State, id: u32) -> Option<Next> {
@@ -123,6 +142,8 @@ impl Core {
                 kept_ms: now_ms(),
                 last_turn: t.turn + u64::from(t.status.as_ref().is_some_and(|s| s.state == "working")),
                 sending: false,
+                ready: rests(t),
+                ready_at: None,
             });
             self.save(&st);
         }
@@ -148,7 +169,8 @@ impl Core {
         }
     }
 
-    /// Drops the task kept for `id`, if any, and tells its parent why. A wait on the task ends.
+    /// Drops the task kept for `id`, if any, and tells its parent why. A wait for it ends if
+    /// its program reports status; a silent one counts as working until it exits.
     pub(crate) fn drop_kept_task(&self, st: &mut State, id: u32, why: &str) {
         let Some(t) = st.reg.terminals.get_mut(&id) else { return };
         if !t.forget_kept_task(why) {
@@ -166,7 +188,6 @@ impl Core {
 
     async fn deliver_kept_task(self: Arc<Self>, id: u32) {
         loop {
-            let waited = next(&self.lock(), id) == Some(Next::Wait);
             while next(&self.lock(), id) == Some(Next::Wait) {
                 self.wait_for(Duration::from_secs(60).min(keep_for()), |st| next(st, id) != Some(Next::Wait)).await;
             }
@@ -178,22 +199,26 @@ impl Core {
                     Some(Next::Wait) => continue,
                     None => return,
                 }
-                if waited {
-                    st.gates.entry(id).or_default().forget_draft();
-                }
                 st.reg.terminals[&id].kept_task.clone().expect("next is Send")
             };
-            let ready = Instant::now();
+            let ready = kept.ready_at.unwrap_or_else(Instant::now);
             self.output_quiet(id, tokio::time::Instant::now() + DRAWS_FOR).await;
             let text = self.tagged(kept.from.as_deref(), kept.from_name.as_deref(), id, &kept.text, true);
             self.mark_sending(id, true);
             if let Err(e) = self.flush_saved().await {
                 crate::log::line(format_args!("core: {}", e.message));
+                self.mark_sending(id, false);
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
             }
             let sent = self.send_kept_task(id, &text, ready).await;
             match sent {
                 Ok(_) => {
-                    return self.drop_kept_task(&mut self.lock(), id, "its connection was lost as it went in");
+                    return self.drop_kept_task(
+                        &mut self.lock(),
+                        id,
+                        "its connection was lost as it went in, so it may have arrived",
+                    );
                 }
                 Err(e) if matches!(e.kind.as_str(), "held" | "blocked" | "unavailable") => {
                     self.mark_sending(id, false);
@@ -208,6 +233,9 @@ impl Core {
         let mut st = self.lock();
         if let Some(kept) = st.reg.terminals.get_mut(&id).and_then(|t| t.kept_task.as_mut()) {
             kept.sending = sending;
+            if !sending {
+                kept.ready_at = None;
+            }
             self.save(&st);
         }
     }
@@ -228,8 +256,16 @@ mod tests {
         let mut r = Registry::default();
         let id = r.create(NewTerminal { argv: vec!["x".into()], ..Default::default() }, 0).unwrap();
         let t = r.terminals.get_mut(&id).unwrap();
-        let kept =
-            KeptTask { text: "go".into(), from: None, from_name: None, kept_ms: 1000, last_turn: 1, sending: false };
+        let kept = KeptTask {
+            text: "go".into(),
+            from: None,
+            from_name: None,
+            kept_ms: 1000,
+            last_turn: 1,
+            sending: false,
+            ready: false,
+            ready_at: None,
+        };
         let hour = 3_600_000;
         assert_eq!(kept.next(t, 1000), Next::Wait, "it never reported");
         for (state, next) in [
@@ -249,5 +285,28 @@ mod tests {
         (t.turn, t.status) = (1, Some(status("idle")));
         t.held = Some(HeldBlock { seq: 1, status: status("blocked") });
         assert_eq!(kept.next(t, 1000), Next::Wait, "a dialog may be up");
+    }
+
+    #[test]
+    fn only_getting_ready_forgets_what_a_person_typed_before() {
+        let mut r = Registry::default();
+        let id = r.create(NewTerminal { argv: vec!["x".into()], ..Default::default() }, 0).unwrap();
+        let t = r.terminals.get_mut(&id).unwrap();
+        t.kept_task = Some(KeptTask {
+            text: "go".into(),
+            from: None,
+            from_name: None,
+            kept_ms: 0,
+            last_turn: 0,
+            sending: false,
+            ready: false,
+            ready_at: None,
+        });
+        for (state, got_ready) in
+            [("blocked", false), ("idle", true), ("idle", false), ("blocked", false), ("done", true)]
+        {
+            t.status = Some(status(state));
+            assert_eq!(t.kept_task_got_ready(), got_ready, "{state}");
+        }
     }
 }

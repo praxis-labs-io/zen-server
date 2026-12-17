@@ -194,3 +194,12 @@ fn a_wait_on_a_helper_with_a_kept_task_lasts_until_that_task_is_done() {
         assert_eq!((&end["reason"], &end["status"]), (&json!("status"), &json!("done")), "{r}");
     }
 }
+
+#[test]
+fn a_helper_removed_at_its_exit_is_gone_once_its_run_answers_that_it_exited() {
+    let s = session(&[]);
+    let p = parent(&s);
+    let r = hc_in(&s, &p, &["run", "--bg", "--rm", "--task", "go", "--", "sh", "-c", "echo no; sleep 0.2; exit 3"]);
+    assert_eq!(r["first_message"]["sent"], false, "{r}");
+    assert_eq!(s.err(&["get", r["address"].as_str().unwrap()]).1["error"]["kind"], "not_found");
+}

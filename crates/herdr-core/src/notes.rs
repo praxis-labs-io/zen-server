@@ -23,9 +23,11 @@ pub enum Job {
     Settle(u32, u64),
 }
 
-/// What a typed note told a parent about its child `id`; `news`: its state news up to there, if it told any.
+/// What a typed note told a parent about its child `id`; `news`: its state news up to there, if it told any;
+/// `task`: what became of its kept first task.
 struct Told {
     id: u32,
+    task: bool,
     news: Option<u64>,
     working_again: Option<u64>,
 }
@@ -559,7 +561,12 @@ impl Core {
                     .iter()
                     .map(|(id, news)| {
                         let t = &st.reg.terminals[id];
-                        Told { id: *id, news: news.then_some(t.news), working_again: t.working_again }
+                        Told {
+                            id: *id,
+                            task: t.task_news,
+                            news: news.then_some(t.news),
+                            working_again: t.working_again,
+                        }
                     })
                     .collect();
                 let steps = vec![
@@ -581,9 +588,9 @@ impl Core {
         };
         let had_afar = !afar.is_empty();
         let mut st = self.lock();
-        for Told { id, news, working_again } in &told {
+        for Told { id, task, news, working_again } in &told {
             let Some(t) = st.reg.terminals.get_mut(id) else { continue };
-            t.task_news = false;
+            t.task_news &= !task;
             if let Some(news) = news {
                 t.noted = t.noted.max(*news);
                 if t.working_again == *working_again {

@@ -51,6 +51,10 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
             let first = core.first_task(id, quiet_ready, &text, caller.as_deref(), caller_name.as_deref()).await;
             drop(guard);
             core.wake_parent_of(id);
+            let ended = core.lock().reg.terminals.get(&id).is_some_and(|t| t.rm && !t.is_live());
+            if ended && timeout.is_none() {
+                has_seen(core, caller.as_deref(), id);
+            }
             Some(first)
         }
         None => None,
