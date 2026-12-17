@@ -26,7 +26,14 @@ pub(super) async fn terminal_wait(core: Ctx<'_>, p: WaitParams) -> Result<WaitRe
     let key = p.caller.clone().filter(|_| bare).map(|c| (c, id));
     let after_turn = key.as_ref().and_then(|k| core.lock().last_send.get(k).copied());
     let first_task = after_turn.is_none() && bare;
-    let spec = WaitSpec { output: p.output, timeout, after_turn, first_task, from_start: p.from_start };
+    let spec = WaitSpec {
+        output: p.output,
+        timeout,
+        after_turn,
+        first_task,
+        from_start: p.from_start,
+        any_message: p.any_message,
+    };
     let r = watched(core, p.caller.clone(), id, spec).await;
     if r.ended
         && let Some(k) = key
@@ -161,6 +168,7 @@ pub(super) async fn wait_children_everywhere(
         children: p.children,
         output: None,
         from_start: false,
+        any_message: p.any_message,
         timeout: p.timeout,
         caller: p.caller.clone(),
     };

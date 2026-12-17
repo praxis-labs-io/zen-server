@@ -26,6 +26,8 @@ pub struct WaitSpec {
     /// began: its screen and kept history, and the last 64 KiB it printed.
     /// Read under the lock that registers the watch, so no output falls between.
     pub from_start: bool,
+    /// Ends on a message to the waiter from anyone, not only from this terminal.
+    pub any_message: bool,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
@@ -37,7 +39,7 @@ pub struct WaitResult {
     /// or not_started (after a send: it did not start working; a plain wait
     /// still follows that send's turn); with
     /// `children`: children; message (the waited terminal messaged the waiter;
-    /// with `children`, or to a waiter that is Pi, anyone did); for each child in `children`: status, exit, or running (still
+    /// with `children` or `any_message`, anyone did); for each child in `children`: status, exit, or running (still
     /// working).
     pub reason: String,
     /// The exact word the program reported (current word on timeout or output).
@@ -85,12 +87,6 @@ impl Messages {
         let latest = self.0.iter().rposition(|m| m.read_after.is_none_or(|r| begun <= r))?;
         Some(std::mem::take(&mut self.0).swap_remove(latest).from)
     }
-}
-
-/// Whether this agent reads a message only once the command it runs has ended, by the name in its own status report.
-/// Pi 1.10.0 does, with no background mode, so a wait it runs would keep every message from it.
-fn reads_after_commands(t: &crate::terminals::Terminal) -> bool {
-    t.status.as_ref().is_some_and(|s| s.app == "pi")
 }
 
 /// Whether a status change from `prev` to `new` ends the wait.
@@ -190,7 +186,7 @@ impl Core {
 
     /// A message this terminal types into `waiter` while it works ends the wait
     /// too. One from anywhere else leaves it open and is read as input, unless
-    /// `waiter` would not read it before the wait ends (`reads_after_commands`).
+    /// `spec.any_message`.
     /// `waiter`: who waits, and since when.
     pub async fn wait(&self, id: u32, spec: WaitSpec, waiter: Option<(u32, Instant)>) -> WaitResult {
         let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
@@ -253,9 +249,8 @@ impl Core {
             changed.as_mut().enable();
             let messaged = waiter.and_then(|(w, begun)| {
                 let mut st = self.lock();
-                let any = st.reg.terminals.get(&w).is_some_and(reads_after_commands);
                 let messages = st.messages.get_mut(&w)?;
-                match any {
+                match spec.any_message {
                     true => messages.take_any(begun),
                     false => messages.take_from(&address, begun).then(|| Some(address.clone())),
                 }

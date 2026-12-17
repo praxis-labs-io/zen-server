@@ -2119,7 +2119,7 @@
             ]
           },
           "reason": {
-            "description": "status, exit (including program loss in a kept terminal), output, timeout,\nor not_started (after a send: it did not start working; a plain wait\nstill follows that send's turn); with\n`children`: children; message (the waited terminal messaged the waiter;\nwith `children`, or to a waiter that is Pi, anyone did); for each child in `children`: status, exit, or running (still\nworking).",
+            "description": "status, exit (including program loss in a kept terminal), output, timeout,\nor not_started (after a send: it did not start working; a plain wait\nstill follows that send's turn); with\n`children`: children; message (the waited terminal messaged the waiter;\nwith `children` or `any_message`, anyone did); for each child in `children`: status, exit, or running (still\nworking).",
             "type": "string"
           },
           "signal": {
@@ -3634,6 +3634,16 @@
       "name": "terminal.wait",
       "paramStructure": "by-name",
       "params": [
+        {
+          "description": "Also end when anyone messages you, not only this terminal (reason `message`).\n\nFor an agent that reads a message only once the command it runs has ended. A wait on a terminal\non another machine does not see messages to a caller here. A wait on `children` always ends on one.",
+          "name": "any_message",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Also end when anyone messages you, not only this terminal (reason `message`).\n\nFor an agent that reads a message only once the command it runs has ended. A wait on a terminal\non another machine does not see messages to a caller here. A wait on `children` always ends on one.",
+            "type": "boolean"
+          }
+        },
         {
           "description": "See `terminal.send`.",
           "name": "caller",

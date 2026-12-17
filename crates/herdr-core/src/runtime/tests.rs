@@ -346,6 +346,7 @@ async fn a_wait_leaves_nothing_registered_however_it_ends() {
         after_turn: None,
         first_task: false,
         from_start: false,
+        any_message: false,
     };
     let new = || crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() };
     let (done, quiet) = {
