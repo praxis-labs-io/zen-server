@@ -288,6 +288,8 @@ fn a_child_its_parent_interrupted_sends_no_exit_note_and_one_that_crashed_does()
     touch(&s, "crash");
     wait_until("crash note", || text(&s, &p).contains(&format!("parent-got:<hc>{crashed} exited (exit 3)")));
     assert!(!text(&s, &p).contains(&format!("<hc>{interrupted} ")), "{}", text(&s, &p));
+    let wait = hc_in(&s, &p, &["--json", "wait", "--children", "any", "--timeout", "5"]);
+    assert_eq!(wait["children"][0]["terminal"], interrupted.as_str(), "a wait still answers with it: {wait}");
 }
 
 #[test]

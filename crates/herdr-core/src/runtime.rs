@@ -94,7 +94,7 @@ pub struct State {
     pub killing: HashSet<u32>,
     /// Terminals their parent is ending as the caller: their exit is no news to it.
     pub ended_by_parent: HashSet<u32>,
-    /// Terminals their parent interrupted, and when: an exit that causes is no news to it.
+    /// Terminals their parent interrupted, and when, until they end or report that their turn stopped.
     pub interrupted_by_parent: HashMap<u32, Instant>,
     /// A person closed or quit these, and when: what their end records (`terminals::user_end`).
     pub ending_by_user: HashMap<u32, (crate::terminals::UserEnd, Instant)>,

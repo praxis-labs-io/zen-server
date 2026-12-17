@@ -67,9 +67,8 @@ impl Core {
             t.end_report_turn();
         } else {
             self.news(st, id);
-            if (by_parent || interrupted)
-                && let Some(t) = st.reg.terminals.get_mut(&id)
-            {
+            st.reg.terminals.get_mut(&id).expect("finished").interrupted = interrupted;
+            if by_parent && let Some(t) = st.reg.terminals.get_mut(&id) {
                 t.seen = t.news;
                 t.seen_ms = Some(now_ms());
             }

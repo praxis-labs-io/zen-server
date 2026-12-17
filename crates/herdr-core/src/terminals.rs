@@ -119,6 +119,9 @@ pub struct Terminal {
     pub(crate) queued_report_delivered: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) deferred_stop: bool,
+    /// Its parent's interrupt ended it: no note, though a wait still answers with the exit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) interrupted: bool,
     /// Lines it printed, at least: more than its history holds means some
     /// were dropped, so a read reaching back that far is not complete.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -379,6 +382,7 @@ impl Registry {
                 report_turn: 0,
                 queued_report_delivered: false,
                 deferred_stop: false,
+                interrupted: false,
                 scope: None,
                 resume: None,
                 printed: 0,
@@ -515,6 +519,7 @@ const PRIVATE: &[&str] = &[
     "told_parent",
     "queued_report_delivered",
     "deferred_stop",
+    "interrupted",
     "scope",
     "resume",
     "holder",

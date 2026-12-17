@@ -415,6 +415,9 @@ impl Core {
             );
         }
         if change.turn_ended {
+            if status.is_some() {
+                st.interrupted_by_parent.remove(&id);
+            }
             let state = status.map(|s| s.state);
             self.emit(st, "turn", id, serde_json::json!({"turn": turn, "state": state, "first_task": first_task}));
         }

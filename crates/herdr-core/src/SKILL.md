@@ -199,8 +199,8 @@ when you still want to `read` its output). `--no-notify` keeps its exit note
 out of your input when you wait for it anyway. Kill and remove helpers you
 started once you have their results: `hc kill <t>; hc rm <t>`. An exit you
 cause with `hc kill` is no news to `hc wait --children any`, even one already running.
-An exit your `hc interrupt` causes sends you no note; a program that survives it
-and ends later still does.
+An exit your `hc interrupt` causes sends you no note, though a wait still answers
+with it; a program that survives the interrupt and ends later still sends one.
 An exit note that says the user quit, closed or pressed keys in a program means
 a person ended it on purpose: don't start it again unless they ask.
 

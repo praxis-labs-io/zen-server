@@ -374,7 +374,7 @@ impl Core {
         st.reg
             .terminals
             .values()
-            .filter(|t| t.parent.as_deref() == Some(address.as_str()) && t.notify)
+            .filter(|t| t.parent.as_deref() == Some(address.as_str()) && t.notify && !t.interrupted)
             .filter(|t| t.news > t.seen.max(t.noted) || t.working_again.is_some())
             .filter(|t| {
                 !t.deferred_stop

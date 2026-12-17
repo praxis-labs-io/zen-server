@@ -370,6 +370,8 @@ pub enum Step {
     MarkTask,
     FirstTask(Vec<u8>),
     Write(Vec<u8>),
+    /// A parent's stop key for its child.
+    ParentInterrupt(Vec<u8>),
     Pause(Duration),
     EndDraft(Vec<u8>),
     /// Sets the person's draft aside; the agent puts it back, so it still counts.
@@ -534,6 +536,13 @@ impl Core {
                         st.link(id).expect("delivery link").input(id, &bytes);
                         self.save(&st);
                         self.changed.notify_waiters();
+                    }
+                }
+                Step::ParentInterrupt(bytes) => {
+                    let mut st = self.lock();
+                    if st.link(id).is_some() {
+                        st.interrupted_by_parent.insert(id, std::time::Instant::now());
+                        st.link(id).expect("delivery link").input(id, &bytes);
                     }
                 }
                 Step::Write(bytes) | Step::EndDraft(bytes) | Step::SetAside(bytes) => {
@@ -703,7 +712,12 @@ impl Core {
     }
 
     /// Esc for programs that report status, else ctrl+c; then watch what happens.
-    pub async fn interrupt(&self, id: u32, timeout: Duration) -> Result<(Interrupted, String), RpcError> {
+    pub async fn interrupt(
+        &self,
+        id: u32,
+        timeout: Duration,
+        caller: Option<&str>,
+    ) -> Result<(Interrupted, String), RpcError> {
         let (reported, pid) = {
             let st = self.lock();
             let t = st.reg.terminals.get(&id).ok_or_else(|| RpcError::new("not_found", "terminal removed", ""))?;
@@ -717,7 +731,8 @@ impl Core {
                 let key = t.stop.clone().unwrap_or_else(|| default.into());
                 let screen = st.screens.get(&id).expect("live terminal has a screen");
                 let bytes = crate::keys::encode(screen, &key)?;
-                Ok((key, vec![Step::Write(bytes)]))
+                let by_parent = caller.is_some() && t.parent.as_deref() == caller;
+                Ok((key, vec![if by_parent { Step::ParentInterrupt(bytes) } else { Step::Write(bytes) }]))
             })
             .await?;
         let live = |st: &State| st.reg.terminals.get(&id).is_some_and(|t| t.is_live());

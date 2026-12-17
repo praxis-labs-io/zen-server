@@ -279,11 +279,34 @@ async fn a_parents_interrupt_hides_only_the_exit_it_caused() {
             *at -= Duration::from_secs(ago);
         }
         let t = end(&core, child, "terminal.get", json!({}), async { exit }).await;
-        assert_eq!(t.seen == t.news, quiet, "{who}, {ago} s before {:?} {:?}", t.exit_code, t.signal);
+        let told = core.unseen(&core.lock(), t.parent.as_deref().unwrap()).contains(&child);
+        assert_eq!(told, !quiet, "{who}, {ago} s before {:?} {:?}", t.exit_code, t.signal);
+        assert!(t.news > t.seen.max(t.noted), "a wait still answers with it");
         assert!(core.lock().interrupted_by_parent.is_empty());
         drop(core);
         crate::runtime::tests::remove_root(&root);
     }
+}
+
+#[tokio::test]
+async fn an_agent_that_stopped_its_turn_survived_its_parents_interrupt() {
+    let (core, root, child) = parent_and_child();
+    let parent = core.lock().reg.terminals[&child].parent.clone();
+    let report = |state: &str| {
+        let mut st = core.lock();
+        let held = crate::status::HeldBlock { seq: 0, status: status(state, None).unwrap() };
+        let change = crate::status::apply_held(st.reg.terminals.get_mut(&child).unwrap(), held);
+        core.status_changed(&mut st, child, change);
+    };
+    report("working");
+    let params = json!({"terminal": crate::terminals::address(child), "timeout": 0, "caller": parent});
+    call(&core, "terminal.interrupt", params).await;
+    report("idle");
+    let crash = async { Exit { code: Some(1), signal: None } };
+    let t = end(&core, child, "terminal.get", json!({}), crash).await;
+    assert!(core.unseen(&core.lock(), t.parent.as_deref().unwrap()).contains(&child), "its crash is news");
+    drop(core);
+    crate::runtime::tests::remove_root(&root);
 }
 
 #[tokio::test]
