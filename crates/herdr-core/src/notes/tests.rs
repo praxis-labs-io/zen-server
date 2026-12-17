@@ -253,6 +253,40 @@ async fn a_person_closing_a_child_tells_its_parent_and_its_parent_closing_it_tel
 }
 
 #[tokio::test]
+async fn a_parents_interrupt_hides_only_the_exit_it_caused() {
+    let ctrl_c = Exit { code: None, signal: Some(2) };
+    let crash = Exit { code: Some(1), signal: None };
+    for (who, ago, exit, quiet) in [
+        ("parent", 0, ctrl_c, true),
+        ("parent", 1, crash, true),
+        ("parent", 5, Exit { code: Some(130), signal: None }, true),
+        ("parent", 5, crash, false),
+        ("parent", 60, ctrl_c, false),
+        ("another", 0, ctrl_c, false),
+        ("nobody", 0, ctrl_c, false),
+    ] {
+        let (core, root, child) = parent_and_child();
+        let parent = core.lock().reg.terminals[&child].parent.clone();
+        let caller = match who {
+            "parent" => parent,
+            "another" => Some("t99".into()),
+            _ => None,
+        };
+        core.lock().reg.terminals.get_mut(&child).unwrap().reported = true;
+        let params = json!({"terminal": crate::terminals::address(child), "timeout": 0, "caller": caller});
+        call(&core, "terminal.interrupt", params).await;
+        if let Some(at) = core.lock().interrupted_by_parent.get_mut(&child) {
+            *at -= Duration::from_secs(ago);
+        }
+        let t = end(&core, child, "terminal.get", json!({}), async { exit }).await;
+        assert_eq!(t.seen == t.news, quiet, "{who}, {ago} s before {:?} {:?}", t.exit_code, t.signal);
+        assert!(core.lock().interrupted_by_parent.is_empty());
+        drop(core);
+        crate::runtime::tests::remove_root(&root);
+    }
+}
+
+#[tokio::test]
 async fn a_holder_lost_during_a_persons_close_is_not_the_user_closing_it() {
     let (core, root, child) = parent_and_child();
     let params = json!({"terminal": crate::terminals::address(child), "by_user": true});

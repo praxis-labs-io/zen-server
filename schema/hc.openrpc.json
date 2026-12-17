@@ -3847,6 +3847,18 @@
       "paramStructure": "by-name",
       "params": [
         {
+          "description": "Who interrupts it: a parent gets no note of the exit its interrupt causes.",
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "description": "Who interrupts it: a parent gets no note of the exit its interrupt causes.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
           "description": "The terminal: `t7`, a name, or `machine/t7`.",
           "name": "terminal",
           "required": true,

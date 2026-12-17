@@ -406,7 +406,7 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             Out { json: r, human: "keys sent".into() }
         }
         Cmd::Interrupt(mut p) => {
-            p.terminal = pick(p.terminal)?;
+            (p.terminal, p.caller) = (pick(p.terminal)?, Some(caller()));
             let r = call("terminal.interrupt", to(&p))?;
             let human = format!("sent {}: {}", r["key"].as_str().unwrap_or("?"), r["outcome"].as_str().unwrap_or("?"));
             Out { json: r, human }

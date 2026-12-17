@@ -199,6 +199,13 @@ pub fn user_end(
     pending.or(keys.then_some(UserEnd::Keys))
 }
 
+/// Whether an exit `since` after an interrupt is that interrupt's doing: one that names it (SIGINT, or a
+/// shell's 130) within `QUIT_WINDOW`, since programs clean up first, else any within `KEYS_WINDOW`.
+pub fn ended_by_interrupt(since: std::time::Duration, exit: &crate::holder_proto::Exit) -> bool {
+    let names_it = exit.signal == Some(2) || exit.code == Some(130);
+    since <= if names_it { QUIT_WINDOW } else { KEYS_WINDOW }
+}
+
 /// A terminal's hold on idle sleep.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
 pub struct Awake {

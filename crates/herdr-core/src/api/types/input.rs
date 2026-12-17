@@ -138,6 +138,9 @@ pub struct InterruptParams {
     /// The terminal: `t7`, a name, or `machine/t7`.
     #[arg(default_value = "", hide_default_value = true)]
     pub terminal: String,
+    /// Who interrupts it: a parent gets no note of the exit its interrupt causes.
+    #[arg(skip)]
+    pub caller: Option<String>,
     /// Seconds to watch for an effect (default 10).
     #[arg(long, value_parser = cli_seconds)]
     pub timeout: Option<f64>,

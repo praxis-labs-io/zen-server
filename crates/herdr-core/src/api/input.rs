@@ -195,7 +195,18 @@ pub(super) async fn terminal_interrupt(core: Ctx<'_>, p: InterruptParams) -> Res
     use crate::input::Interrupted;
     let timeout = seconds(p.timeout)?.unwrap_or(Duration::from_secs(10));
     let id = resolve(core, &p.terminal)?;
-    let (outcome, key) = core.interrupt(id, timeout).await?;
+    {
+        let mut st = core.lock();
+        let parent = st.reg.terminals.get(&id).and_then(|t| t.parent.as_deref());
+        if p.caller.is_some() && parent == p.caller.as_deref() {
+            st.interrupted_by_parent.insert(id, std::time::Instant::now());
+        }
+    }
+    let interrupted = core.interrupt(id, timeout).await;
+    if interrupted.is_err() {
+        core.lock().interrupted_by_parent.remove(&id);
+    }
+    let (outcome, key) = interrupted?;
     let outcome = match outcome {
         Interrupted::Stopped => "stopped",
         Interrupted::Exited => "exited",
