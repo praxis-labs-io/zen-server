@@ -24,7 +24,8 @@ pub enum MarkAt {
     Row(u32),
     /// Its row left the history, or the screen was reset.
     Gone,
-    /// It is on the screen that isn't showing: primary or alternate.
+    /// No row to read from: it is on the screen that isn't showing, or on the
+    /// alternate screen, whose program redraws any row in place.
     Aside,
 }
 
@@ -41,7 +42,7 @@ impl Terminal {
     }
 
     pub fn mark_at(&self, mark: &Mark) -> MarkAt {
-        if mark.alt != self.alt_screen() {
+        if mark.alt || self.alt_screen() {
             return MarkAt::Aside;
         }
         let mut at = ffi::Coord { x: 0, y: 0 };

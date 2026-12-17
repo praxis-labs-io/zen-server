@@ -1141,7 +1141,7 @@
             "type": "string"
           },
           "truncated": {
-            "description": "With `since`: the start scrolled out of history (read from the oldest\nrow kept), or is on the screen not showing (read the screen showing).",
+            "description": "With `since`: the start scrolled out of history (read from the oldest\nrow kept), or a full-screen app shows or took it (read the screen showing).",
             "type": [
               "boolean",
               "null"
@@ -3145,7 +3145,7 @@
           }
         },
         {
-          "description": "`task`: from the row the last task or send went in on, to the end.",
+          "description": "`task`: from the row the last task or send went in on, to the end. A\nfull-screen app redraws its rows in place: the screen showing.",
           "name": "since",
           "required": false,
           "schema": {
@@ -3157,7 +3157,7 @@
                 "type": "null"
               }
             ],
-            "description": "`task`: from the row the last task or send went in on, to the end."
+            "description": "`task`: from the row the last task or send went in on, to the end. A\nfull-screen app redraws its rows in place: the screen showing."
           }
         },
         {
