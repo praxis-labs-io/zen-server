@@ -5,7 +5,7 @@ use crate::events::{Filter, Sink};
 use crate::runtime::Core;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Output kept for `output` matching.
 const SEEN_MAX: usize = 64 * 1024;
@@ -15,7 +15,8 @@ pub struct WaitSpec {
     /// only blocked, error or exit end it otherwise.
     pub output: Option<String>,
     pub timeout: Duration,
-    /// End at once if this turn already ended (a wait right after a send).
+    /// End at once if this turn already ended (a wait right after a send),
+    /// unless a later turn is working: then that one's end is the answer.
     pub after_turn: Option<u64>,
     /// While the terminal's launch task is pending as the wait registers, ends when that task is done, as the
     /// children modes judge it, not on its startup words. Each status or turn event says whether the task was
@@ -35,8 +36,8 @@ pub struct WaitResult {
     /// status, exit (including program loss in a kept terminal), output, timeout,
     /// or not_started (after a send: it did not start working; a plain wait
     /// still follows that send's turn); with
-    /// `children`: children; message (someone messaged the waiter, any
-    /// wait); for each child in `children`: status, exit, or running (still
+    /// `children`: children; message (the waited terminal messaged the waiter;
+    /// with `children`, anyone did); for each child in `children`: status, exit, or running (still
     /// working).
     pub reason: String,
     /// The exact word the program reported (current word on timeout or output).
@@ -53,6 +54,37 @@ pub struct WaitResult {
     /// null when a person sent it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+}
+
+/// Messages typed into a terminal while it worked, until one of its waits answers for them.
+#[derive(Default)]
+pub struct Messages(Vec<Message>);
+
+struct Message {
+    from: Option<String>,
+    /// When it arrived during a wait: the waiter reads it before its next wait, so only waits begun by then answer.
+    read_after: Option<Instant>,
+}
+
+impl Messages {
+    /// A message arrives; `waiting`: while a wait of this terminal's runs.
+    pub fn arrive(&mut self, from: Option<String>, at: Instant, waiting: bool) {
+        self.0.retain(|m| m.from != from && (waiting || m.read_after.is_none()));
+        self.0.push(Message { from, read_after: waiting.then_some(at) });
+    }
+
+    /// Takes a message from `from` that a wait begun at `begun` answers for; false when there is none.
+    fn take_from(&mut self, from: &str, begun: Instant) -> bool {
+        let found =
+            self.0.iter().position(|m| m.from.as_deref() == Some(from) && m.read_after.is_none_or(|r| begun <= r));
+        found.map(|at| self.0.remove(at)).is_some()
+    }
+
+    /// Takes every message: the sender of the latest that a wait begun at `begun` answers for.
+    pub fn take_any(&mut self, begun: Instant) -> Option<Option<String>> {
+        let latest = self.0.iter().rposition(|m| m.read_after.is_none_or(|r| begun <= r))?;
+        Some(std::mem::take(&mut self.0).swap_remove(latest).from)
+    }
 }
 
 /// Whether a status change from `prev` to `new` ends the wait.
@@ -150,16 +182,18 @@ impl Core {
         }
     }
 
-    /// A message typed into `waiter` while it works ends the wait too: it
-    /// sits in the waiter's queue until this returns.
-    pub async fn wait(&self, id: u32, spec: WaitSpec, waiter: Option<u32>) -> WaitResult {
+    /// A message this terminal types into `waiter` while it works ends the wait
+    /// too. One from anywhere else leaves it open and is read as input.
+    /// `waiter`: who waits, and since when.
+    pub async fn wait(&self, id: u32, spec: WaitSpec, waiter: Option<(u32, Instant)>) -> WaitResult {
         let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
         let (out_tx, mut output) = tokio::sync::mpsc::unbounded_channel();
+        let address = crate::terminals::address(id);
         let (start, mut seen) = {
             let mut st = self.lock();
             self.subscribe(
                 &mut st,
-                Filter { terminal: Some(crate::terminals::address(id)), ..Default::default() },
+                Filter { terminal: Some(address.clone()), ..Default::default() },
                 Sink::Waiter(tx.clone()),
             );
             if spec.output.is_some() {
@@ -182,9 +216,6 @@ impl Core {
             return result(true, "exit", None);
         };
         let first_task = spec.first_task && start.first_task_turn.is_some();
-        if spec.after_turn.is_some_and(|k| start.turn > k) {
-            return result(true, "status", None);
-        }
         if spec.output.as_deref().is_some_and(|needle| seen.contains(needle)) {
             return result(true, "output", None);
         }
@@ -192,6 +223,9 @@ impl Core {
         // is working until it exits. Not after a send whose turn hasn't started:
         // idle then is the old turn's word.
         let now = start.status.as_ref().map(|s| s.state.as_str());
+        if spec.after_turn.is_some_and(|k| start.turn > k) && now != Some("working") {
+            return result(true, "status", None);
+        }
         let pending = (spec.after_turn.is_some() && !stuck(now)) || first_task;
         let already =
             if spec.output.is_some() { stuck(now) } else { start.reported && !pending && ends(Some("working"), now) };
@@ -210,8 +244,11 @@ impl Core {
             let changed = self.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            if let Some(from) = waiter.and_then(|w| self.lock().messages.remove(&w)) {
-                return WaitResult { from, ..result(false, "message", None) };
+            let messaged = waiter.is_some_and(|(w, begun)| {
+                self.lock().messages.get_mut(&w).is_some_and(|messages| messages.take_from(&address, begun))
+            });
+            if messaged {
+                return WaitResult { from: Some(address), ..result(false, "message", None) };
             }
             tokio::select! {
                 _ = changed, if waiter.is_some() => {}
@@ -281,6 +318,31 @@ mod tests {
         assert!(!ends(Some("idle"), Some("idle")), "a repeated word is no change");
         assert!(!ends(Some("idle"), Some("working")));
         assert!(ends(Some("idle"), Some("done")));
+    }
+
+    #[test]
+    fn a_wait_on_one_terminal_takes_only_its_message() {
+        let (t0, t1) = (Instant::now(), Instant::now() + Duration::from_secs(1));
+        let mut messages = Messages::default();
+        messages.arrive(Some("t2".into()), t1, true);
+        messages.arrive(Some("t3".into()), t1, true);
+        messages.arrive(None, t1, true);
+        assert!(!messages.take_from("t4", t0));
+        assert!(messages.take_from("t2", t0), "a later message from another terminal does not hide it");
+        assert!(!messages.take_from("t2", t0), "each message wakes one wait");
+    }
+
+    #[test]
+    fn a_message_read_during_one_wait_does_not_end_the_next() {
+        let at = |secs| Instant::now() + Duration::from_secs(secs);
+        let (first, arrived, next) = (at(0), at(1), at(2));
+        let mut messages = Messages::default();
+        messages.arrive(Some("t2".into()), arrived, true);
+        assert!(!messages.take_from("t2", next) && messages.take_any(next).is_none());
+        assert_eq!(messages.take_any(first), Some(Some("t2".into())), "a wait open when it arrived");
+
+        messages.arrive(Some("t2".into()), arrived, false);
+        assert!(messages.take_from("t2", next), "typed between two waits: the next one on its sender answers");
     }
 
     #[test]

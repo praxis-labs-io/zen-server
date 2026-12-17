@@ -395,30 +395,40 @@ fn wait_for_any_child_also_wakes_when_someone_messages_you() {
 }
 
 #[test]
-fn every_wait_wakes_when_someone_messages_the_waiter() {
+fn a_wait_on_one_terminal_wakes_for_its_message_and_stays_open_for_anyone_elses() {
     let s = session();
-    let p = run(&s, &[], "r state=working; sleep 100");
+    let p = run(&s, &[], "stty -echo; r state=working; while read -r l; do echo \"parent-got:$l\"; done");
     let kid = run(&s, &["--parent", &p], "r state=working; sleep 100");
-    wait_until("working", || get(&s, &kid)["status"]["state"] == "working" && get(&s, &p)["reported"] == true);
-
-    // The child keeps working but reports in: the parent can't read it until its wait ends.
-    let one = {
+    let build = run(&s, &["--parent", &p], "r state=working; w built; exit 3");
+    wait_until("working", || [&p, &kid, &build].iter().all(|t| get(&s, t)["status"]["state"] == "working"));
+    let wait = |t: &str, timeout: &str| {
         let mut cmd = s.cmd();
-        cmd.env("HC_TERMINAL_ID", &p).args(["wait", &kid, "--timeout", "10"]);
+        cmd.env("HC_TERMINAL_ID", &p).args(["wait", t, "--timeout", timeout]);
         std::thread::spawn(move || serde_json::from_slice::<Value>(&cmd.output().unwrap().stdout).unwrap())
     };
-    std::thread::sleep(Duration::from_millis(300));
+
+    let one = wait(&kid, "10");
     hc_in(&s, &kid, &["send", &p, "picked option a, continuing"]);
     let r = one.join().unwrap();
     assert_eq!((r["reason"].as_str(), r["from"].as_str()), (Some("message"), Some(kid.as_str())), "{r}");
     assert_eq!((r["ended"].as_bool(), r["status"].as_str()), (Some(false), Some("working")), "it still runs: {r}");
 
-    let all = wait_children(&s, &p, "all");
+    let other = wait(&build, "10");
     std::thread::sleep(Duration::from_millis(300));
+    hc_in(&s, &kid, &["send", &p, "unrelated news"]);
+    wait_until("the message arrives during the wait", || text(&s, &p).contains("unrelated news"));
+    touch(&s, "built");
+    let r = other.join().unwrap();
+    assert_eq!((r["reason"].as_str(), r["exit_code"].as_i64()), (Some("exit"), Some(3)), "{r}");
+    let r = wait(&kid, "0.5").join().unwrap();
+    assert_eq!(r["reason"], "timeout", "the parent read it once the wait on the build was over: {r}");
+
+    let all = wait_children(&s, &p, "all");
     hc_in(&s, &kid, &["send", &p, "still going"]);
     let r = all.join().unwrap();
     assert_eq!((r["reason"].as_str(), r["from"].as_str()), (Some("message"), Some(kid.as_str())), "{r}");
-    assert_eq!(r["children"][0]["reason"], "running", "{r}");
+    let children = r["children"].as_array().unwrap();
+    assert!(children.iter().any(|c| c["terminal"] == kid.as_str() && c["reason"] == "running"), "{r}");
 }
 
 #[test]

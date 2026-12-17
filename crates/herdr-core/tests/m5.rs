@@ -160,20 +160,26 @@ fn a_wait_after_send_catches_the_turn_even_if_it_already_ended() {
 }
 
 #[test]
-fn a_retry_after_a_timeout_still_waits_for_the_sent_turn() {
+fn a_wait_during_a_turn_after_the_sent_one_stays_open_until_that_turn_ends() {
     let s = session();
     let t = agent(
         &s,
-        "stty -echo; r state=idle; read -r l; r state=working; w a; r state=done; r state=working; sleep 100",
+        "stty -echo; r state=idle; read -r l; r state=working; w a; r state=done; r state=working; w b; r state=done; sleep 100",
     );
     wait_until("idle", || state(&s, &t) == "idle");
     s.json(&["send", &t, "task"]);
-    let r = s.json(&["wait", &t, "--timeout", "0.05"]);
-    assert_eq!(r["reason"], "timeout");
+    assert_eq!(s.json(&["wait", &t, "--timeout", "0.05"])["reason"], "timeout");
     touch(&s, "a"); // the sent turn ends, and new work starts
     wait_until("next turn", || s.json(&["get", &t])["turn"] == 1 && state(&s, &t) == "working");
-    let r = s.json(&["wait", &t, "--timeout", "2"]);
-    assert_eq!((r["ended"].as_bool(), r["turn"].as_u64()), (Some(true), Some(1)), "{r}");
+    let r = s.json(&["wait", &t, "--timeout", "0.5"]);
+    assert_eq!((r["reason"].as_str(), r["status"].as_str()), (Some("timeout"), Some("working")), "{r}");
+    touch(&s, "b");
+    let r = s.json(&["wait", &t, "--timeout", "10"]);
+    assert_eq!(
+        (r["reason"].as_str(), r["status"].as_str(), r["turn"].as_u64()),
+        (Some("status"), Some("done"), Some(2)),
+        "{r}"
+    );
 }
 
 #[test]

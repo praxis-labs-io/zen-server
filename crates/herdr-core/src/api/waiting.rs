@@ -73,11 +73,11 @@ pub(super) async fn watched(core: &Arc<Core>, caller: Option<String>, id: u32, s
 /// exit it reports never becomes a note too).
 pub(super) async fn watch(core: &Arc<Core>, caller: Option<String>, id: u32, spec: WaitSpec) -> WaitResult {
     let key = caller.clone().map(|c| (c, id));
+    let waiter = caller.as_deref().and_then(crate::terminals::parse_id).map(|id| (id, std::time::Instant::now()));
     if let Some(key) = &key {
         *core.lock().waiting.entry(key.clone()).or_default() += 1;
     }
     let guard = Watching { core: core.clone(), key };
-    let waiter = caller.as_deref().and_then(crate::terminals::parse_id);
     let result = core.wait(id, spec, waiter).await;
     core.saw(caller.as_deref(), id);
     drop(guard);
@@ -238,6 +238,7 @@ pub(super) async fn wait_children(
             && !t.program_lost()
             && (!t.reported || t.first_task_turn.is_some() || t.status.as_ref().is_some_and(|s| s.state == "working"))
     };
+    let begun = std::time::Instant::now();
     // While the caller waits on them, it needs no notes about them.
     let (start, _watching): (std::collections::HashMap<u32, u64>, Vec<Watching>) = {
         let mut st = core.lock();
@@ -265,7 +266,7 @@ pub(super) async fn wait_children(
         changed.as_mut().enable();
         let (kids, message) = {
             let mut st = core.lock();
-            (kids_of(&st), parent.filter(|_| listen).and_then(|id| st.messages.remove(&id)))
+            (kids_of(&st), parent.filter(|_| listen).and_then(|id| st.messages.get_mut(&id)?.take_any(begun)))
         };
         let ready: Option<Vec<&Terminal>> = match any {
             true => {

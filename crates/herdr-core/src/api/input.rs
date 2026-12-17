@@ -171,7 +171,9 @@ fn delivered(core: &Core, p: &SendParams, id: u32, sent: &crate::input::Sent) {
             .map(|t| t.address.clone());
         let from =
             from.or_else(|| p.caller.as_deref().filter(|c| c.contains('/')).map(|c| crate::remote::peer_named(&st, c)));
-        st.messages.insert(id, from);
+        let waiter = crate::terminals::address(id);
+        let waiting = st.waiting.keys().any(|(caller, _)| *caller == waiter);
+        st.messages.entry(id).or_default().arrive(from, std::time::Instant::now(), waiting);
         drop(st);
         core.changed.notify_waiters();
     }
