@@ -105,7 +105,8 @@ ready), `hc wait --children` (your helpers). To start a server and wait for
 its ready line, use `hc run --output X <program>`: it also sees X printed
 before its wait began, where a separate `hc wait --output` would miss it. Wait can return before all
 children finish:
-- `reason: message`: the message arrives as your next input, possibly late;
+- `reason: message`: with `--children`, anyone messaged you; on one terminal,
+  that terminal did. The message arrives as your next input, possibly late;
   it is not output to fetch with `hc read`. Process it and wait again if needed.
 - `reason: timeout` (default 180 seconds): a check-in, not failure; wait again.
 - A child with a sent launch task counts as working until its turn advances
@@ -117,7 +118,13 @@ children finish:
   a repeated done, or done followed by idle while core was absent, may leave
   the task pending until another root report or exit.
 - `not_started` from `send --wait`: it hasn't begun; read before deciding.
-- `hc wait <t>` waits for just that terminal. Plain programs have no agent
+- `hc wait <t>` waits for just that terminal. A message from anyone else leaves
+  it open and reaches you as input. If your shell tool holds your input until a
+  command ends, wait with `--children any`, which any message ends. Run one
+  wait per command: a message that arrives during a wait does not end a later one.
+- `hc wait <t>` while `<t>` works on a turn after the one you sent waits for
+  that later turn to end.
+- Plain programs have no agent
   status, so it normally waits for exit. `hc read <t>` gets output afterward.
 
 Sends and parent notes wait for an unfinished draft, up to 60 seconds since

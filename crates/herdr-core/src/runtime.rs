@@ -76,9 +76,8 @@ pub struct State {
     pub last_send: HashMap<(String, u32), u64>,
     /// Waits in progress by (caller, terminal): a parent waiting needs no note.
     pub waiting: HashMap<(String, u32), usize>,
-    /// A message was typed into this agent while it worked (so it sits in its
-    /// queue) and no wait of its has returned since: who sent it.
-    pub messages: HashMap<u32, Option<String>>,
+    /// Messages typed into each agent while it worked, for its waits to answer.
+    pub messages: HashMap<u32, crate::wait::Messages>,
     /// Parents with a note delivery running.
     pub note_tasks: HashSet<u32>,
     /// When each terminal last printed anything, and how many times.

@@ -61,7 +61,7 @@ enum Cmd {
     Keep(crate::api::KeepParams),
     /// Paste text into a terminal and press Enter (waits for a person's unfinished draft).
     Send(SendParams),
-    /// Wait for your children (--children any) or one terminal; a message to you also ends it.
+    /// Wait for your children (--children any) or one terminal, whose message to you also ends it.
     Wait(WaitParams),
     /// Press named keys (enter, esc, up, ctrl+c, alt+x, f5, a...).
     Keys(KeysParams),

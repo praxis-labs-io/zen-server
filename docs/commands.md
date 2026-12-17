@@ -641,7 +641,7 @@ Options:
 ## hc wait
 
 ```text
-Wait for your children (--children any) or one terminal; a message to you also ends it
+Wait for your children (--children any) or one terminal, whose message to you also ends it
 
 Usage: hc wait [OPTIONS] [TERMINAL]
 

@@ -2108,7 +2108,7 @@
             ]
           },
           "reason": {
-            "description": "status, exit (including program loss in a kept terminal), output, timeout,\nor not_started (after a send: it did not start working; a plain wait\nstill follows that send's turn); with\n`children`: children; message (someone messaged the waiter, any\nwait); for each child in `children`: status, exit, or running (still\nworking).",
+            "description": "status, exit (including program loss in a kept terminal), output, timeout,\nor not_started (after a send: it did not start working; a plain wait\nstill follows that send's turn); with\n`children`: children; message (the waited terminal messaged the waiter;\nwith `children`, anyone did); for each child in `children`: status, exit, or running (still\nworking).",
             "type": "string"
           },
           "signal": {
@@ -3575,7 +3575,7 @@
       }
     },
     {
-      "description": "Wait until the program is not working (any word but working, or it exited/was lost); already not working returns at once. A program that never reported status is working until it exits. After a send from the same caller, waits for the turn that send started. A message to the caller also ends it: ended false, reason message, from = sender. A timeout is a check-in: ended false, current status.",
+      "description": "Wait until the program is not working (any word but working, or it exited/was lost); already not working returns at once. A program that never reported status is working until it exits. After a send from the same caller, waits for the turn that send started. A message from that terminal to the caller also ends it: ended false, reason message; one from anyone else leaves it open. With children, a message from anyone ends it, from = sender. A timeout is a check-in: ended false, current status.",
       "errors": [
         {
           "code": -32000,
