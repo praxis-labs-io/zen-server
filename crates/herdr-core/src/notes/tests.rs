@@ -279,7 +279,7 @@ async fn a_parents_interrupt_hides_only_the_exit_it_caused() {
             *at -= Duration::from_secs(ago);
         }
         let t = end(&core, child, "terminal.get", json!({}), async { exit }).await;
-        let told = core.unseen(&core.lock(), t.parent.as_deref().unwrap()).contains(&child);
+        let told = core.unseen(&core.lock(), t.parent.as_deref().unwrap()).contains(&(child, true));
         assert_eq!(told, !quiet, "{who}, {ago} s before {:?} {:?}", t.exit_code, t.signal);
         assert!(t.news > t.seen.max(t.noted), "a wait still answers with it");
         assert!(core.lock().interrupted_by_parent.is_empty());
@@ -304,7 +304,7 @@ async fn an_agent_that_stopped_its_turn_survived_its_parents_interrupt() {
     report("idle");
     let crash = async { Exit { code: Some(1), signal: None } };
     let t = end(&core, child, "terminal.get", json!({}), crash).await;
-    assert!(core.unseen(&core.lock(), t.parent.as_deref().unwrap()).contains(&child), "its crash is news");
+    assert!(core.unseen(&core.lock(), t.parent.as_deref().unwrap()).contains(&(child, true)), "its crash is news");
     drop(core);
     crate::runtime::tests::remove_root(&root);
 }
@@ -491,4 +491,29 @@ fn a_kept_parent_without_a_program_takes_no_note_until_it_has_one() {
     assert!(!can_take_note(t));
     t.reported = true;
     assert!(can_take_note(t), "its new program reported");
+}
+
+#[test]
+fn a_kept_first_tasks_note_says_it_went_in_or_why_it_was_dropped() {
+    let mut r = Registry::default();
+    let id =
+        r.create(NewTerminal { name: Some("review".into()), argv: vec!["x".into()], ..Default::default() }, 0).unwrap();
+    let t = r.terminals.get_mut(&id).unwrap();
+    let zen = |text: &str| format!("<zen from=\"t1 review\" reply=\"zen pane send --pane t1 --enter\">{text}</zen>");
+    let first = |sent: bool| {
+        let reason = (!sent).then_some("it was not ready in time");
+        serde_json::from_value(json!({ "sent": sent, "reason": reason })).unwrap()
+    };
+    t.first_message = Some(first(true));
+    assert_eq!(
+        task_note(Cli::Zen, t, "t1"),
+        zen("review was ready and got its first task; wait on it with zen wait t1")
+    );
+    assert_eq!(task_note(Cli::Hc, t, "t1"), "<hc>t1 review was ready and got its first task. Wait: hc wait t1</hc>");
+    t.first_message = Some(first(false));
+    let dropped = "review did not get its first task: it was not ready in time; read it with zen pane read --pane t1";
+    assert_eq!(task_note(Cli::Zen, t, "t1"), zen(dropped));
+    r.finish(id, Some(1), None, "exited", 1);
+    let exited = "review exited with code 1 before it got its first task, last lines:\nDo you trust this folder?";
+    assert_eq!(note(Cli::Zen, &r.terminals[&id], "t1", &["Do you trust this folder?".into()]), zen(exited));
 }

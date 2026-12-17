@@ -10,6 +10,7 @@ pub mod config;
 pub mod events;
 pub mod exec;
 pub mod files;
+pub mod first_task;
 pub mod foreground;
 pub mod forward;
 pub mod hints;

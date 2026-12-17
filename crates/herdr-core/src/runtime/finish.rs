@@ -29,11 +29,13 @@ impl Core {
         } else {
             reason
         };
+        let mut kept_task = false;
         if let Some(t) = st.reg.terminals.get_mut(&id) {
             if let Some(resume) = &mut t.resume {
                 crate::resume::remove_launch(&self.paths.state, resume.launch.take().as_deref());
             }
             t.first_task_turn = None;
+            kept_task = t.forget_kept_task("it exited before it was ready");
             let change = crate::status::reset(t);
             self.status_changed(st, id, change);
         }
@@ -65,6 +67,10 @@ impl Core {
             t.told_parent = false;
             t.deferred_stop = false;
             t.end_report_turn();
+            if kept_task {
+                t.task_news = true;
+                self.wake_parent(t);
+            }
         } else {
             self.news(st, id);
             st.reg.terminals.get_mut(&id).expect("finished").interrupted = interrupted;

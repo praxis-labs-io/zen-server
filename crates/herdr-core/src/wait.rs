@@ -26,6 +26,8 @@ pub struct WaitSpec {
     /// began: its screen and kept history, and the last 64 KiB it printed.
     /// Read under the lock that registers the watch, so no output falls between.
     pub from_start: bool,
+    /// Ends on a message to the waiter from anyone, not only from this terminal.
+    pub any_message: bool,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
@@ -37,7 +39,7 @@ pub struct WaitResult {
     /// or not_started (after a send: it did not start working; a plain wait
     /// still follows that send's turn); with
     /// `children`: children; message (the waited terminal messaged the waiter;
-    /// with `children`, anyone did); for each child in `children`: status, exit, or running (still
+    /// with `children` or `any_message`, anyone did); for each child in `children`: status, exit, or running (still
     /// working).
     pub reason: String,
     /// The exact word the program reported (current word on timeout or output).
@@ -183,7 +185,8 @@ impl Core {
     }
 
     /// A message this terminal types into `waiter` while it works ends the wait
-    /// too. One from anywhere else leaves it open and is read as input.
+    /// too. One from anywhere else leaves it open and is read as input, unless
+    /// `spec.any_message`.
     /// `waiter`: who waits, and since when.
     pub async fn wait(&self, id: u32, spec: WaitSpec, waiter: Option<(u32, Instant)>) -> WaitResult {
         let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
@@ -215,7 +218,7 @@ impl Core {
         let Some(start) = start.filter(|t| t.is_live() && !t.program_lost()) else {
             return result(true, "exit", None);
         };
-        let first_task = spec.first_task && start.first_task_turn.is_some();
+        let first_task = spec.first_task && start.awaits_first_task();
         if spec.output.as_deref().is_some_and(|needle| seen.contains(needle)) {
             return result(true, "output", None);
         }
@@ -244,11 +247,16 @@ impl Core {
             let changed = self.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            let messaged = waiter.is_some_and(|(w, begun)| {
-                self.lock().messages.get_mut(&w).is_some_and(|messages| messages.take_from(&address, begun))
+            let messaged = waiter.and_then(|(w, begun)| {
+                let mut st = self.lock();
+                let messages = st.messages.get_mut(&w)?;
+                match spec.any_message {
+                    true => messages.take_any(begun),
+                    false => messages.take_from(&address, begun).then(|| Some(address.clone())),
+                }
             });
-            if messaged {
-                return WaitResult { from: Some(address), ..result(false, "message", None) };
+            if let Some(from) = messaged {
+                return WaitResult { from, ..result(false, "message", None) };
             }
             tokio::select! {
                 _ = changed, if waiter.is_some() => {}

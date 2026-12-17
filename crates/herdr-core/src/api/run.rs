@@ -46,22 +46,27 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
     let started = start(core, p, template).await?;
     let id = started.id();
     let first_message = match first.filter(|text| !text.is_empty()) {
-        Some(text) => Some(core.first_message(id, quiet_ready, &text, caller.as_deref(), caller_name.as_deref()).await),
+        Some(text) => {
+            let guard = watching(core, caller.clone(), id);
+            let first = core.first_task(id, quiet_ready, &text, caller.as_deref(), caller_name.as_deref()).await;
+            drop(guard);
+            core.wake_parent_of(id);
+            let ended = core.lock().reg.terminals.get(&id).is_some_and(|t| t.rm && !t.is_live());
+            if ended && timeout.is_none() {
+                has_seen(core, caller.as_deref(), id);
+            }
+            Some(first)
+        }
         None => None,
     };
-    if let Some(failed) = first_message.as_ref().filter(|f| !f.sent) {
-        let mut st = core.lock();
-        if let Some(t) = st.reg.terminals.get_mut(&id) {
-            t.first_message = Some(failed.clone());
-            core.save(&st);
-        }
-    }
     let (wait, output) = match timeout {
         None => (None, None),
         Some(timeout) => {
             // A first task: wait for the turn it started, not the idle before it. Output ends a wait on its own.
             let after_turn = first_message.as_ref().and_then(|f| f.turn).filter(|_| output_text.is_none());
-            let spec = WaitSpec { output: output_text, timeout, after_turn, first_task: false, from_start: true };
+            let first_task = output_text.is_none() && first_message.as_ref().is_some_and(|f| f.kept);
+            let spec =
+                WaitSpec { output: output_text, timeout, after_turn, first_task, from_start: true, any_message: false };
             let r = watch(core, caller.clone(), id, spec).await;
             let full_screen = core.lock().screens.get(&id).is_some_and(|s| s.alt_screen());
             let read = ReadParams {

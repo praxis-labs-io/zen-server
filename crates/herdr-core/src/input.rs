@@ -50,6 +50,8 @@ pub struct Gate {
     pasting: bool,
     sequence: Vec<u8>,
     draft_ended: bool,
+    /// When a person or an agent last pressed the submit key.
+    submitted: Option<Instant>,
     // A reply can undo provisional typing only within one viewer stream.
     // The reply and its source expire when the core restarts.
     reply: Option<ReplyStart>,
@@ -122,6 +124,9 @@ impl Gate {
     fn key(&mut self, code: u32, modifiers: u32) {
         self.draft_ended = false;
         let modifiers = modifiers.saturating_sub(1) & !0xc0;
+        if (code, modifiers) == (13, 0) {
+            self.submitted = Some(Instant::now());
+        }
         match (code, modifiers + 1) {
             (13 | 3 | 21, 1) | (99 | 117, 5) => {
                 self.draft = 0;
@@ -135,6 +140,20 @@ impl Gate {
             }
             _ => {}
         }
+    }
+
+    pub(crate) fn has_draft(&self) -> bool {
+        self.draft > 0
+    }
+
+    pub(crate) fn submitted_since(&self, at: Instant) -> bool {
+        self.submitted.is_some_and(|last| last >= at)
+    }
+
+    /// What a person typed so far answered a prompt that is gone.
+    pub(crate) fn forget_draft(&mut self) {
+        self.draft = 0;
+        self.draft_ended = true;
     }
 
     /// Whether a held send waits for this person: a draft, keys within `quiet`, or a draft coming back.
@@ -369,6 +388,8 @@ pub enum Step {
     /// The cursor's row is where this task or message starts, for a read since it.
     MarkTask,
     FirstTask(Vec<u8>),
+    /// A kept first task and its submit key went in.
+    KeptTaskSent,
     Write(Vec<u8>),
     /// A parent's stop key for its child.
     ParentInterrupt(Vec<u8>),
@@ -396,7 +417,7 @@ pub(crate) fn draft_timeout(config: &std::path::Path) -> Duration {
 }
 
 /// How long `send` watches for the program to start working.
-fn started_window() -> Duration {
+pub(crate) fn started_window() -> Duration {
     env_ms("HC_STARTED_MS", 5000)
 }
 
@@ -439,6 +460,17 @@ pub struct Typing<'a> {
     pub enter: bool,
     /// Who types (`t3`, or `machine/t3`): its parent may answer its question.
     pub caller: Option<&'a str>,
+}
+
+/// Which message a paste is, for what it checks and records as it goes in.
+#[derive(Clone, Copy)]
+enum Message<'a> {
+    Plain,
+    /// Rechecks its release under the input lock and fails with `held` if its person holds it again.
+    Held(Hold<'a>),
+    FirstTask,
+    /// A first task kept until its program was ready, at this instant. Fails with `held` if it no longer is.
+    KeptTask(Instant),
 }
 
 pub struct Sent {
@@ -509,6 +541,9 @@ impl Core {
                             gate.draft = 0;
                             gate.reply = None;
                         }
+                        if enters {
+                            gate.submitted = Some(Instant::now());
+                        }
                         if ends_draft {
                             gate.draft_ended = true;
                         }
@@ -536,6 +571,16 @@ impl Core {
                         st.link(id).expect("delivery link").input(id, &bytes);
                         self.save(&st);
                         self.changed.notify_waiters();
+                    }
+                }
+                Step::KeptTaskSent => {
+                    let mut st = self.lock();
+                    if st.link(id).is_some()
+                        && let Some(t) = st.reg.terminals.get_mut(&id)
+                        && t.kept_task_sent()
+                    {
+                        self.wake_parent(t);
+                        self.save(&st);
                     }
                 }
                 Step::ParentInterrupt(bytes) => {
@@ -569,37 +614,44 @@ impl Core {
     /// typing. Refuses a blocked program (typing would answer its dialog) unless
     /// `force`, or it asks its parent, the caller, a question.
     pub async fn send(&self, id: u32, text: &str, how: Typing<'_>) -> Result<Sent, RpcError> {
-        self.send_message(id, text, how, false).await
+        self.send_message(id, text, how, Message::Plain).await
     }
 
     pub(crate) async fn send_first_task(&self, id: u32, text: &str) -> Result<Sent, RpcError> {
         let how = Typing { force: false, only_if: None, enter: true, caller: None };
-        self.send_message(id, text, how, true).await
+        self.send_message(id, text, how, Message::FirstTask).await
     }
 
-    async fn send_message(&self, id: u32, text: &str, how: Typing<'_>, first_task: bool) -> Result<Sent, RpcError> {
-        let (status, turn, reported) = self.type_message(id, text, how, first_task, None).await?;
+    pub(crate) async fn send_kept_task(&self, id: u32, text: &str, ready: Instant) -> Result<Sent, RpcError> {
+        let how = Typing { force: false, only_if: None, enter: true, caller: None };
+        self.send_message(id, text, how, Message::KeptTask(ready)).await
+    }
+
+    async fn send_message(&self, id: u32, text: &str, how: Typing<'_>, message: Message<'_>) -> Result<Sent, RpcError> {
+        let (status, turn, reported) = self.type_message(id, text, how, message).await?;
         Ok(Sent { status, turn, started: self.started(id, turn, reported && how.enter).await })
     }
 
     /// Types the message and answers the status word, turn and whether the
-    /// program reports status, as of typing. A held send rechecks its release
-    /// under the input lock and fails with `held` if its person holds it again.
+    /// program reports status, as of typing.
     async fn type_message(
         &self,
         id: u32,
         text: &str,
         Typing { force, only_if, enter, caller }: Typing<'_>,
-        first_task: bool,
-        hold: Option<Hold<'_>>,
+        message: Message<'_>,
     ) -> Result<(Option<String>, u64, bool), RpcError> {
         if let Some(t) = self.lock().reg.terminals.get(&id) {
             t.check_program()?;
         }
         self.settle(id).await?;
+        let hold = if let Message::Held(hold) = message { Some(hold) } else { None };
         let draft_wait = draft_timeout(&self.paths.config);
         self.type_in(id, quiet(), true, |st, t| {
             may_type(t, force, caller)?;
+            if let Message::KeptTask(ready) = message {
+                crate::first_task::may_type(st, t, ready)?;
+            }
             let gate = st.gates.get(&id);
             if let Some(hold) = hold {
                 let left =
@@ -626,7 +678,10 @@ impl Core {
             };
             let gap = t.paste_gap_ms.map_or(PASTE_GAP, Duration::from_millis);
             let bytes = ghostty_vt::paste(text, screen.dec_mode(2004));
-            let paste = if first_task { Step::FirstTask(bytes) } else { Step::Write(bytes) };
+            let paste = match message {
+                Message::FirstTask | Message::KeptTask(_) => Step::FirstTask(bytes),
+                Message::Plain | Message::Held(_) => Step::Write(bytes),
+            };
             let set_aside = hold.and_then(|h| h.set_aside).filter(|_| gate.is_some_and(|g| g.draft > 0));
             let mut steps = match set_aside {
                 Some(key) => vec![Step::SetAside(crate::keys::encode(screen, key)?), Step::Pause(gap)],
@@ -634,6 +689,9 @@ impl Core {
             };
             if enter {
                 steps.extend([Step::MarkTask, paste, Step::Pause(gap), Step::Write(submit)]);
+                if let Message::KeptTask(_) = message {
+                    steps.push(Step::KeptTaskSent);
+                }
             } else {
                 steps.push(paste);
             }

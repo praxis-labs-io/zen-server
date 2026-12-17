@@ -49,12 +49,23 @@ Template launches allow up to 60 seconds for readiness, retrying startup
 settle failures with the same safety rules as `send` (including its startup
 age limit). This covers slow startup without waiting forever on a dialog.
 Check `first_message.sent` in a launch with a task. If false, the task was
-NOT sent, and `kind` says why: `blocked` (it waits on you), `not_ready` (it
+NOT sent yet. `kind` says why: `blocked` (it waits on you), `not_ready` (it
 was working, failed or exited), `no_status` (no status report in time).
-`hc get <t>` keeps `first_message: {sent: false, kind, reason}` for later
-inspection, even after the core restarts. To recover: `hc read <t>`; resolve readiness first (a trust dialog may need
-`hc keys <t> down enter`, with `--force` once your user chose, if it reports
-`blocked`), then send the task. Do not blindly resend after a
+`text` is the last lines on its screen, such as the trust prompt it shows.
+
+With `kept: true`, core keeps the task and sends it once, when the agent
+first reports `idle` or `done`. Don't send it again. Answering the prompt is
+your user's choice: tell them. `hc keys <t> down enter`, with `--force` if it
+reports `blocked`, answers it once they chose. A note tells you when the task went in, or
+why it was dropped: the agent worked on something else first (a message from
+you or its person), or it was not ready within an hour. An agent that exits
+says in its exit note that it never got the task. An agent started with
+`--outlive-parent` still gets it after you end. `hc wait <t>` lasts until the
+kept task is done, unless the agent is blocked or failed.
+
+Without `kept`, the task is gone: it exited, or its template is `ready: quiet`.
+`hc read <t>`, then send it yourself. `hc get <t>` shows `first_message`
+without its `text`, even after the core restarts. Do not blindly resend after a
 failed send: it may still have arrived; read first.
 
 ## Talk, wait, and collect results
@@ -106,7 +117,7 @@ its ready line, use `hc run --output X <program>`: it also sees X printed
 before its wait began, where a separate `hc wait --output` would miss it. Wait can return before all
 children finish:
 - `reason: message`: with `--children`, anyone messaged you; on one terminal,
-  that terminal did. The message arrives as your next input, possibly late;
+  that terminal did, or anyone with `--any-message`. The message arrives as your next input, possibly late;
   it is not output to fetch with `hc read`. Process it and wait again if needed.
 - `reason: timeout` (default 180 seconds): a check-in, not failure; wait again.
 - A child with a sent launch task counts as working until its turn advances
@@ -120,7 +131,8 @@ children finish:
 - `not_started` from `send --wait`: it hasn't begun; read before deciding.
 - `hc wait <t>` waits for just that terminal. A message from anyone else leaves
   it open and reaches you as input. If your shell tool holds your input until a
-  command ends, wait with `--children any`, which any message ends. Run one
+  command ends, add `--any-message`, so anyone's message ends the wait, or wait
+  with `--children any`, which any message ends. Run one
   wait per command: a message that arrives during a wait does not end a later one.
 - `hc wait <t>` while `<t>` works on a turn after the one you sent waits for
   that later turn to end.

@@ -396,6 +396,10 @@ impl Core {
 
     pub fn status_changed(&self, st: &mut State, id: u32, change: crate::status::Change) {
         let t = st.reg.terminals.get_mut(&id).expect("reported terminal");
+        if change.root_report && t.kept_task_got_ready() {
+            st.gates.entry(id).or_default().forget_draft();
+        }
+        let t = st.reg.terminals.get_mut(&id).expect("reported terminal");
         let first_task_finished = t.first_task_turn.is_some_and(|turn| {
             t.turn > turn
                 || (change.root_report
@@ -405,7 +409,7 @@ impl Core {
             t.first_task_turn = None;
         }
         let (status, records, turn, reported) = (t.status.clone(), t.records.clone(), t.turn, t.reported);
-        let first_task = t.first_task_turn.is_some();
+        let first_task = t.awaits_first_task();
         if change.status {
             self.emit(
                 st,

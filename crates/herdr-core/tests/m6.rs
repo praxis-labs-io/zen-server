@@ -664,3 +664,25 @@ fn rm_children_go_once_a_waiting_parent_has_the_exit_code() {
     assert_eq!(waiting.join().unwrap()["exit_code"], 5);
     wait_until("removed after the wait", || s.hc(&["get", &kid]).status.code() == Some(3));
 }
+
+#[test]
+fn a_wait_wakes_for_anyones_message_only_when_asked_to() {
+    let s = session();
+    for (flags, reason) in [(&["--any-message"][..], "message"), (&[], "timeout")] {
+        let body = "stty -echo; r state=working; while read -r l; do echo \"parent-got:$l\"; done";
+        let p = run(&s, &[], body);
+        let other = run(&s, &["--parent", &p], "r state=working; sleep 100");
+        let build = run(&s, &["--parent", &p], "sleep 100");
+        wait_until("working", || [&p, &other].iter().all(|t| get(&s, t)["status"]["state"] == "working"));
+        let mut cmd = s.cmd();
+        cmd.env("HC_TERMINAL_ID", &p).args(["wait", &build, "--timeout", "2"]).args(flags);
+        let waiting =
+            std::thread::spawn(move || serde_json::from_slice::<Value>(&cmd.output().unwrap().stdout).unwrap());
+        std::thread::sleep(Duration::from_millis(300));
+        hc_in(&s, &other, &["send", &p, "read me now"]);
+        let r = waiting.join().unwrap();
+        let from = if reason == "message" { json!(other) } else { Value::Null };
+        assert_eq!((&r["reason"], r.get("from").unwrap_or(&Value::Null)), (&json!(reason), &from), "{flags:?}: {r}");
+        assert!(text(&s, &p).contains("parent-got:") && text(&s, &p).contains("read me now"), "it still arrives");
+    }
+}

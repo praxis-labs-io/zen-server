@@ -104,6 +104,13 @@ pub struct WaitParams {
     #[arg(skip)]
     #[serde(default)]
     pub from_start: bool,
+    /// Also end when anyone messages you, not only this terminal (reason `message`).
+    ///
+    /// For an agent that reads a message only once the command it runs has ended. A wait on a terminal
+    /// on another machine does not see messages to a caller here. A wait on `children` always ends on one.
+    #[arg(long)]
+    #[serde(default)]
+    pub any_message: bool,
     /// Seconds before it checks in (default: config `wait_timeout`, else 180).
     #[arg(long, value_parser = cli_seconds)]
     pub timeout: Option<f64>,

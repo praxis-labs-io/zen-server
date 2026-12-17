@@ -78,6 +78,13 @@ pub struct Terminal {
     /// A sent launch task still awaiting its first completed turn (private).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_task_turn: Option<u64>,
+    /// A launch task kept until the program is ready for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub(crate) kept_task: Option<crate::first_task::KeptTask>,
+    /// Its kept task was sent or dropped, and its parent hasn't heard.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) task_news: bool,
     /// A block reported from rest, not applied until it lasts `status::block_settle()`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
@@ -145,7 +152,7 @@ pub struct Terminal {
     /// The template that started it.
     #[serde(default)]
     pub template: Option<String>,
-    /// A template first message that was not sent; retained for later inspection.
+    /// A first message that was not sent in time: why, whether it is kept, and later whether it went in or was dropped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_message: Option<crate::templates::FirstMessage>,
     /// The holder (its instance) that runs it.
@@ -367,6 +374,8 @@ impl Registry {
                 records: BTreeMap::new(),
                 turn: 0,
                 first_task_turn: None,
+                kept_task: None,
+                task_news: false,
                 held: None,
                 reported: false,
                 title: String::new(),
@@ -510,6 +519,8 @@ impl Registry {
 /// The core's own bookkeeping in the record: saved with it, never shown.
 const PRIVATE: &[&str] = &[
     "first_task_turn",
+    "kept_task",
+    "task_news",
     "held",
     "news",
     "seen",
