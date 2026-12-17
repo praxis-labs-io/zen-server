@@ -106,7 +106,7 @@ its ready line, use `hc run --output X <program>`: it also sees X printed
 before its wait began, where a separate `hc wait --output` would miss it. Wait can return before all
 children finish:
 - `reason: message`: with `--children`, anyone messaged you; on one terminal,
-  that terminal did. The message arrives as your next input, possibly late;
+  that terminal did, or anyone if you are Pi. The message arrives as your next input, possibly late;
   it is not output to fetch with `hc read`. Process it and wait again if needed.
 - `reason: timeout` (default 180 seconds): a check-in, not failure; wait again.
 - A child with a sent launch task counts as working until its turn advances
@@ -119,8 +119,9 @@ children finish:
   the task pending until another root report or exit.
 - `not_started` from `send --wait`: it hasn't begun; read before deciding.
 - `hc wait <t>` waits for just that terminal. A message from anyone else leaves
-  it open and reaches you as input. If your shell tool holds your input until a
-  command ends, wait with `--children any`, which any message ends. Run one
+  it open and reaches you as input. Pi reads its input only once a command ends,
+  so in Pi a message from anyone ends the wait. If your shell tool holds your
+  input too, wait with `--children any`, which any message ends. Run one
   wait per command: a message that arrives during a wait does not end a later one.
 - `hc wait <t>` while `<t>` works on a turn after the one you sent waits for
   that later turn to end.
