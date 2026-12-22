@@ -123,6 +123,7 @@ fn apply(record: &mut Value, kind: &str, data: &Value) {
         "title" => set(record, &["title"]),
         "labels" => set(record, &["labels"]),
         "keep" => set(record, &["keep"]),
+        "die_with_parent" => set(record, &["die_with_parent"]),
         "awake" => set(record, &["awake"]),
         "size" => set(record, &["cols", "rows"]),
         "foreground" => record["foreground"] = data.clone(),

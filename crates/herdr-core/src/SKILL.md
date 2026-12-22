@@ -8,7 +8,9 @@ terminal multiplexer.
 `hc` runs programs in persistent terminals. People can attach and take over.
 It does not arrange windows; use `herdr-app --skill` for that.
 `$HC_TERMINAL_ID` is your address. Terminals you start are your children.
-They end when you end, unless started with `--outlive-parent`.
+They end when you end, unless started with `--outlive-parent` or told later
+with `hc outlive-parent <t>`, which is one way. Either way you stay its
+parent and get its notes.
 `<t>` below means an ID (`t7`), a name (`review`), or `machine/t7`.
 Piped output is JSON except `run`, `exec`, `read`, and `file read` (text).
 Use `hc ls --table` for a plain-text table in captured or piped output.
@@ -460,7 +462,7 @@ paths start at your current folder. Prefer explicit paths for remote work.
   processes. They hang up the terminal and end its own program and foreground
   job; deliberately detached programs can survive (background server ports may
   stay busy). Child terminals still end with their parent unless
-  `--outlive-parent`. Unexpected holder loss still sweeps inherited cleanup
+  `--outlive-parent` or `hc outlive-parent <t>`. Unexpected holder loss still sweeps inherited cleanup
   tokens, including detached programs; Windows keeps job-object cleanup.
   Terminals kept alive through an update retain their old holder's behavior
   until recreated.

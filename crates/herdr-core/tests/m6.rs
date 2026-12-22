@@ -206,6 +206,28 @@ fn children_end_with_their_parent_unless_they_asked_to_outlive_it() {
 }
 
 #[test]
+fn a_running_child_told_to_outlive_its_parent_still_notifies_it_then_stays() {
+    let s = session();
+    let p = run(&s, &[], "stty -echo; r state=idle; while read -r l; do echo \"parent-got:$l\"; done");
+    let goes = run(&s, &["--parent", &p], "sleep 100");
+    let stays = run(&s, &["--parent", &p], "r state=working; w go; r state=done; sleep 100");
+    let already = run(&s, &["--parent", &p, "--outlive-parent"], "sleep 100");
+    for t in [&stays, &stays, &already] {
+        let told = s.json(&["outlive-parent", t]);
+        assert_eq!((&told["die_with_parent"], &told["parent"]), (&json!(false), &json!(p)), "{told}");
+    }
+    s.hc(&["server", "restart"]);
+    touch(&s, "go");
+    wait_until("stop note", || text(&s, &p).contains(&format!("parent-got:<hc>{stays} stopped (done)")));
+    s.json(&["kill", &p]);
+    wait_until("child ends", || get(&s, &goes)["state"] == "finished");
+    assert_eq!(get(&s, &stays)["state"], "live");
+    assert_eq!(get(&s, &already)["state"], "live");
+    let (_, late) = s.err(&["--json", "outlive-parent", &goes]);
+    assert_eq!(late["error"]["kind"], "finished", "{late}");
+}
+
+#[test]
 fn every_stop_block_resume_error_and_exit_of_a_child_is_one_note() {
     let s = session();
     let p = run(&s, &[], "stty -echo; r state=idle; while read -r l; do echo \"parent-got:$l\"; done");

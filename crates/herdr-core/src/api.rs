@@ -127,6 +127,9 @@ methods! { Ctx<'_>;
         errors ["not_found", "machine_unknown", "live", "unavailable"];
     "terminal.keep" => terminal_keep, KeepParams => Public,
         "Set whether a live terminal restarts as a shell after loss, including death by signal without an exit code. Exit with a code and explicit kill close it. Recovery runs on every OS after a grace delay, except while the core stops/restarts or Windows reports session shutdown. Streams end on loss; reattach after restarted.", errors ["not_found", "invalid_params", "unavailable"];
+    "terminal.outlive_parent" => terminal_outlive_parent, TerminalParams => Public,
+        "Let a live terminal keep running when its parent's program ends, as `terminal.run` with `outlive_parent` does. It keeps its parent, which still gets notes about it. One way; a terminal that already outlives its parent gets the same answer. Refused once it is ending.",
+        errors ["not_found", "machine_unknown", "finished", "unavailable"];
     "terminal.label" => terminal_label, LabelParams => Public,
         "Set or remove labels (free-form `key=value`, never interpreted).",
         errors ["not_found", "machine_unknown", "invalid_params", "unavailable"];
@@ -209,7 +212,7 @@ methods! { Ctx<'_>;
         "What holds the machine (`on`) awake, in terminal order, and its battery stop.",
         errors ["machine_unknown", "unavailable"];
     "events.subscribe" => events_subscribe, SubscribeParams => SubscribeResult,
-        "Snapshot of matching terminals and, unfiltered, added machines, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, turn, title, labels, size, awake, doc, machine) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Document-only subscriptions receive empty terminal snapshots.",
+        "Snapshot of matching terminals and, unfiltered, added machines, then every matching fact change in order (created, lost, restarted, keep, die_with_parent, finished, removed, status, turn, title, labels, size, awake, doc, machine) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Document-only subscriptions receive empty terminal snapshots.",
         errors ["not_found", "machine_unknown"];
     "machine.add" => machine_add, MachineAddParams => crate::machines::Machine,
         "Add another machine: dial it over ssh, check that hc answers there, and keep it under a name.",
@@ -488,6 +491,27 @@ async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public, RpcError>
             core.changed.notify_waiters();
         }
         core.save(&st);
+    }
+    let result = public(core, id);
+    core.flush_saved().await?;
+    result
+}
+
+async fn terminal_outlive_parent(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcError> {
+    let id = resolve(core, &p.terminal)?;
+    {
+        let mut st = core.lock();
+        live(&st, id)?;
+        if st.killing.contains(&id) {
+            let address = crate::terminals::address(id);
+            let hint = crate::hints::Hint::Read(&address).say();
+            return Err(RpcError::new("unavailable", format!("{address} is already ending"), hint));
+        }
+        let t = st.reg.terminals.get_mut(&id).expect("live");
+        if std::mem::take(&mut t.die_with_parent) {
+            core.emit(&mut st, "die_with_parent", id, json!({"die_with_parent": false}));
+            core.save(&st);
+        }
     }
     let result = public(core, id);
     core.flush_saved().await?;

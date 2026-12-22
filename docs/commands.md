@@ -25,6 +25,7 @@ Terminals
   label <t> k=v...            set labels
   keep <t> [--off]            recover lost terminals in place (also run --keep)
                               signal death recovers too; streams end on loss, reattach
+  outlive-parent <t>          keep it running when its parent ends (also run --outlive-parent)
 
 Talk to programs
   send <t> <text>             paste text and press enter
@@ -53,7 +54,7 @@ More
   schema                      the API as JSON Schema, for app builders
 
 <t> is an address like t7 or t1b, or a name. In a terminal, attach, read, get,
-kill, rm, wait and interrupt pick one when it's left out.
+kill, rm, wait, interrupt and outlive-parent pick one when it's left out.
 Options: --json (default when piped; run and read print text), -V --version,
 --licenses (what hc includes, and their licenses).
 Per command: hc <command> --help
@@ -431,6 +432,21 @@ Usage: hc machine update [OPTIONS] <MACHINE>
 
 Arguments:
   <MACHINE>  The machine's name
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
+```
+
+## hc outlive-parent
+
+```text
+Let a running terminal keep running when its parent's program ends
+
+Usage: hc outlive-parent [OPTIONS] [TERMINAL]
+
+Arguments:
+  [TERMINAL]  The terminal: `t7`, a name, or `machine/t7`
 
 Options:
       --json  JSON output even in a terminal

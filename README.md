@@ -140,7 +140,8 @@ hc read review --lines 100
 Agents started inside an hc terminal become its children.
 They can report back with `hc send` and wait for their children with `hc wait --children all`.
 The parent gets notes when a child needs attention or ends.
-Children end with their parent unless started with `--outlive-parent`.
+Children end with their parent unless started with `--outlive-parent`, or told
+later with `hc outlive-parent <t>`.
 On Unix, ending a terminal hangs up its program and foreground job, rather than
 hunting down detached programs. Programs deliberately detached with `nohup` or
 `setsid` can keep running, including background servers (their ports stay busy).
