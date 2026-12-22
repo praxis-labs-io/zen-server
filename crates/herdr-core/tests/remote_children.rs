@@ -358,6 +358,26 @@ fn a_child_ends_with_its_parent_when_the_machines_added_each_other() {
 }
 
 #[test]
+fn a_child_on_another_machine_told_to_outlive_its_parent_stays() {
+    let (rohan, s) = with_rohan();
+    let (parent, stays) = parent_with_child_on_rohan(&s, &[], "sleep 100");
+    let out =
+        s.cmd().env("HC_TERMINAL_ID", &parent).args(["run", "--bg", "--on", "rohan", "sleep", "100"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let mut events = s.connect();
+    events.call(1, "events.subscribe", json!({"terminal": stays}));
+    let told = s.json(&["outlive-parent", &stays]);
+    assert_eq!((&told["address"], &told["die_with_parent"]), (&json!(stays), &json!(false)), "{told}");
+    let event = next_event(&mut events, |m| m["params"]["type"] == "die_with_parent");
+    assert_eq!(event["params"]["data"], json!({"die_with_parent": false}), "{event}");
+    let snapshot = s.connect().call(1, "events.subscribe", json!({"terminal": stays}));
+    assert_eq!(snapshot["result"]["terminals"][0]["die_with_parent"], false, "{snapshot}");
+    s.json(&["kill", &parent]);
+    wait_until("the other child there ended", || get(&rohan, "t2")["state"] == "finished");
+    assert_eq!(get(&rohan, "t1")["state"], "live");
+}
+
+#[test]
 fn a_child_ends_with_its_parent_after_the_parents_machine_was_renamed() {
     let (rohan, s) = with_rohan();
     let rename = |name: &str| {

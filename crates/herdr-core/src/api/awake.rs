@@ -42,7 +42,7 @@ pub(super) async fn awake_status(core: Ctx<'_>, _: AwakeStatusParams) -> Result<
     Ok(status(core))
 }
 
-fn live(st: &crate::runtime::State, id: u32) -> Result<(), RpcError> {
+pub(super) fn live(st: &crate::runtime::State, id: u32) -> Result<(), RpcError> {
     match st.reg.terminals.get(&id).is_some_and(|t| t.is_live()) {
         true => Ok(()),
         false => {
