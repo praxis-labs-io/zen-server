@@ -128,7 +128,7 @@ methods! { Ctx<'_>;
     "terminal.keep" => terminal_keep, KeepParams => Public,
         "Set whether a live terminal restarts as a shell after loss, including death by signal without an exit code. Exit with a code and explicit kill close it. Recovery runs on every OS after a grace delay, except while the core stops/restarts or Windows reports session shutdown. Streams end on loss; reattach after restarted.", errors ["not_found", "invalid_params", "unavailable"];
     "terminal.outlive_parent" => terminal_outlive_parent, TerminalParams => Public,
-        "Let a live terminal keep running when its parent's program ends, as `terminal.run` with `outlive_parent` does. It keeps its parent, which still gets notes about it. One way; a terminal that already outlives its parent gets the same answer. Refused once it is ending.",
+        "Let a live terminal keep running when its parent's program ends, as `terminal.run` with `outlive_parent` does. It keeps its parent, which still gets notes about it. One way; a terminal that already outlives its parent gets the same answer. Works after the parent ended too, until the core starts ending this terminal; from then on it is refused.",
         errors ["not_found", "machine_unknown", "finished", "unavailable"];
     "terminal.label" => terminal_label, LabelParams => Public,
         "Set or remove labels (free-form `key=value`, never interpreted).",

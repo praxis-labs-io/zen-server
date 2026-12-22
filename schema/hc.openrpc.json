@@ -3038,7 +3038,7 @@
       }
     },
     {
-      "description": "Let a live terminal keep running when its parent's program ends, as `terminal.run` with `outlive_parent` does. It keeps its parent, which still gets notes about it. One way; a terminal that already outlives its parent gets the same answer. Refused once it is ending.",
+      "description": "Let a live terminal keep running when its parent's program ends, as `terminal.run` with `outlive_parent` does. It keeps its parent, which still gets notes about it. One way; a terminal that already outlives its parent gets the same answer. Works after the parent ended too, until the core starts ending this terminal; from then on it is refused.",
       "errors": [
         {
           "code": -32000,
