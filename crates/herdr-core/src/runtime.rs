@@ -115,8 +115,8 @@ pub struct State {
     pub afar_runs: HashMap<(u32, String), (usize, bool)>,
     /// By machine id: `$/orphaned` params it has not answered yet (a parent here finished).
     pub orphan_notices: HashMap<String, Vec<serde_json::Value>>,
-    /// How many times children were ended with a parent: whether one ended while its state was asked for.
-    pub parents_ended: u64,
+    /// How many times a peer said a parent there finished: whether one did while its state was asked for.
+    pub peer_parents_ended: u64,
     /// When each holder was last reconnected to after our reading of it failed.
     pub relinked: HashMap<String, Instant>,
     /// The next relink's deadline, and where its watchdog reports whether it cut the link.
@@ -147,7 +147,7 @@ pub struct Link {
 impl State {
     /// The live children of `parent` that asked to die with it, marked as being killed.
     pub fn end_with_parent(&mut self, parent: &str) -> Vec<u32> {
-        self.parents_ended += 1;
+        self.peer_parents_ended += u64::from(parent.contains('/'));
         let kids: Vec<u32> = self
             .reg
             .terminals

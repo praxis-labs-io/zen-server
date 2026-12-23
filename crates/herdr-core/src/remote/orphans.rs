@@ -107,6 +107,10 @@ pub async fn parent_afar_runs(core: &Core, parent: &str, child: &str) -> Result<
     match forward_to(core, &to, "terminal.get", json!({"terminal": local}), None).await {
         Ok(t) if t["state"] == "live" => Ok(()),
         Ok(_) => Err(refused(format!("{shown}, the parent of {child}, has ended"))),
+        // It answers for no parent it removed, or that started nothing here.
+        Err(e) if matches!(e.kind.as_ref(), "denied" | "not_found") => {
+            Err(refused(format!("{shown}, the parent of {child}, has ended or did not start it")))
+        }
         Err(e) => Err(refused(format!("cannot ask whether {shown}, the parent of {child}, is running: {}", e.message))),
     }
 }

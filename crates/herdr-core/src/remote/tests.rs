@@ -788,8 +788,8 @@ fn a_child_on_a_machine_this_core_added_may_be_answered_by_the_name_it_calls_bac
     assert!(!answerable(&st, "elsewhere/t5"));
 }
 
-#[tokio::test]
-async fn a_parent_on_a_peer_that_ends_while_it_is_asked_about_is_asked_about_again() {
+#[tokio::test(start_paused = true)]
+async fn a_parent_on_a_peer_is_asked_about_again_if_it_ends_meanwhile_and_is_not_waited_for_forever() {
     let root = crate::test_tmp().join(format!("hc-afar-{}", crate::platform::random_hex()));
     let paths = Paths {
         socket: root.join("core.sock"),
@@ -812,14 +812,15 @@ async fn a_parent_on_a_peer_that_ends_while_it_is_asked_about_is_asked_about_aga
         };
         st.reg.create(new, 0).unwrap()
     };
-    let call = tokio::spawn({
+    let ask = || {
         let core = core.clone();
-        async move {
+        tokio::spawn(async move {
             let call = crate::api::Call { core: &core, conn: None, plain: None };
             let params = json!({"terminal": crate::terminals::address(child)});
             crate::api::dispatch(&call, "terminal.end_with_parent", params).await
-        }
-    });
+        })
+    };
+    let call = ask();
     for state in ["live", "finished"] {
         let asked = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
         let frame = asked.expect("asked about the parent").unwrap();
@@ -833,6 +834,10 @@ async fn a_parent_on_a_peer_that_ends_while_it_is_asked_about_is_asked_about_aga
         (refused.kind.as_ref(), refused.message.as_ref()),
         ("unavailable", "desk/t3, the parent of t1, has ended")
     );
+    let started = tokio::time::Instant::now();
+    let unanswered = ask().await.unwrap().unwrap_err();
+    assert!(unanswered.message.contains("did not say in time"), "{}", unanswered.message);
+    assert!(started.elapsed() < Duration::from_secs(30), "sooner than a caller elsewhere gives up");
     assert!(!core.lock().reg.terminals[&child].die_with_parent);
     drop(core);
     let _ = std::fs::remove_dir_all(root);

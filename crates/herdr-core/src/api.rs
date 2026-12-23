@@ -511,11 +511,20 @@ async fn terminal_end_with_parent(core: Ctx<'_>, p: TerminalParams) -> Result<Pu
 async fn die_with_parent(core: Ctx<'_>, p: TerminalParams, dies: bool) -> Result<Public, RpcError> {
     let id = resolve(core, &p.terminal)?;
     let address = crate::terminals::address(id);
-    // A parent on a peer is asked for again when any parent ended meanwhile: its notice may have come before the change.
+    // A parent on a peer is asked for again when a parent there ended meanwhile: its notice may have come before the
+    // change. A caller elsewhere gives up after the whole timeout, and must not be told of a failure that then succeeds.
     let mut asked = None;
-    while let Some(parent) = set_die_with_parent(core, id, dies, &mut asked)? {
-        crate::remote::parent_afar_runs(core, &parent, &address).await?;
-    }
+    let settle = async {
+        while let Some(parent) = set_die_with_parent(core, id, dies, &mut asked)? {
+            crate::remote::parent_afar_runs(core, &parent, &address).await?;
+        }
+        Ok(())
+    };
+    let within = crate::config::load(&core.paths.config).unwrap_or_default().machine_timeout() / 2;
+    tokio::time::timeout(within, settle).await.unwrap_or_else(|_| {
+        let why = format!("the machine of {address}'s parent did not say in time whether it is running");
+        Err(RpcError::new("unavailable", why, "try again later"))
+    })?;
     let result = public(core, id);
     core.flush_saved().await?;
     result
@@ -532,8 +541,8 @@ fn set_die_with_parent(core: &Core, id: u32, dies: bool, asked: &mut Option<u64>
     }
     if dies {
         let parent = st.reg.parent_to_end_with(id).map_err(|why| RpcError::new("unavailable", why, ""))?;
-        if parent.contains('/') && *asked != Some(st.parents_ended) {
-            *asked = Some(st.parents_ended);
+        if parent.contains('/') && !st.reg.terminals[&id].die_with_parent && *asked != Some(st.peer_parents_ended) {
+            *asked = Some(st.peer_parents_ended);
             return Ok(Some(parent.into()));
         }
     }

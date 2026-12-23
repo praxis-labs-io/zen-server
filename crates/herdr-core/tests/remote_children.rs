@@ -396,9 +396,14 @@ fn a_child_whose_parent_on_another_machine_ended_is_not_told_it_will_end_with_it
     let (rohan, s) = with_rohan();
     let (parent, child) = parent_with_child_on_rohan(&s, &["--outlive-parent"], "sleep 100");
     s.json(&["kill", &parent]);
-    let (_, refused) = s.err(&["--json", "end-with-parent", &child]);
-    assert_eq!(refused["error"]["kind"], "unavailable", "{refused}");
-    assert!(refused["error"]["message"].as_str().unwrap().contains("has ended"), "{refused}");
+    for removed in [false, true] {
+        if removed {
+            s.json(&["rm", &parent]);
+        }
+        let (_, refused) = s.err(&["--json", "end-with-parent", &child]);
+        assert_eq!(refused["error"]["kind"], "unavailable", "{refused}");
+        assert!(refused["error"]["message"].as_str().unwrap().contains("has ended"), "{refused}");
+    }
     let kept = get(&rohan, "t1");
     assert_eq!((&kept["state"], &kept["die_with_parent"]), (&json!("live"), &json!(false)), "{kept}");
 }
@@ -406,13 +411,18 @@ fn a_child_whose_parent_on_another_machine_ended_is_not_told_it_will_end_with_it
 #[test]
 fn a_child_whose_parents_machine_cannot_be_asked_is_not_told_it_will_end_with_it() {
     let (rohan, s) = with_rohan();
-    parent_with_child_on_rohan(&s, &["--outlive-parent"], "sleep 100");
+    let (parent, _) = parent_with_child_on_rohan(&s, &["--outlive-parent"], "sleep 100");
+    let out =
+        s.cmd().env("HC_TERMINAL_ID", &parent).args(["run", "--bg", "--on", "rohan", "sleep", "100"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     s.json(&["machine", "rm", "rohan"]);
     let (_, refused) = rohan.err(&["--json", "end-with-parent", "t1"]);
     assert_eq!(refused["error"]["kind"], "unavailable", "{refused}");
     assert!(refused["error"]["message"].as_str().unwrap().contains("cannot ask"), "{refused}");
     let kept = get(&rohan, "t1");
     assert_eq!((&kept["state"], &kept["die_with_parent"]), (&json!("live"), &json!(false)), "{kept}");
+    let told = rohan.json(&["end-with-parent", "t2"]);
+    assert_eq!(told["die_with_parent"], true, "one that already does needs no answer: {told}");
 }
 
 #[test]
