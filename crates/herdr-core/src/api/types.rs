@@ -346,6 +346,15 @@ pub struct RunParams {
     pub caller_name: Option<String>,
 }
 
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct EndWithParentParams {
+    #[serde(flatten)]
+    pub of: TerminalParams,
+    /// How long a machine that forwards this call waits for the answer, in ms; set by that machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_waits_ms: Option<u64>,
+}
+
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct TerminalParams {
     /// The terminal: `t7`, a name, or `machine/t7`.

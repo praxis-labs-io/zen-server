@@ -200,10 +200,14 @@ impl Line {
         &self,
         machine: &str,
         method: &str,
-        params: Value,
+        mut params: Value,
         sink: Option<(Sink, Vec<&'static str>)>,
         deadline: Duration,
     ) -> Result<Value, RpcError> {
+        // It asks another machine before it changes anything: by its own timeout it could outlast this call.
+        if method == "terminal.end_with_parent" {
+            params["caller_waits_ms"] = (deadline.as_millis() as u64).into();
+        }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let req = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string();
         // Too big for one frame would end the whole line: refuse just this call.

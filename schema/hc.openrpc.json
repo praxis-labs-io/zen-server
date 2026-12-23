@@ -3149,6 +3149,20 @@
           }
         },
         {
+          "description": "How long a machine that forwards this call waits for the answer, in ms; set by that machine.",
+          "name": "caller_waits_ms",
+          "required": false,
+          "schema": {
+            "description": "How long a machine that forwards this call waits for the answer, in ms; set by that machine.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
           "description": "The terminal: `t7`, a name, or `machine/t7`.",
           "name": "terminal",
           "required": true,

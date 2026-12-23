@@ -401,7 +401,7 @@ async fn write_frames(core: Arc<Core>, conn: Arc<Conn>, mut write: Writer) -> io
 
 async fn read_frames(core: &Arc<Core>, conn: &Arc<Conn>, read: &mut Reader) -> io::Result<()> {
     let u16_at = |p: &[u8], i: usize| u16::from_le_bytes([p[i], p[i + 1]]);
-    // Execs and puts running for this connection by request id: they end when it
+    // Calls running for this connection by request id that end when it
     // closes, or when it gives up on one (`$/cancelRequest`).
     let mut execs = Execs::default();
     let mut sends = Sends::default();
@@ -453,7 +453,10 @@ async fn read_frames(core: &Arc<Core>, conn: &Arc<Conn>, read: &mut Reader) -> i
                     continue;
                 }
                 let task = tokio::spawn(call);
-                if matches!(request["method"].as_str(), Some("machine.exec" | "terminal.put" | "folder.watch")) {
+                if matches!(
+                    request["method"].as_str(),
+                    Some("machine.exec" | "terminal.put" | "folder.watch" | "terminal.end_with_parent")
+                ) {
                     execs.0.retain(|(_, exec)| !exec.is_finished());
                     execs.0.push((request["id"].to_string(), task.abort_handle()));
                 }
@@ -516,7 +519,7 @@ impl Drop for Sends {
     }
 }
 
-/// A connection's running execs by request id, ended with it.
+/// A connection's running calls that end with it, by request id: execs, puts, watches and ending with a parent.
 #[derive(Default)]
 struct Execs(Vec<(String, tokio::task::AbortHandle)>);
 

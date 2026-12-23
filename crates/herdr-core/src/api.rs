@@ -130,7 +130,7 @@ methods! { Ctx<'_>;
     "terminal.outlive_parent" => terminal_outlive_parent, TerminalParams => Public,
         "Let a live terminal keep running when its parent's program ends, as `terminal.run` with `outlive_parent` does. It keeps its parent, which still gets notes about it. `terminal.end_with_parent` sets it back; a terminal that already outlives its parent gets the same answer. Works after the parent ended too, until the core starts ending this terminal; from then on it is refused.",
         errors ["not_found", "machine_unknown", "finished", "unavailable"];
-    "terminal.end_with_parent" => terminal_end_with_parent, TerminalParams => Public,
+    "terminal.end_with_parent" => terminal_end_with_parent, EndWithParentParams => Public,
         "End a live terminal when its parent's program ends, as `terminal.run` does without `outlive_parent`. The reverse of `terminal.outlive_parent`; a terminal that already ends with its parent gets the same answer. Refused `unavailable` when it has no parent, when its parent has ended, when its parent's machine cannot be asked, and once the core starts ending this terminal.",
         errors ["not_found", "machine_unknown", "finished", "unavailable"];
     "terminal.label" => terminal_label, LabelParams => Public,
@@ -501,14 +501,19 @@ async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public, RpcError>
 }
 
 async fn terminal_outlive_parent(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcError> {
-    die_with_parent(core, p, false).await
+    die_with_parent(core, p, false, None).await
 }
 
-async fn terminal_end_with_parent(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcError> {
-    die_with_parent(core, p, true).await
+async fn terminal_end_with_parent(core: Ctx<'_>, p: EndWithParentParams) -> Result<Public, RpcError> {
+    die_with_parent(core, p.of, true, p.caller_waits_ms).await
 }
 
-async fn die_with_parent(core: Ctx<'_>, p: TerminalParams, dies: bool) -> Result<Public, RpcError> {
+async fn die_with_parent(
+    core: Ctx<'_>,
+    p: TerminalParams,
+    dies: bool,
+    caller_waits_ms: Option<u64>,
+) -> Result<Public, RpcError> {
     let id = resolve(core, &p.terminal)?;
     let address = crate::terminals::address(id);
     // A parent on a peer is asked for again when a parent there ended meanwhile: its notice may have come before the
@@ -520,8 +525,10 @@ async fn die_with_parent(core: Ctx<'_>, p: TerminalParams, dies: bool) -> Result
         }
         Ok(())
     };
-    let within = crate::config::load(&core.paths.config).unwrap_or_default().machine_timeout() / 2;
-    tokio::time::timeout(within, settle).await.unwrap_or_else(|_| {
+    let caller_waits = caller_waits_ms.map(std::time::Duration::from_millis);
+    let caller_waits =
+        caller_waits.unwrap_or_else(|| crate::config::load(&core.paths.config).unwrap_or_default().machine_timeout());
+    tokio::time::timeout(caller_waits / 2, settle).await.unwrap_or_else(|_| {
         let why = format!("the machine of {address}'s parent did not say in time whether it is running");
         Err(RpcError::new("unavailable", why, "try again later"))
     })?;

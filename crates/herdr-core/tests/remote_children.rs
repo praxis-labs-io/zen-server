@@ -415,14 +415,45 @@ fn a_child_whose_parents_machine_cannot_be_asked_is_not_told_it_will_end_with_it
     let out =
         s.cmd().env("HC_TERMINAL_ID", &parent).args(["run", "--bg", "--on", "rohan", "sleep", "100"]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let parent_there = get(&rohan, "t1")["parent"].as_str().unwrap().to_string();
     s.json(&["machine", "rm", "rohan"]);
+    wait_until("rohan saw the line close", || {
+        String::from_utf8_lossy(&rohan.hc(&["get", &parent_there]).stderr).contains("is not connected")
+    });
     let (_, refused) = rohan.err(&["--json", "end-with-parent", "t1"]);
     assert_eq!(refused["error"]["kind"], "unavailable", "{refused}");
-    assert!(refused["error"]["message"].as_str().unwrap().contains("cannot ask"), "{refused}");
+    let why = refused["error"]["message"].as_str().unwrap();
+    assert!(why.contains("cannot ask") && why.contains("is not connected"), "{refused}");
     let kept = get(&rohan, "t1");
     assert_eq!((&kept["state"], &kept["die_with_parent"]), (&json!("live"), &json!(false)), "{kept}");
     let told = rohan.json(&["end-with-parent", "t2"]);
     assert_eq!(told["die_with_parent"], true, "one that already does needs no answer: {told}");
+}
+
+struct PausedCore(i32);
+
+impl Drop for PausedCore {
+    fn drop(&mut self) {
+        unsafe { libc::kill(self.0, libc::SIGCONT) };
+    }
+}
+
+#[test]
+fn a_caller_that_gave_up_does_not_have_the_child_end_with_its_parent_later() {
+    let (rohan, s) = with_rohan();
+    parent_with_child_on_rohan(&s, &["--outlive-parent"], "sleep 100");
+    let parent_there = get(&rohan, "t1")["parent"].as_str().unwrap().to_string();
+    let pid = s.json(&["server", "status"])["pid"].as_i64().unwrap() as i32;
+    let mut caller = common::framed::Framed::open(&rohan);
+    unsafe { libc::kill(pid, libc::SIGSTOP) };
+    let paused = PausedCore(pid);
+    let mut send = |message: Value| caller.send(0, herdr_core::wire::DATA, message.to_string().as_bytes());
+    send(json!({"jsonrpc": "2.0", "id": 42, "method": "terminal.end_with_parent", "params": {"terminal": "t1"}}));
+    send(json!({"jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"id": 42}}));
+    caller.call("server.status", json!({}));
+    drop(paused);
+    get(&rohan, &parent_there);
+    assert_eq!(get(&rohan, "t1")["die_with_parent"], false);
 }
 
 #[test]
