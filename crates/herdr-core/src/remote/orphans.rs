@@ -1,7 +1,7 @@
 //! A parent here that finished ends its children on other machines, and a
 //! peer's finished parent ends its children here.
 
-use super::{Line, LineState, conn_key};
+use super::{Line, LineState, To, conn_key, forward_to, peer_named};
 use crate::rpc::RpcError;
 use crate::runtime::{Core, State};
 use crate::wire::Conn;
@@ -89,6 +89,26 @@ fn orphans_of(st: &mut State, conn: Option<&Arc<Conn>>, parent: &Value) -> Optio
     let parent = parent.as_str()?;
     parent.strip_prefix(id.as_str())?.strip_prefix('/')?;
     Some(st.end_with_parent(parent))
+}
+
+/// Refuses unless `parent`, on a peer, runs. Always asked as a peer, even when this core added that machine too: a peer
+/// answers only for the parents whose end it reports here.
+pub async fn parent_afar_runs(core: &Core, parent: &str, child: &str) -> Result<(), RpcError> {
+    let (peer, shown) = {
+        let st = core.lock();
+        let peer = parent.split_once('/').and_then(|(id, local)| Some((id, st.peers.get(id)?.name.clone(), local)));
+        (peer, peer_named(&st, parent))
+    };
+    let refused = |why: String| RpcError::new("unavailable", why, "");
+    let Some((id, name, local)) = peer else {
+        return Err(refused(format!("cannot ask whether {shown}, the parent of {child}, is running")));
+    };
+    let to = To::Peer { id: id.into(), name };
+    match forward_to(core, &to, "terminal.get", json!({"terminal": local}), None).await {
+        Ok(t) if t["state"] == "live" => Ok(()),
+        Ok(_) => Err(refused(format!("{shown}, the parent of {child}, has ended"))),
+        Err(e) => Err(refused(format!("cannot ask whether {shown}, the parent of {child}, is running: {}", e.message))),
+    }
 }
 
 /// A removed machine is owed nothing.

@@ -787,3 +787,53 @@ fn a_child_on_a_machine_this_core_added_may_be_answered_by_the_name_it_calls_bac
     assert!(answerable(&st, "m1/t5"));
     assert!(!answerable(&st, "elsewhere/t5"));
 }
+
+#[tokio::test]
+async fn a_parent_on_a_peer_that_ends_while_it_is_asked_about_is_asked_about_again() {
+    let root = crate::test_tmp().join(format!("hc-afar-{}", crate::platform::random_hex()));
+    let paths = Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.clone(),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    let (frames, mut rx) = mpsc::unbounded_channel();
+    let line = Line::new(frames, &json!({}));
+    let child = {
+        let mut st = core.lock();
+        st.peers.insert("p1".into(), Peer { name: "desk".into(), calls_me: "here".into(), outbox: vec![] });
+        st.peer_lines.insert("p1".into(), (1, line.clone()));
+        let new = crate::terminals::NewTerminal {
+            parent: Some("p1/t3".into()),
+            argv: vec!["sh".into()],
+            ..Default::default()
+        };
+        st.reg.create(new, 0).unwrap()
+    };
+    let call = tokio::spawn({
+        let core = core.clone();
+        async move {
+            let call = crate::api::Call { core: &core, conn: None, plain: None };
+            let params = json!({"terminal": crate::terminals::address(child)});
+            crate::api::dispatch(&call, "terminal.end_with_parent", params).await
+        }
+    });
+    for state in ["live", "finished"] {
+        let asked = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
+        let frame = asked.expect("asked about the parent").unwrap();
+        let request: Value = serde_json::from_slice(&frame[wire::HEADER..]).unwrap();
+        assert_eq!((&request["method"], &request["params"]["terminal"]), (&json!("terminal.get"), &json!("t3")));
+        assert!(core.lock().end_with_parent("p1/t3").is_empty(), "nothing asked to end with it yet");
+        line.take_reply(crate::rpc::response(request["id"].clone(), Ok(json!({"address": "t3", "state": state}))));
+    }
+    let refused = call.await.unwrap().unwrap_err();
+    assert_eq!(
+        (refused.kind.as_ref(), refused.message.as_ref()),
+        ("unavailable", "desk/t3, the parent of t1, has ended")
+    );
+    assert!(!core.lock().reg.terminals[&child].die_with_parent);
+    drop(core);
+    let _ = std::fs::remove_dir_all(root);
+}

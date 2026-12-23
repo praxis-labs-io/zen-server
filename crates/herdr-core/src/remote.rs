@@ -37,7 +37,7 @@ use mirror::mirror_event;
 pub use mirror::rename_mirror;
 use mirror::{mirror_events, mirror_replace};
 use orphans::deliver_orphan_notices;
-pub use orphans::{forget_orphan_notices, orphaned, orphaned_afar, send_orphan_notices};
+pub use orphans::{forget_orphan_notices, orphaned, orphaned_afar, parent_afar_runs, send_orphan_notices};
 pub use peers::{
     Peer, answerable, as_listed, called_there, from_peer, is_peer, parents_by_peer_id, peer_address, peer_joined,
     peer_left, peer_named, reply_in, tell_peer,

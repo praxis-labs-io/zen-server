@@ -10,7 +10,7 @@ It does not arrange windows; use `herdr-app --skill` for that.
 `$HC_TERMINAL_ID` is your address. Terminals you start are your children.
 They end when you end, unless started with `--outlive-parent` or told later
 with `hc outlive-parent <t>`. `hc end-with-parent <t>` undoes either,
-while the parent runs. A parent on another machine is not checked. You stay
+while the parent runs. A parent's machine must be connected. You stay
 its parent and get its notes.
 `<t>` below means an ID (`t7`), a name (`review`), or `machine/t7`.
 Piped output is JSON except `run`, `exec`, `read`, and `file read` (text).

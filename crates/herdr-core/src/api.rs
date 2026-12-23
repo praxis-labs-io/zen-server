@@ -131,7 +131,7 @@ methods! { Ctx<'_>;
         "Let a live terminal keep running when its parent's program ends, as `terminal.run` with `outlive_parent` does. It keeps its parent, which still gets notes about it. `terminal.end_with_parent` sets it back; a terminal that already outlives its parent gets the same answer. Works after the parent ended too, until the core starts ending this terminal; from then on it is refused.",
         errors ["not_found", "machine_unknown", "finished", "unavailable"];
     "terminal.end_with_parent" => terminal_end_with_parent, TerminalParams => Public,
-        "End a live terminal when its parent's program ends, as `terminal.run` does without `outlive_parent`. The reverse of `terminal.outlive_parent`; a terminal that already ends with its parent gets the same answer. Refused `unavailable` when it has no parent, when its parent here has ended, and once the core starts ending this terminal. A parent on another machine is not checked, so with one that already ended the terminal keeps running.",
+        "End a live terminal when its parent's program ends, as `terminal.run` does without `outlive_parent`. The reverse of `terminal.outlive_parent`; a terminal that already ends with its parent gets the same answer. Refused `unavailable` when it has no parent, when its parent has ended, when its parent's machine cannot be asked, and once the core starts ending this terminal.",
         errors ["not_found", "machine_unknown", "finished", "unavailable"];
     "terminal.label" => terminal_label, LabelParams => Public,
         "Set or remove labels (free-form `key=value`, never interpreted).",
@@ -510,26 +510,39 @@ async fn terminal_end_with_parent(core: Ctx<'_>, p: TerminalParams) -> Result<Pu
 
 async fn die_with_parent(core: Ctx<'_>, p: TerminalParams, dies: bool) -> Result<Public, RpcError> {
     let id = resolve(core, &p.terminal)?;
-    {
-        let mut st = core.lock();
-        live(&st, id)?;
-        let address = crate::terminals::address(id);
-        if st.killing.contains(&id) {
-            let hint = crate::hints::Hint::Read(&address).say();
-            return Err(RpcError::new("unavailable", format!("{address} is already ending"), hint));
-        }
-        if dies {
-            st.reg.parent_to_end_with(id).map_err(|why| RpcError::new("unavailable", why, ""))?;
-        }
-        let t = st.reg.terminals.get_mut(&id).expect("live");
-        if std::mem::replace(&mut t.die_with_parent, dies) != dies {
-            core.emit(&mut st, "die_with_parent", id, json!({"die_with_parent": dies}));
-            core.save(&st);
-        }
+    let address = crate::terminals::address(id);
+    // A parent on a peer is asked for again when any parent ended meanwhile: its notice may have come before the change.
+    let mut asked = None;
+    while let Some(parent) = set_die_with_parent(core, id, dies, &mut asked)? {
+        crate::remote::parent_afar_runs(core, &parent, &address).await?;
     }
     let result = public(core, id);
     core.flush_saved().await?;
     result
+}
+
+/// The parent on a peer to ask for first, with nothing changed, or `None` once set.
+fn set_die_with_parent(core: &Core, id: u32, dies: bool, asked: &mut Option<u64>) -> Result<Option<String>, RpcError> {
+    let mut st = core.lock();
+    live(&st, id)?;
+    let address = crate::terminals::address(id);
+    if st.killing.contains(&id) {
+        let hint = crate::hints::Hint::Read(&address).say();
+        return Err(RpcError::new("unavailable", format!("{address} is already ending"), hint));
+    }
+    if dies {
+        let parent = st.reg.parent_to_end_with(id).map_err(|why| RpcError::new("unavailable", why, ""))?;
+        if parent.contains('/') && *asked != Some(st.parents_ended) {
+            *asked = Some(st.parents_ended);
+            return Ok(Some(parent.into()));
+        }
+    }
+    let t = st.reg.terminals.get_mut(&id).expect("live");
+    if std::mem::replace(&mut t.die_with_parent, dies) != dies {
+        core.emit(&mut st, "die_with_parent", id, json!({"die_with_parent": dies}));
+        core.save(&st);
+    }
+    Ok(None)
 }
 
 async fn terminal_label(core: Ctx<'_>, p: LabelParams) -> Result<Public, RpcError> {
