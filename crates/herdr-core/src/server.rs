@@ -24,9 +24,14 @@ pub(crate) fn stops_when_cancelled(method: &str) -> bool {
     matches!(method, "terminal.send" | "terminal.end_with_parent")
 }
 
+/// Whether the caller of the call being handled gave up on it.
+pub(crate) fn cancelled() -> bool {
+    SEND_CANCELLED.try_with(|c| c.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(false)
+}
+
 pub(crate) fn check_cancelled() -> Result<(), RpcError> {
-    if SEND_CANCELLED.try_with(|c| c.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(false) {
-        Err(RpcError::new("cancelled", "cancelled before it did anything", "call again if still needed"))
+    if cancelled() {
+        Err(RpcError::new("cancelled", "send cancelled before typing", "send again if still needed"))
     } else {
         Ok(())
     }

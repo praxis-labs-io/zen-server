@@ -224,7 +224,7 @@ impl Line {
                 "it may have happened there; check, then retry",
             )
         };
-        let (tx, rx) = oneshot::channel();
+        let (tx, mut rx) = oneshot::channel();
         {
             let mut pending = lock(&self.pending);
             if self.closed.load(Ordering::Relaxed) {
@@ -240,14 +240,26 @@ impl Line {
         };
         self.frames.send(wire::encode(0, wire::DATA, req.as_bytes())).map_err(|_| lost())?;
         let reply = tokio::select! {
-            reply = tokio::time::timeout(deadline, rx) => reply.map_err(|_| {
+            reply = tokio::time::timeout(deadline, &mut rx) => reply.map_err(|_| {
                 RpcError::new(
                     "unavailable",
                     format!("{machine} didn't answer within {} s", deadline.as_secs()),
                     late,
                 )
             })?,
-            err = crate::server::send_cancelled(), if crate::server::stops_when_cancelled(method) => return Err(err),
+            err = crate::server::send_cancelled(), if crate::server::stops_when_cancelled(method) => {
+                if method != "terminal.end_with_parent" {
+                    return Err(err);
+                }
+                // The change may be made there with its reply on the way, or here already.
+                Ok(rx.try_recv().map_err(|_| {
+                    RpcError::new(
+                        "cancelled",
+                        format!("cancelled, but {machine} may already have made the change"),
+                        "check the terminal before retrying",
+                    )
+                })?)
+            },
         };
         let reply = reply.map_err(|_| lost())?;
         match reply.get("error") {
