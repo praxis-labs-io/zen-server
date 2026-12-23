@@ -890,38 +890,38 @@ async fn an_end_with_parent_that_timed_out_says_it_may_already_have_completed() 
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_forwarded_end_with_parent_cancelled_here_never_claims_it_changed_nothing() {
-    for replied in std::iter::once(false).chain([true; 30]) {
-        let (frames, mut sent) = mpsc::unbounded_channel();
-        let line = Line::new(frames, &json!({}));
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let params = json!({"terminal": "t1"});
-        let call = line.call("rohan", "terminal.end_with_parent", params, Duration::from_secs(30));
-        let mut call = Box::pin(crate::server::SEND_CANCELLED.scope(cancelled.clone(), call));
-        let mut polled = std::task::Context::from_waker(std::task::Waker::noop());
-        assert!(call.as_mut().poll(&mut polled).is_pending());
-        let mut next = || -> Value { serde_json::from_slice(&sent.try_recv().unwrap()[wire::HEADER..]).unwrap() };
-        let asked = next();
-        cancelled.store(true, Ordering::Relaxed);
-        if replied {
-            line.take_reply(crate::rpc::response(asked["id"].clone(), Ok(json!({"die_with_parent": true}))));
+async fn a_forwarded_call_cancelled_here_never_claims_it_did_nothing() {
+    let end = ("cancelled, but rohan may already have made the change", "check the terminal before retrying");
+    let send =
+        ("send cancelled, but the text may already have been typed on rohan", "read the terminal before sending again");
+    for (method, (why, hint)) in [("terminal.end_with_parent", end), ("terminal.send", send)] {
+        for replied in std::iter::once(false).chain([true; 30]) {
+            let (frames, mut sent) = mpsc::unbounded_channel();
+            let line = Line::new(frames, &json!({}));
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let call = line.call("rohan", method, json!({"terminal": "t1"}), Duration::from_secs(30));
+            let mut call = Box::pin(crate::server::SEND_CANCELLED.scope(cancelled.clone(), call));
+            let mut polled = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(call.as_mut().poll(&mut polled).is_pending());
+            let mut next = || -> Value { serde_json::from_slice(&sent.try_recv().unwrap()[wire::HEADER..]).unwrap() };
+            let asked = next();
+            cancelled.store(true, Ordering::Relaxed);
+            if replied {
+                line.take_reply(crate::rpc::response(asked["id"].clone(), Ok(json!("done"))));
+            }
+            tokio::time::advance(Duration::from_millis(50)).await;
+            let std::task::Poll::Ready(result) = call.as_mut().poll(&mut polled) else { panic!("still waiting") };
+            if replied {
+                assert_eq!(result.expect("the reply already here"), "done");
+                continue;
+            }
+            let gave_up = result.unwrap_err();
+            assert_eq!(
+                (gave_up.kind.as_ref(), gave_up.message.as_ref(), gave_up.hint.as_ref()),
+                ("cancelled", why, hint)
+            );
+            let told = next();
+            assert_eq!((&told["method"], &told["params"]["id"]), (&json!("$/cancelRequest"), &asked["id"]));
         }
-        tokio::time::advance(Duration::from_millis(50)).await;
-        let std::task::Poll::Ready(result) = call.as_mut().poll(&mut polled) else { panic!("still waiting") };
-        if replied {
-            assert_eq!(result.expect("the reply already here")["die_with_parent"], true);
-            continue;
-        }
-        let gave_up = result.unwrap_err();
-        assert_eq!(
-            (gave_up.kind.as_ref(), gave_up.message.as_ref(), gave_up.hint.as_ref()),
-            (
-                "cancelled",
-                "cancelled, but rohan may already have made the change",
-                "check the terminal before retrying"
-            )
-        );
-        let told = next();
-        assert_eq!((&told["method"], &told["params"]["id"]), (&json!("$/cancelRequest"), &asked["id"]));
     }
 }

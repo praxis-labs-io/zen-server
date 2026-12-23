@@ -247,18 +247,19 @@ impl Line {
                     late,
                 )
             })?,
-            err = crate::server::send_cancelled(), if crate::server::stops_when_cancelled(method) => {
-                if method != "terminal.end_with_parent" {
-                    return Err(err);
-                }
-                // The change may be made there with its reply on the way, or here already.
-                Ok(rx.try_recv().map_err(|_| {
-                    RpcError::new(
-                        "cancelled",
+            () = crate::server::given_up(), if crate::server::stops_when_cancelled(method) => {
+                // It may be done there with its reply on the way, or the reply is already here.
+                let (why, hint) = match method {
+                    "terminal.send" => (
+                        format!("send cancelled, but the text may already have been typed on {machine}"),
+                        "read the terminal before sending again",
+                    ),
+                    _ => (
                         format!("cancelled, but {machine} may already have made the change"),
                         "check the terminal before retrying",
-                    )
-                })?)
+                    ),
+                };
+                Ok(rx.try_recv().map_err(|_| RpcError::new("cancelled", why, hint))?)
             },
         };
         let reply = reply.map_err(|_| lost())?;
