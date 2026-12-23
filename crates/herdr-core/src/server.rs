@@ -678,6 +678,21 @@ mod tests {
         let new = crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() };
         let id = core.lock().reg.create(new, 0).unwrap();
         let (client, server) = tokio::net::UnixStream::pair().unwrap();
+        // A test whose exec fails leaves SIGPIPE on for this whole process.
+        #[cfg(target_os = "macos")]
+        unsafe {
+            use std::os::fd::AsRawFd;
+            let on: libc::c_int = 1;
+            let size = std::mem::size_of_val(&on) as libc::socklen_t;
+            let set = libc::setsockopt(
+                server.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_NOSIGPIPE,
+                (&raw const on).cast(),
+                size,
+            );
+            assert_eq!(set, 0);
+        }
         let (read, write) = server.into_split();
         let serving = tokio::spawn(connection(core.clone(), read, write));
         let mut client = BufReader::new(client);
