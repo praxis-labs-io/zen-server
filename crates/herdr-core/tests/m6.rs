@@ -228,6 +228,38 @@ fn a_running_child_told_to_outlive_its_parent_still_notifies_it_then_stays() {
 }
 
 #[test]
+fn a_running_child_told_to_end_with_its_parent_again_does() {
+    let s = session();
+    let p = run(&s, &[], "sleep 100");
+    let started = run(&s, &["--parent", &p, "--outlive-parent"], "sleep 100");
+    let told_later = run(&s, &["--parent", &p], "sleep 100");
+    s.json(&["outlive-parent", &told_later]);
+    for t in [&started, &started, &told_later] {
+        let told = s.json(&["end-with-parent", t]);
+        assert_eq!((&told["die_with_parent"], &told["parent"]), (&json!(true), &json!(p)), "{told}");
+    }
+    s.hc(&["server", "restart"]);
+    s.json(&["kill", &p]);
+    for t in [&started, &told_later] {
+        wait_until("child ends", || get(&s, t)["state"] == "finished");
+    }
+}
+
+#[test]
+fn a_child_with_no_running_parent_is_not_told_it_will_end_with_it() {
+    let s = session();
+    let p = run(&s, &[], "sleep 100");
+    let orphan = run(&s, &["--parent", &p, "--outlive-parent"], "sleep 100");
+    let alone = run(&s, &["--no-parent"], "sleep 100");
+    s.json(&["kill", &p]);
+    for t in [&orphan, &alone] {
+        let (_, refused) = s.err(&["--json", "end-with-parent", t]);
+        assert_eq!(refused["error"]["kind"], "unavailable", "{refused}");
+        assert_eq!(get(&s, t)["die_with_parent"], false);
+    }
+}
+
+#[test]
 fn every_stop_block_resume_error_and_exit_of_a_child_is_one_note() {
     let s = session();
     let p = run(&s, &[], "stty -echo; r state=idle; while read -r l; do echo \"parent-got:$l\"; done");

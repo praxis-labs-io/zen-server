@@ -378,6 +378,20 @@ fn a_child_on_another_machine_told_to_outlive_its_parent_stays() {
 }
 
 #[test]
+fn a_child_on_another_machine_told_to_end_with_its_parent_again_does() {
+    let (rohan, s) = with_rohan();
+    let (parent, child) = parent_with_child_on_rohan(&s, &["--outlive-parent"], "sleep 100");
+    let mut events = s.connect();
+    events.call(1, "events.subscribe", json!({"terminal": child}));
+    let told = s.json(&["end-with-parent", &child]);
+    assert_eq!((&told["address"], &told["die_with_parent"]), (&json!(child), &json!(true)), "{told}");
+    let event = next_event(&mut events, |m| m["params"]["type"] == "die_with_parent");
+    assert_eq!(event["params"]["data"], json!({"die_with_parent": true}), "{event}");
+    s.json(&["kill", &parent]);
+    wait_until("the child there ended", || get(&rohan, "t1")["state"] == "finished");
+}
+
+#[test]
 fn a_child_ends_with_its_parent_after_the_parents_machine_was_renamed() {
     let (rohan, s) = with_rohan();
     let rename = |name: &str| {

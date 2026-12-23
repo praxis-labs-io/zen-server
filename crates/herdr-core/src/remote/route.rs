@@ -12,6 +12,7 @@ const ON_A_TERMINAL: &[&str] = &[
     "terminal.label",
     "terminal.keep",
     "terminal.outlive_parent",
+    "terminal.end_with_parent",
     "terminal.read",
     "terminal.send",
     "terminal.keys",

@@ -128,7 +128,10 @@ methods! { Ctx<'_>;
     "terminal.keep" => terminal_keep, KeepParams => Public,
         "Set whether a live terminal restarts as a shell after loss, including death by signal without an exit code. Exit with a code and explicit kill close it. Recovery runs on every OS after a grace delay, except while the core stops/restarts or Windows reports session shutdown. Streams end on loss; reattach after restarted.", errors ["not_found", "invalid_params", "unavailable"];
     "terminal.outlive_parent" => terminal_outlive_parent, TerminalParams => Public,
-        "Let a live terminal keep running when its parent's program ends, as `terminal.run` with `outlive_parent` does. It keeps its parent, which still gets notes about it. One way; a terminal that already outlives its parent gets the same answer. Works after the parent ended too, until the core starts ending this terminal; from then on it is refused.",
+        "Let a live terminal keep running when its parent's program ends, as `terminal.run` with `outlive_parent` does. It keeps its parent, which still gets notes about it. `terminal.end_with_parent` sets it back; a terminal that already outlives its parent gets the same answer. Works after the parent ended too, until the core starts ending this terminal; from then on it is refused.",
+        errors ["not_found", "machine_unknown", "finished", "unavailable"];
+    "terminal.end_with_parent" => terminal_end_with_parent, TerminalParams => Public,
+        "End a live terminal when its parent's program ends, as `terminal.run` does without `outlive_parent`. The reverse of `terminal.outlive_parent`; a terminal that already ends with its parent gets the same answer. Refused `unavailable` when it has no parent, when its parent here has ended, and once the core starts ending this terminal. A parent on another machine is not checked, so with one that already ended the terminal keeps running.",
         errors ["not_found", "machine_unknown", "finished", "unavailable"];
     "terminal.label" => terminal_label, LabelParams => Public,
         "Set or remove labels (free-form `key=value`, never interpreted).",
@@ -498,18 +501,29 @@ async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public, RpcError>
 }
 
 async fn terminal_outlive_parent(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcError> {
+    die_with_parent(core, p, false).await
+}
+
+async fn terminal_end_with_parent(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcError> {
+    die_with_parent(core, p, true).await
+}
+
+async fn die_with_parent(core: Ctx<'_>, p: TerminalParams, dies: bool) -> Result<Public, RpcError> {
     let id = resolve(core, &p.terminal)?;
     {
         let mut st = core.lock();
         live(&st, id)?;
+        let address = crate::terminals::address(id);
         if st.killing.contains(&id) {
-            let address = crate::terminals::address(id);
             let hint = crate::hints::Hint::Read(&address).say();
             return Err(RpcError::new("unavailable", format!("{address} is already ending"), hint));
         }
+        if dies {
+            st.reg.parent_to_end_with(id).map_err(|why| RpcError::new("unavailable", why, ""))?;
+        }
         let t = st.reg.terminals.get_mut(&id).expect("live");
-        if std::mem::take(&mut t.die_with_parent) {
-            core.emit(&mut st, "die_with_parent", id, json!({"die_with_parent": false}));
+        if std::mem::replace(&mut t.die_with_parent, dies) != dies {
+            core.emit(&mut st, "die_with_parent", id, json!({"die_with_parent": dies}));
             core.save(&st);
         }
     }
