@@ -233,10 +233,10 @@ impl Line {
             pending.insert(id, (tx, sink));
         }
         let _asked = Asked { line: self, id };
-        let late = if method == "terminal.send" {
-            crate::hints::Hint::ReadBeforeRetry
-        } else {
-            crate::hints::Hint::BusyOrStuck
+        let late = match method {
+            "terminal.send" => crate::hints::Hint::ReadBeforeRetry.say(),
+            "terminal.end_with_parent" => "it may already have completed; check the terminal before retrying".into(),
+            _ => crate::hints::Hint::BusyOrStuck.say(),
         };
         self.frames.send(wire::encode(0, wire::DATA, req.as_bytes())).map_err(|_| lost())?;
         let reply = tokio::select! {
@@ -244,7 +244,7 @@ impl Line {
                 RpcError::new(
                     "unavailable",
                     format!("{machine} didn't answer within {} s", deadline.as_secs()),
-                    late.say(),
+                    late,
                 )
             })?,
             err = crate::server::send_cancelled(), if crate::server::stops_when_cancelled(method) => return Err(err),

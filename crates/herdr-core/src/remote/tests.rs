@@ -876,3 +876,15 @@ async fn a_parent_on_a_peer_is_asked_about_no_longer_than_a_caller_with_a_shorte
     drop(core);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_end_with_parent_that_timed_out_says_it_may_already_have_completed() {
+    let (frames, _sent) = mpsc::unbounded_channel();
+    let line = Line::new(frames, &json!({}));
+    let params = json!({"terminal": "t1"});
+    let late = line.call("rohan", "terminal.end_with_parent", params, Duration::from_secs(30)).await.unwrap_err();
+    assert_eq!(
+        (late.message.as_ref(), late.hint.as_ref()),
+        ("rohan didn't answer within 30 s", "it may already have completed; check the terminal before retrying")
+    );
+}
