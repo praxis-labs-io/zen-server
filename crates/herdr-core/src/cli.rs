@@ -61,6 +61,8 @@ enum Cmd {
     Keep(crate::api::KeepParams),
     /// Let a running terminal keep running when its parent's program ends.
     OutliveParent(TerminalParams),
+    /// End a running terminal when its parent's program ends, undoing outlive-parent.
+    EndWithParent(TerminalParams),
     /// Paste text into a terminal and press Enter (waits for a person's unfinished draft).
     Send(SendParams),
     /// Wait for your children (--children any) or one terminal, whose message to you also ends it.
@@ -490,6 +492,12 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             let human = describe(&r);
             Out { json: r, human }
         }
+        Cmd::EndWithParent(mut p) => {
+            p.terminal = pick(p.terminal)?;
+            let r = call("terminal.end_with_parent", to(&p))?;
+            let human = describe(&r);
+            Out { json: r, human }
+        }
         Cmd::Label(p) => {
             let r = call("terminal.label", to(&p))?;
             let human = describe(&r);
@@ -754,6 +762,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("label", "terminal.label"),
     ("keep", "terminal.keep"),
     ("outlive-parent", "terminal.outlive_parent"),
+    ("end-with-parent", "terminal.end_with_parent"),
     ("send", "terminal.send"),
     ("wait", "terminal.wait"),
     ("keys", "terminal.keys"),

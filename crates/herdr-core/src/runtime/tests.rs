@@ -381,7 +381,7 @@ pub(crate) fn test_core() -> (Arc<Core>, PathBuf) {
 }
 
 #[tokio::test]
-async fn a_child_already_ending_with_its_parent_is_not_told_it_will_outlive_it() {
+async fn a_child_already_ending_with_its_parent_is_told_nothing_new() {
     let (core, root) = test_core();
     let id = {
         let mut st = core.lock();
@@ -397,8 +397,10 @@ async fn a_child_already_ending_with_its_parent_is_not_told_it_will_outlive_it()
     };
     let call = crate::api::Call { core: &core, conn: None, plain: None };
     let params = json!({"terminal": crate::terminals::address(id)});
-    let refused = crate::api::dispatch(&call, "terminal.outlive_parent", params).await.unwrap_err();
-    assert_eq!(refused.kind, "unavailable");
+    for method in ["terminal.outlive_parent", "terminal.end_with_parent"] {
+        let refused = crate::api::dispatch(&call, method, params.clone()).await.unwrap_err();
+        assert_eq!((refused.kind.as_ref(), refused.message.as_ref()), ("unavailable", "t1 is already ending"));
+    }
     assert!(core.lock().reg.terminals[&id].die_with_parent);
     drop(core);
     remove_root(&root);

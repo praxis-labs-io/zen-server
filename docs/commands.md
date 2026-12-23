@@ -26,6 +26,7 @@ Terminals
   keep <t> [--off]            recover lost terminals in place (also run --keep)
                               signal death recovers too; streams end on loss, reattach
   outlive-parent <t>          keep it running when its parent ends (also run --outlive-parent)
+  end-with-parent <t>         end it when its parent ends, undoing outlive-parent
 
 Talk to programs
   send <t> <text>             paste text and press enter
@@ -54,7 +55,8 @@ More
   schema                      the API as JSON Schema, for app builders
 
 <t> is an address like t7 or t1b, or a name. In a terminal, attach, read, get,
-kill, rm, wait, interrupt and outlive-parent pick one when it's left out.
+kill, rm, wait, interrupt, outlive-parent and end-with-parent pick one when
+it's left out.
 Options: --json (default when piped; run and read print text), -V --version,
 --licenses (what hc includes, and their licenses).
 Per command: hc <command> --help
@@ -101,6 +103,21 @@ Options:
       --json               JSON output even in a terminal
       --session <SESSION>  The hc session to reach, like HC_SESSION (one command that reads the same in sh, cmd and PowerShell)
   -h, --help               Print help
+```
+
+## hc end-with-parent
+
+```text
+End a running terminal when its parent's program ends, undoing outlive-parent
+
+Usage: hc end-with-parent [OPTIONS] [TERMINAL]
+
+Arguments:
+  [TERMINAL]  The terminal: `t7`, a name, or `machine/t7`
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
 ```
 
 ## hc events

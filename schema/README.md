@@ -157,7 +157,7 @@ Each event's `data`, and how to apply it to a snapshot:
 | `lost` | `{reason, exit_code, signal, finished_ms: null}` | kept terminal remains `live`; set these, clear `pid` and drop `foreground` |
 | `restarted` | the whole `Terminal` record | replace it; reattach to the new shell |
 | `keep` | `{keep}` | set `keep` |
-| `die_with_parent` | `{die_with_parent: false}`: it now outlives its parent | set `die_with_parent` |
+| `die_with_parent` | `{die_with_parent}`: false when it now outlives its parent, true when it ends with it again | set `die_with_parent` |
 | `finished` | `{reason, exit_code, signal, finished_ms}`, plus `ended_by_user` when the user ended it | set `state: "finished"` and these, and drop `foreground`; status is cleared just before (a `status` event) |
 | `removed` | `{}` | drop it |
 | `status` | `{status, records, reported, first_task}`: the root status (null when cleared), every record by key, whether it ever reported, whether its launch task is still pending | replace the first three |
