@@ -5,6 +5,7 @@ mod common;
 
 use common::*;
 use serde_json::{Value, json};
+use std::io::Write;
 
 #[test]
 fn a_first_foreground_remote_child_can_reach_only_its_parent() {
@@ -444,9 +445,12 @@ fn a_caller_that_gave_up_does_not_have_the_child_end_with_its_parent_later() {
     parent_with_child_on_rohan(&s, &["--outlive-parent"], "sleep 100");
     let parent_there = get(&rohan, "t1")["parent"].as_str().unwrap().to_string();
     let pid = s.json(&["server", "status"])["pid"].as_i64().unwrap() as i32;
-    let mut caller = common::framed::Framed::open(&rohan);
     unsafe { libc::kill(pid, libc::SIGSTOP) };
     let paused = PausedCore(pid);
+    let request =
+        json!({"jsonrpc": "2.0", "id": 1, "method": "terminal.end_with_parent", "params": {"terminal": "t1"}});
+    writeln!(rohan.connect().writer, "{request}").unwrap();
+    let mut caller = common::framed::Framed::open(&rohan);
     let mut send = |message: Value| caller.send(0, herdr_core::wire::DATA, message.to_string().as_bytes());
     send(json!({"jsonrpc": "2.0", "id": 42, "method": "terminal.end_with_parent", "params": {"terminal": "t1"}}));
     send(json!({"jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"id": 42}}));

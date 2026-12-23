@@ -522,6 +522,7 @@ async fn die_with_parent(
     let settle = async {
         while let Some(parent) = set_die_with_parent(core, id, dies, &mut asked)? {
             crate::remote::parent_afar_runs(core, &parent, &address).await?;
+            crate::server::check_cancelled()?;
         }
         Ok(())
     };

@@ -20,7 +20,7 @@ tokio::task_local! {
 
 pub(crate) fn check_cancelled() -> Result<(), RpcError> {
     if SEND_CANCELLED.try_with(|c| c.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(false) {
-        Err(RpcError::new("cancelled", "send cancelled before typing", "send again if still needed"))
+        Err(RpcError::new("cancelled", "cancelled before it did anything", "call again if still needed"))
     } else {
         Ok(())
     }
@@ -240,7 +240,7 @@ async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut write: Write
                     platform::reply_closed(read.get_ref()).await;
                 } => return Ok(()),
             },
-            Some("terminal.send") => {
+            Some("terminal.send" | "terminal.end_with_parent") => {
                 let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let handling = SEND_CANCELLED.scope(cancelled.clone(), handling);
                 tokio::pin!(handling);
@@ -401,7 +401,7 @@ async fn write_frames(core: Arc<Core>, conn: Arc<Conn>, mut write: Writer) -> io
 
 async fn read_frames(core: &Arc<Core>, conn: &Arc<Conn>, read: &mut Reader) -> io::Result<()> {
     let u16_at = |p: &[u8], i: usize| u16::from_le_bytes([p[i], p[i + 1]]);
-    // Calls running for this connection by request id that end when it
+    // Execs and puts running for this connection by request id: they end when it
     // closes, or when it gives up on one (`$/cancelRequest`).
     let mut execs = Execs::default();
     let mut sends = Sends::default();
@@ -453,10 +453,7 @@ async fn read_frames(core: &Arc<Core>, conn: &Arc<Conn>, read: &mut Reader) -> i
                     continue;
                 }
                 let task = tokio::spawn(call);
-                if matches!(
-                    request["method"].as_str(),
-                    Some("machine.exec" | "terminal.put" | "folder.watch" | "terminal.end_with_parent")
-                ) {
+                if matches!(request["method"].as_str(), Some("machine.exec" | "terminal.put" | "folder.watch")) {
                     execs.0.retain(|(_, exec)| !exec.is_finished());
                     execs.0.push((request["id"].to_string(), task.abort_handle()));
                 }
@@ -488,14 +485,15 @@ async fn read_frames(core: &Arc<Core>, conn: &Arc<Conn>, read: &mut Reader) -> i
     Ok(())
 }
 
-/// Only the draft hold observes cancellation; input already being typed must finish.
+/// Calls that stop for a caller that gave up. Only a send's draft hold and a question to a parent's machine observe it:
+/// input already being typed must finish, and so must a change already made.
 #[derive(Default)]
 pub(crate) struct Sends(Vec<(String, std::sync::Weak<std::sync::atomic::AtomicBool>)>);
 
 impl Sends {
     pub(crate) fn track(&mut self, request: &Value) -> Arc<std::sync::atomic::AtomicBool> {
         let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        if request["method"] == "terminal.send" {
+        if matches!(request["method"].as_str(), Some("terminal.send" | "terminal.end_with_parent")) {
             self.0.retain(|(_, flag)| flag.strong_count() > 0);
             self.0.push((request["id"].to_string(), Arc::downgrade(&cancelled)));
         }
@@ -519,7 +517,7 @@ impl Drop for Sends {
     }
 }
 
-/// A connection's running calls that end with it, by request id: execs, puts, watches and ending with a parent.
+/// A connection's running execs by request id, ended with it.
 #[derive(Default)]
 struct Execs(Vec<(String, tokio::task::AbortHandle)>);
 
