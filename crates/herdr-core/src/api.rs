@@ -130,9 +130,9 @@ methods! { Ctx<'_>;
     "terminal.outlive_parent" => terminal_outlive_parent, TerminalParams => Public,
         "Let a live terminal keep running when its parent's program ends, as `terminal.run` with `outlive_parent` does. It keeps its parent, which still gets notes about it. `terminal.end_with_parent` sets it back; a terminal that already outlives its parent gets the same answer. Works after the parent ended too, until the core starts ending this terminal; from then on it is refused.",
         errors ["not_found", "machine_unknown", "finished", "unavailable"];
-    "terminal.end_with_parent" => terminal_end_with_parent, TerminalParams => Public,
-        "End a live terminal when its parent's program ends, as `terminal.run` does without `outlive_parent`. The reverse of `terminal.outlive_parent`; a terminal that already ends with its parent gets the same answer. Refused `unavailable` when it has no parent, when its parent here has ended, and once the core starts ending this terminal. A parent on another machine is not checked, so with one that already ended the terminal keeps running.",
-        errors ["not_found", "machine_unknown", "finished", "unavailable"];
+    "terminal.end_with_parent" => terminal_end_with_parent, EndWithParentParams => Public,
+        "End a live terminal when its parent's program ends, as `terminal.run` does without `outlive_parent`. The reverse of `terminal.outlive_parent`; a terminal that already ends with its parent gets the same answer. Refused `unavailable` when it has no parent, when its parent has ended, when its parent's machine cannot be asked, and once the core starts ending this terminal.",
+        errors ["not_found", "machine_unknown", "finished", "unavailable", "cancelled"];
     "terminal.label" => terminal_label, LabelParams => Public,
         "Set or remove labels (free-form `key=value`, never interpreted).",
         errors ["not_found", "machine_unknown", "invalid_params", "unavailable"];
@@ -501,35 +501,68 @@ async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public, RpcError>
 }
 
 async fn terminal_outlive_parent(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcError> {
-    die_with_parent(core, p, false).await
+    die_with_parent(core, p, false, None).await
 }
 
-async fn terminal_end_with_parent(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcError> {
-    die_with_parent(core, p, true).await
+async fn terminal_end_with_parent(core: Ctx<'_>, p: EndWithParentParams) -> Result<Public, RpcError> {
+    die_with_parent(core, p.of, true, p.caller_waits_ms).await
 }
 
-async fn die_with_parent(core: Ctx<'_>, p: TerminalParams, dies: bool) -> Result<Public, RpcError> {
+async fn die_with_parent(
+    core: Ctx<'_>,
+    p: TerminalParams,
+    dies: bool,
+    caller_waits_ms: Option<u64>,
+) -> Result<Public, RpcError> {
     let id = resolve(core, &p.terminal)?;
-    {
-        let mut st = core.lock();
-        live(&st, id)?;
-        let address = crate::terminals::address(id);
-        if st.killing.contains(&id) {
-            let hint = crate::hints::Hint::Read(&address).say();
-            return Err(RpcError::new("unavailable", format!("{address} is already ending"), hint));
+    let address = crate::terminals::address(id);
+    // A parent on a peer is asked for again when a parent there ended meanwhile: its notice may have come before the
+    // change. A caller elsewhere gives up after the whole timeout, and must not be told of a failure that then succeeds.
+    let mut asked = None;
+    let settle = async {
+        while let Some(parent) = set_die_with_parent(core, id, dies, &mut asked)? {
+            crate::remote::parent_afar_runs(core, &parent, &address).await?;
+            if crate::server::cancelled() {
+                let why = "cancelled before it changed anything";
+                return Err(RpcError::new("cancelled", why, "call again if still needed"));
+            }
         }
-        if dies {
-            st.reg.parent_to_end_with(id).map_err(|why| RpcError::new("unavailable", why, ""))?;
-        }
-        let t = st.reg.terminals.get_mut(&id).expect("live");
-        if std::mem::replace(&mut t.die_with_parent, dies) != dies {
-            core.emit(&mut st, "die_with_parent", id, json!({"die_with_parent": dies}));
-            core.save(&st);
-        }
-    }
+        Ok(())
+    };
+    let caller_waits = caller_waits_ms.map(std::time::Duration::from_millis);
+    let caller_waits =
+        caller_waits.unwrap_or_else(|| crate::config::load(&core.paths.config).unwrap_or_default().machine_timeout());
+    tokio::time::timeout(caller_waits / 2, settle).await.unwrap_or_else(|_| {
+        let why = format!("the machine of {address}'s parent did not say in time whether it is running");
+        Err(RpcError::new("unavailable", why, "try again later"))
+    })?;
     let result = public(core, id);
     core.flush_saved().await?;
     result
+}
+
+/// The parent on a peer to ask for first, with nothing changed, or `None` once set.
+fn set_die_with_parent(core: &Core, id: u32, dies: bool, asked: &mut Option<u64>) -> Result<Option<String>, RpcError> {
+    let mut st = core.lock();
+    live(&st, id)?;
+    let address = crate::terminals::address(id);
+    if st.killing.contains(&id) {
+        let hint = crate::hints::Hint::Read(&address).say();
+        return Err(RpcError::new("unavailable", format!("{address} is already ending"), hint));
+    }
+    if dies {
+        let parent = st.reg.parent_to_end_with(id).map_err(|why| RpcError::new("unavailable", why, ""))?;
+        if parent.contains('/') && !st.reg.terminals[&id].die_with_parent && *asked != Some(st.peer_parents_ended) {
+            *asked = Some(st.peer_parents_ended);
+            return Ok(Some(parent.into()));
+        }
+    }
+    let t = st.reg.terminals.get_mut(&id).expect("live");
+    if std::mem::replace(&mut t.die_with_parent, dies) != dies {
+        core.emit(&mut st, "die_with_parent", id, json!({"die_with_parent": dies}));
+        core.save(&st);
+    }
+    Ok(None)
 }
 
 async fn terminal_label(core: Ctx<'_>, p: LabelParams) -> Result<Public, RpcError> {
