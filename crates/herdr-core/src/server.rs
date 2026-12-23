@@ -286,11 +286,16 @@ async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut write: Write
     crate::remote::peer_joined(&core, &conn, &hello["params"]);
     // It ends when it closes, can't be written to, or stopped reading so long
     // that its replies passed `MAX_CONTROL`.
-    let mut reading = std::pin::pin!(read_frames(&core, &conn, &mut read));
+    let reading = async {
+        let mut reading = std::pin::pin!(read_frames(&core, &conn, &mut read));
+        tokio::select! {
+            result = &mut reading => result,
+            // It closed, but what it sent first is still to be read: a person's last key, a call.
+            _ = &mut writer => tokio::time::timeout(LAST_READ, &mut reading).await.unwrap_or(Ok(())),
+        }
+    };
     let result = tokio::select! {
-        result = &mut reading => result,
-        // It closed, but what it sent first is still to be read: a person's last key, a call.
-        _ = &mut writer => tokio::time::timeout(LAST_READ, &mut reading).await.unwrap_or(Ok(())),
+        result = reading => result,
         () = conn.end.notified() => Ok(()),
         () = conn.overflowed.notified() => {
             crate::log::line("core: a client stopped reading its replies: disconnected");
