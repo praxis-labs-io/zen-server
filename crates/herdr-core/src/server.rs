@@ -202,6 +202,9 @@ fn hostname() -> String {
     crate::addr::clean_name(name.split('.').next().unwrap_or_default())
 }
 
+/// How long what a client sent is still read once nothing can be written to it. One that closed ends it at once.
+const LAST_READ: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// A connection starts in plain mode (one JSON-RPC message per line);
 /// a successful `hello` with `framed: true` switches it to frames.
 async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut write: Writer) -> io::Result<()> {
@@ -283,9 +286,11 @@ async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut write: Write
     crate::remote::peer_joined(&core, &conn, &hello["params"]);
     // It ends when it closes, can't be written to, or stopped reading so long
     // that its replies passed `MAX_CONTROL`.
+    let mut reading = std::pin::pin!(read_frames(&core, &conn, &mut read));
     let result = tokio::select! {
-        result = read_frames(&core, &conn, &mut read) => result,
-        _ = &mut writer => Ok(()),
+        result = &mut reading => result,
+        // It closed, but what it sent first is still to be read: a person's last key, a call.
+        _ = &mut writer => tokio::time::timeout(LAST_READ, &mut reading).await.unwrap_or(Ok(())),
         () = conn.end.notified() => Ok(()),
         () = conn.overflowed.notified() => {
             crate::log::line("core: a client stopped reading its replies: disconnected");
@@ -649,5 +654,45 @@ mod tests {
         assert_eq!(id(Some("c")), "old");
         assert_ne!(id(Some("d")), "old", "and from then on a copy is told apart");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_a_client_sent_before_it_closed_is_read_though_writing_to_it_failed_first() {
+        use serde_json::json;
+        use tokio::io::AsyncReadExt;
+        let root = crate::test_tmp().join(format!("hc-last-{}", platform::random_hex()));
+        let paths = Paths {
+            socket: root.join("core.sock"),
+            holder_socket: root.join("holder.sock"),
+            state: root.clone(),
+            config: root.join("config.toml"),
+        };
+        paths.create_dirs().unwrap();
+        let core = Core::start(paths, api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+        let new = crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() };
+        let id = core.lock().reg.create(new, 0).unwrap();
+        let (client, server) = tokio::net::UnixStream::pair().unwrap();
+        let (read, write) = server.into_split();
+        let serving = tokio::spawn(connection(core.clone(), read, write));
+        let mut client = BufReader::new(client);
+        let hello = json!({"jsonrpc": "2.0", "id": 0, "method": "hello", "params": {"framed": true}});
+        client.get_mut().write_all(format!("{hello}\n").as_bytes()).await.unwrap();
+        client.read_line(&mut String::new()).await.unwrap();
+        let frame = |message: Value| wire::encode(0, wire::DATA, message.to_string().as_bytes());
+        let subscribe = json!({"jsonrpc": "2.0", "id": 1, "method": "events.subscribe", "params": {}});
+        client.get_mut().write_all(&frame(subscribe)).await.unwrap();
+        client.read_u8().await.unwrap();
+
+        let last = json!({"jsonrpc": "2.0", "id": 2, "method": "terminal.label",
+            "params": {"terminal": crate::terminals::address(id), "labels": {"last": "read"}}});
+        client.get_mut().try_write(&frame(last)).unwrap();
+        drop(client);
+        core.emit(&mut core.lock(), "labels", id, json!({}));
+        let _ = serving.await.unwrap();
+        tokio::task::yield_now().await;
+        assert_eq!(core.lock().reg.terminals[&id].labels.get("last").map(String::as_str), Some("read"));
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
     }
 }
