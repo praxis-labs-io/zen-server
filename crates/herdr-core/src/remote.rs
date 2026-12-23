@@ -220,7 +220,7 @@ impl Line {
                 "it may have happened there; check, then retry",
             )
         };
-        let (tx, rx) = oneshot::channel();
+        let (tx, mut rx) = oneshot::channel();
         {
             let mut pending = lock(&self.pending);
             if self.closed.load(Ordering::Relaxed) {
@@ -236,14 +236,21 @@ impl Line {
         };
         self.frames.send(wire::encode(0, wire::DATA, req.as_bytes())).map_err(|_| lost())?;
         let reply = tokio::select! {
-            reply = tokio::time::timeout(deadline, rx) => reply.map_err(|_| {
+            reply = tokio::time::timeout(deadline, &mut rx) => reply.map_err(|_| {
                 RpcError::new(
                     "unavailable",
                     format!("{machine} didn't answer within {} s", deadline.as_secs()),
                     late.say(),
                 )
             })?,
-            err = crate::server::send_cancelled(), if method == "terminal.send" => return Err(err),
+            // Typed there with its reply on the way, maybe, or the reply is already here.
+            _ = crate::server::send_cancelled(), if method == "terminal.send" => Ok(rx.try_recv().map_err(|_| {
+                RpcError::new(
+                    "cancelled",
+                    format!("send cancelled, but the text may already have been typed on {machine}"),
+                    "read the terminal before sending again",
+                )
+            })?),
         };
         let reply = reply.map_err(|_| lost())?;
         match reply.get("error") {

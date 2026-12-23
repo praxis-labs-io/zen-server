@@ -787,3 +787,40 @@ fn a_child_on_a_machine_this_core_added_may_be_answered_by_the_name_it_calls_bac
     assert!(answerable(&st, "m1/t5"));
     assert!(!answerable(&st, "elsewhere/t5"));
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_forwarded_send_cancelled_here_never_claims_nothing_was_typed() {
+    for replied in std::iter::once(false).chain([true; 30]) {
+        let (frames, mut sent) = mpsc::unbounded_channel();
+        let line = Line::new(frames, &json!({}));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let params = json!({"terminal": "t1", "text": "hi"});
+        let call = line.call("rohan", "terminal.send", params, Duration::from_secs(30));
+        let mut call = Box::pin(crate::server::SEND_CANCELLED.scope(cancelled.clone(), call));
+        let mut polled = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(call.as_mut().poll(&mut polled).is_pending());
+        let mut next = || -> Value { serde_json::from_slice(&sent.try_recv().unwrap()[wire::HEADER..]).unwrap() };
+        let asked = next();
+        cancelled.store(true, Ordering::Relaxed);
+        if replied {
+            line.take_reply(crate::rpc::response(asked["id"].clone(), Ok(json!({"status": "working"}))));
+        }
+        tokio::time::advance(Duration::from_millis(50)).await;
+        let std::task::Poll::Ready(result) = call.as_mut().poll(&mut polled) else { panic!("still waiting") };
+        if replied {
+            assert_eq!(result.expect("the reply already here")["status"], "working");
+            continue;
+        }
+        let gave_up = result.unwrap_err();
+        assert_eq!(
+            (gave_up.kind.as_ref(), gave_up.message.as_ref(), gave_up.hint.as_ref()),
+            (
+                "cancelled",
+                "send cancelled, but the text may already have been typed on rohan",
+                "read the terminal before sending again"
+            )
+        );
+        let told = next();
+        assert_eq!((&told["method"], &told["params"]["id"]), (&json!("$/cancelRequest"), &asked["id"]));
+    }
+}
