@@ -24,6 +24,10 @@ pub(crate) async fn send_with_receipt(
         return Err(RpcError::invalid_params("set_aside needs enter: the agent puts the draft back after a submit"));
     }
     let id = resolve(core, &p.terminal)?;
+    core.check_agent_foreground(id).await;
+    if let Some(cid) = p.caller.as_deref().and_then(crate::terminals::parse_id) {
+        core.check_agent_foreground(cid).await;
+    }
     let text = core.tagged(p.caller.as_deref(), p.caller_name.as_deref(), id, &p.text, false);
     let only_if = p.only_if.map(|w| word(&w));
     let how = crate::input::Typing {

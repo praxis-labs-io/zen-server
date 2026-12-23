@@ -517,6 +517,7 @@ impl Core {
             loop {
                 if submits {
                     crate::server::check_cancelled()?;
+                    self.check_agent_foreground(id).await;
                 }
                 let left = {
                     let mut st = self.lock();
@@ -648,6 +649,13 @@ impl Core {
         let hold = if let Message::Held(hold) = message { Some(hold) } else { None };
         let draft_wait = draft_timeout(&self.paths.config);
         self.type_in(id, quiet(), true, |st, t| {
+            if matches!(message, Message::Held(_))
+                && !t.reported
+                && t.held.is_none()
+                && t.foreground.as_ref().is_some_and(|f| f.shell)
+            {
+                return Err(held::dropped(id, "its program ended"));
+            }
             may_type(t, force, caller)?;
             if let Message::KeptTask(ready) = message {
                 crate::first_task::may_type(st, t, ready)?;
@@ -776,6 +784,7 @@ impl Core {
         timeout: Duration,
         caller: Option<&str>,
     ) -> Result<(Interrupted, String), RpcError> {
+        self.check_agent_foreground(id).await;
         let (reported, pid) = {
             let st = self.lock();
             let t = st.reg.terminals.get(&id).ok_or_else(|| RpcError::new("not_found", "terminal removed", ""))?;

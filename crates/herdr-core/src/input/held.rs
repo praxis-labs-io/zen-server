@@ -66,7 +66,7 @@ impl Drop for Place {
     }
 }
 
-fn dropped(id: u32, reason: &str) -> RpcError {
+pub(super) fn dropped(id: u32, reason: &str) -> RpcError {
     let address = crate::terminals::address(id);
     RpcError::new(
         "dropped",
@@ -109,6 +109,9 @@ impl Core {
         let st = self.lock();
         let t = st.reg.terminals.get(&id).filter(|t| t.is_live());
         let t = t.ok_or_else(|| dropped(id, "its terminal finished"))?;
+        if !t.reported && t.held.is_none() {
+            return Err(dropped(id, "its program ended"));
+        }
         let blocked = may_type(t, how.force, how.caller).is_err();
         if !blocked {
             *since = None;
@@ -138,6 +141,7 @@ impl Core {
                 tokio::select! {
                     _ = &mut turn => break,
                     _ = tokio::time::sleep(RECHECK) => {
+                        self.check_agent_foreground(id).await;
                         self.blocks(id, how, hold, &mut blocked_since)?;
                     }
                 }
@@ -145,6 +149,7 @@ impl Core {
         }
         let draft_wait = draft_timeout(&self.paths.config);
         loop {
+            self.check_agent_foreground(id).await;
             let blocked = self.blocks(id, how, hold, &mut blocked_since)?;
             let left = self
                 .lock()

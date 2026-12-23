@@ -210,47 +210,83 @@ impl Core {
             let live: Vec<u32> = self.lock().reg.terminals.values().filter(|t| t.is_live()).map(|t| t.id()).collect();
             for id in live {
                 self.reconcile_resume(id);
-                let (pgid, password_input) = self.foreground_facts(id).await;
-                let mut now = (pgid > 0).then(|| about(pgid)).flatten().map(|f| Foreground { password_input, ..f });
-                let mut st = self.lock();
-                let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.is_live()) else {
-                    continue;
-                };
-                let at_shell = crate::platform::foreground_tracks_jobs()
-                    && now.as_ref().is_some_and(|n| {
-                        let shell = t.restart_shell.as_deref().or(configured.as_deref());
-                        Some(n.pid as u32) == t.pid && at_shell(n, shell)
-                    });
-                if let Some(n) = &mut now {
-                    n.shell = at_shell;
-                }
-                let returned = !t.foreground.as_ref().is_some_and(|f| f.shell);
-                let pending_task = returned && t.first_task_turn.is_some();
-                let kept_task_over = at_shell && returned && t.kept_task.is_some();
-                let change = (at_shell
-                    && (t.status.is_some() || t.held.is_some() || !t.records.is_empty() || pending_task))
-                    .then(|| {
-                        t.first_task_turn = None;
-                        crate::status::Change { status: true, ..crate::status::reset(t) }
-                    });
-                let foreground_changed = t.foreground != now;
-                if let Some(f) = &now {
-                    t.last_cwd = Some(f.cwd.clone());
-                }
-                t.foreground = now.clone();
-                if change.is_some() || foreground_changed {
-                    self.save_soon();
-                }
-                if let Some(change) = change {
-                    self.status_changed(&mut st, id, change);
-                }
-                if kept_task_over {
-                    self.drop_kept_task(&mut st, id, "its program ended first");
-                }
-                if foreground_changed {
-                    self.emit(&mut st, "foreground", id, serde_json::to_value(&now).unwrap_or_default());
-                }
+                self.refresh_foreground(id, configured.as_deref()).await;
             }
+        }
+    }
+
+    pub(crate) async fn check_agent_foreground(&self, id: u32) {
+        let check = self
+            .lock()
+            .reg
+            .terminals
+            .get(&id)
+            .is_some_and(|t| t.is_live() && t.pid.is_some() && (t.reported || t.held.is_some()));
+        if check {
+            let configured = crate::config::load(&self.paths.config).and_then(|c| c.shell()).ok();
+            self.refresh_foreground(id, configured.as_deref()).await;
+        }
+    }
+
+    async fn refresh_foreground(&self, id: u32, configured: Option<&[String]>) {
+        for _ in 0..2 {
+            let stamp = {
+                let st = self.lock();
+                let Some(t) = st.reg.terminals.get(&id).filter(|t| t.is_live() && t.pid.is_some()) else {
+                    return;
+                };
+                (t.reported, t.status.clone(), t.held.clone(), t.records.clone())
+            };
+            let (pgid, password_input) = self.foreground_facts(id).await;
+            let mut now = (pgid > 0).then(|| about(pgid)).flatten().map(|f| Foreground { password_input, ..f });
+            let mut st = self.lock();
+            let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.is_live()) else {
+                return;
+            };
+            if (t.reported, &t.status, &t.held, &t.records) != (stamp.0, &stamp.1, &stamp.2, &stamp.3) {
+                continue;
+            }
+            let at_shell = crate::platform::foreground_tracks_jobs()
+                && now.as_ref().is_some_and(|n| {
+                    let shell = t.restart_shell.as_deref().or(configured);
+                    Some(n.pid as u32) == t.pid && at_shell(n, shell)
+                });
+            if let Some(n) = &mut now {
+                n.shell = at_shell;
+            }
+            let returned = !t.foreground.as_ref().is_some_and(|f| f.shell);
+            let pending_task = returned && t.first_task_turn.is_some();
+            let kept_task_over = at_shell && returned && t.kept_task.is_some();
+            let change = (at_shell
+                && (t.status.is_some()
+                    || t.held.is_some()
+                    || !t.records.is_empty()
+                    || t.reported
+                    || pending_task
+                    || kept_task_over))
+                .then(|| {
+                    t.first_task_turn = None;
+                    t.reported = false;
+                    crate::status::Change { status: true, ..crate::status::reset(t) }
+                });
+            let foreground_changed = t.foreground != now;
+            if let Some(f) = &now {
+                t.last_cwd = Some(f.cwd.clone());
+            }
+            t.foreground = now.clone();
+            if kept_task_over {
+                self.drop_kept_task(&mut st, id, "its program ended first");
+            }
+            if let Some(change) = change {
+                self.status_changed(&mut st, id, change);
+                self.save(&st);
+            } else if foreground_changed {
+                self.save_soon();
+            }
+            if foreground_changed {
+                self.emit(&mut st, "foreground", id, serde_json::to_value(&now).unwrap_or_default());
+            }
+            break;
         }
     }
 }
