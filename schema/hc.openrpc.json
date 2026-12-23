@@ -3131,6 +3131,13 @@
             "kind": "unavailable"
           },
           "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "cancelled"
+          },
+          "message": "cancelled"
         }
       ],
       "name": "terminal.end_with_parent",

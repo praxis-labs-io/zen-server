@@ -247,7 +247,7 @@ impl Line {
                     late.say(),
                 )
             })?,
-            err = crate::server::send_cancelled(), if method == "terminal.send" => return Err(err),
+            err = crate::server::send_cancelled(), if crate::server::stops_when_cancelled(method) => return Err(err),
         };
         let reply = reply.map_err(|_| lost())?;
         match reply.get("error") {

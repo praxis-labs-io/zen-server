@@ -461,6 +461,30 @@ fn a_caller_that_gave_up_does_not_have_the_child_end_with_its_parent_later() {
 }
 
 #[test]
+fn a_caller_on_another_machine_that_gave_up_does_not_have_the_child_end_with_its_parent_later() {
+    let (rohan, s) = with_rohan();
+    parent_with_child_on_rohan(&s, &["--outlive-parent"], "sleep 100");
+    let parent_there = get(&rohan, "t1")["parent"].as_str().unwrap().to_string();
+    let mut desk = Session::new();
+    desk.env.push(fake_ssh(&desk, &[("rohan", &rohan)]));
+    desk.json(&["machine", "add", "rohan"]);
+    let mut caller = common::framed::Framed::open(&desk);
+    let pid = s.json(&["server", "status"])["pid"].as_i64().unwrap() as i32;
+    unsafe { libc::kill(pid, libc::SIGSTOP) };
+    let paused = PausedCore(pid);
+    let mut send = |message: Value| caller.send(0, herdr_core::wire::DATA, message.to_string().as_bytes());
+    send(json!({"jsonrpc": "2.0", "id": 42, "method": "terminal.end_with_parent", "params": {"terminal": "rohan/t1"}}));
+    send(json!({"jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"id": 42}}));
+    let (_, _, reply) = caller.read(std::time::Duration::from_secs(5)).expect("the cancel is answered");
+    let reply: Value = serde_json::from_slice(&reply).unwrap();
+    assert_eq!((&reply["id"], &reply["error"]["data"]["kind"]), (&json!(42), &json!("cancelled")), "{reply}");
+    get(&desk, "rohan/t1");
+    drop(paused);
+    get(&rohan, &parent_there);
+    assert_eq!(get(&rohan, "t1")["die_with_parent"], false);
+}
+
+#[test]
 fn a_child_ends_with_its_parent_after_the_parents_machine_was_renamed() {
     let (rohan, s) = with_rohan();
     let rename = |name: &str| {

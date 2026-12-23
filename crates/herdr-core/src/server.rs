@@ -18,6 +18,12 @@ tokio::task_local! {
     pub(crate) static SEND_CANCELLED: Arc<std::sync::atomic::AtomicBool>;
 }
 
+/// Methods that stop for a caller that gave up. Only a send's draft hold and a question to a parent's machine do:
+/// input already being typed must finish, and so must a change already made.
+pub(crate) fn stops_when_cancelled(method: &str) -> bool {
+    matches!(method, "terminal.send" | "terminal.end_with_parent")
+}
+
 pub(crate) fn check_cancelled() -> Result<(), RpcError> {
     if SEND_CANCELLED.try_with(|c| c.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(false) {
         Err(RpcError::new("cancelled", "cancelled before it did anything", "call again if still needed"))
@@ -240,7 +246,7 @@ async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut write: Write
                     platform::reply_closed(read.get_ref()).await;
                 } => return Ok(()),
             },
-            Some("terminal.send" | "terminal.end_with_parent") => {
+            Some(method) if stops_when_cancelled(method) => {
                 let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let handling = SEND_CANCELLED.scope(cancelled.clone(), handling);
                 tokio::pin!(handling);
@@ -485,15 +491,14 @@ async fn read_frames(core: &Arc<Core>, conn: &Arc<Conn>, read: &mut Reader) -> i
     Ok(())
 }
 
-/// Calls that stop for a caller that gave up. Only a send's draft hold and a question to a parent's machine observe it:
-/// input already being typed must finish, and so must a change already made.
+/// A connection's running calls that stop when cancelled, by request id.
 #[derive(Default)]
 pub(crate) struct Sends(Vec<(String, std::sync::Weak<std::sync::atomic::AtomicBool>)>);
 
 impl Sends {
     pub(crate) fn track(&mut self, request: &Value) -> Arc<std::sync::atomic::AtomicBool> {
         let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        if matches!(request["method"].as_str(), Some("terminal.send" | "terminal.end_with_parent")) {
+        if request["method"].as_str().is_some_and(stops_when_cancelled) {
             self.0.retain(|(_, flag)| flag.strong_count() > 0);
             self.0.push((request["id"].to_string(), Arc::downgrade(&cancelled)));
         }

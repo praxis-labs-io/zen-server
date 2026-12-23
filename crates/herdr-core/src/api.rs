@@ -132,7 +132,7 @@ methods! { Ctx<'_>;
         errors ["not_found", "machine_unknown", "finished", "unavailable"];
     "terminal.end_with_parent" => terminal_end_with_parent, EndWithParentParams => Public,
         "End a live terminal when its parent's program ends, as `terminal.run` does without `outlive_parent`. The reverse of `terminal.outlive_parent`; a terminal that already ends with its parent gets the same answer. Refused `unavailable` when it has no parent, when its parent has ended, when its parent's machine cannot be asked, and once the core starts ending this terminal.",
-        errors ["not_found", "machine_unknown", "finished", "unavailable"];
+        errors ["not_found", "machine_unknown", "finished", "unavailable", "cancelled"];
     "terminal.label" => terminal_label, LabelParams => Public,
         "Set or remove labels (free-form `key=value`, never interpreted).",
         errors ["not_found", "machine_unknown", "invalid_params", "unavailable"];
