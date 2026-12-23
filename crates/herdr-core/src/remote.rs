@@ -37,7 +37,7 @@ use mirror::mirror_event;
 pub use mirror::rename_mirror;
 use mirror::{mirror_events, mirror_replace};
 use orphans::deliver_orphan_notices;
-pub use orphans::{forget_orphan_notices, orphaned, orphaned_afar, send_orphan_notices};
+pub use orphans::{forget_orphan_notices, orphaned, orphaned_afar, parent_afar_runs, send_orphan_notices};
 pub use peers::{
     Peer, answerable, as_listed, called_there, from_peer, is_peer, parents_by_peer_id, peer_address, peer_joined,
     peer_left, peer_named, reply_in, tell_peer,
@@ -200,10 +200,14 @@ impl Line {
         &self,
         machine: &str,
         method: &str,
-        params: Value,
+        mut params: Value,
         sink: Option<(Sink, Vec<&'static str>)>,
         deadline: Duration,
     ) -> Result<Value, RpcError> {
+        // It asks another machine before it changes anything: by its own timeout it could outlast this call.
+        if method == "terminal.end_with_parent" {
+            params["caller_waits_ms"] = (deadline.as_millis() as u64).into();
+        }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let req = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string();
         // Too big for one frame would end the whole line: refuse just this call.
@@ -220,7 +224,7 @@ impl Line {
                 "it may have happened there; check, then retry",
             )
         };
-        let (tx, rx) = oneshot::channel();
+        let (tx, mut rx) = oneshot::channel();
         {
             let mut pending = lock(&self.pending);
             if self.closed.load(Ordering::Relaxed) {
@@ -229,21 +233,33 @@ impl Line {
             pending.insert(id, (tx, sink));
         }
         let _asked = Asked { line: self, id };
-        let late = if method == "terminal.send" {
-            crate::hints::Hint::ReadBeforeRetry
-        } else {
-            crate::hints::Hint::BusyOrStuck
+        let late = match method {
+            "terminal.send" => crate::hints::Hint::ReadBeforeRetry.say(),
+            "terminal.end_with_parent" => "it may already have completed; check the terminal before retrying".into(),
+            _ => crate::hints::Hint::BusyOrStuck.say(),
         };
         self.frames.send(wire::encode(0, wire::DATA, req.as_bytes())).map_err(|_| lost())?;
         let reply = tokio::select! {
-            reply = tokio::time::timeout(deadline, rx) => reply.map_err(|_| {
+            reply = tokio::time::timeout(deadline, &mut rx) => reply.map_err(|_| {
                 RpcError::new(
                     "unavailable",
                     format!("{machine} didn't answer within {} s", deadline.as_secs()),
-                    late.say(),
+                    late,
                 )
             })?,
-            err = crate::server::send_cancelled(), if method == "terminal.send" => return Err(err),
+            err = crate::server::send_cancelled(), if crate::server::stops_when_cancelled(method) => {
+                if method != "terminal.end_with_parent" {
+                    return Err(err);
+                }
+                // The change may be made there with its reply on the way, or here already.
+                Ok(rx.try_recv().map_err(|_| {
+                    RpcError::new(
+                        "cancelled",
+                        format!("cancelled, but {machine} may already have made the change"),
+                        "check the terminal before retrying",
+                    )
+                })?)
+            },
         };
         let reply = reply.map_err(|_| lost())?;
         match reply.get("error") {

@@ -5,6 +5,7 @@ mod common;
 
 use common::*;
 use serde_json::{Value, json};
+use std::io::Write;
 
 #[test]
 fn a_first_foreground_remote_child_can_reach_only_its_parent() {
@@ -389,6 +390,97 @@ fn a_child_on_another_machine_told_to_end_with_its_parent_again_does() {
     assert_eq!(event["params"]["data"], json!({"die_with_parent": true}), "{event}");
     s.json(&["kill", &parent]);
     wait_until("the child there ended", || get(&rohan, "t1")["state"] == "finished");
+}
+
+#[test]
+fn a_child_whose_parent_on_another_machine_ended_is_not_told_it_will_end_with_it() {
+    let (rohan, s) = with_rohan();
+    let (parent, child) = parent_with_child_on_rohan(&s, &["--outlive-parent"], "sleep 100");
+    s.json(&["kill", &parent]);
+    for removed in [false, true] {
+        if removed {
+            s.json(&["rm", &parent]);
+        }
+        let (_, refused) = s.err(&["--json", "end-with-parent", &child]);
+        assert_eq!(refused["error"]["kind"], "unavailable", "{refused}");
+        assert!(refused["error"]["message"].as_str().unwrap().contains("has ended"), "{refused}");
+    }
+    let kept = get(&rohan, "t1");
+    assert_eq!((&kept["state"], &kept["die_with_parent"]), (&json!("live"), &json!(false)), "{kept}");
+}
+
+#[test]
+fn a_child_whose_parents_machine_cannot_be_asked_is_not_told_it_will_end_with_it() {
+    let (rohan, s) = with_rohan();
+    let (parent, _) = parent_with_child_on_rohan(&s, &["--outlive-parent"], "sleep 100");
+    let out =
+        s.cmd().env("HC_TERMINAL_ID", &parent).args(["run", "--bg", "--on", "rohan", "sleep", "100"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let parent_there = get(&rohan, "t1")["parent"].as_str().unwrap().to_string();
+    s.json(&["machine", "rm", "rohan"]);
+    wait_until("rohan saw the line close", || {
+        String::from_utf8_lossy(&rohan.hc(&["get", &parent_there]).stderr).contains("is not connected")
+    });
+    let (_, refused) = rohan.err(&["--json", "end-with-parent", "t1"]);
+    assert_eq!(refused["error"]["kind"], "unavailable", "{refused}");
+    let why = refused["error"]["message"].as_str().unwrap();
+    assert!(why.contains("cannot ask") && why.contains("is not connected"), "{refused}");
+    let kept = get(&rohan, "t1");
+    assert_eq!((&kept["state"], &kept["die_with_parent"]), (&json!("live"), &json!(false)), "{kept}");
+    let told = rohan.json(&["end-with-parent", "t2"]);
+    assert_eq!(told["die_with_parent"], true, "one that already does needs no answer: {told}");
+}
+
+struct PausedCore(i32);
+
+impl Drop for PausedCore {
+    fn drop(&mut self) {
+        unsafe { libc::kill(self.0, libc::SIGCONT) };
+    }
+}
+
+#[test]
+fn a_caller_that_gave_up_does_not_have_the_child_end_with_its_parent_later() {
+    let (rohan, s) = with_rohan();
+    parent_with_child_on_rohan(&s, &["--outlive-parent"], "sleep 100");
+    let parent_there = get(&rohan, "t1")["parent"].as_str().unwrap().to_string();
+    let pid = s.json(&["server", "status"])["pid"].as_i64().unwrap() as i32;
+    unsafe { libc::kill(pid, libc::SIGSTOP) };
+    let paused = PausedCore(pid);
+    let request =
+        json!({"jsonrpc": "2.0", "id": 1, "method": "terminal.end_with_parent", "params": {"terminal": "t1"}});
+    writeln!(rohan.connect().writer, "{request}").unwrap();
+    let mut caller = common::framed::Framed::open(&rohan);
+    let mut send = |message: Value| caller.send(0, herdr_core::wire::DATA, message.to_string().as_bytes());
+    send(json!({"jsonrpc": "2.0", "id": 42, "method": "terminal.end_with_parent", "params": {"terminal": "t1"}}));
+    send(json!({"jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"id": 42}}));
+    caller.call("server.status", json!({}));
+    drop(paused);
+    let (_, _, reply) = caller.read(std::time::Duration::from_secs(5)).expect("the cancelled call is answered");
+    let reply: Value = serde_json::from_slice(&reply).unwrap();
+    assert_eq!((&reply["id"], &reply["error"]["data"]["kind"]), (&json!(42), &json!("cancelled")), "{reply}");
+    get(&rohan, &parent_there);
+    assert_eq!(get(&rohan, "t1")["die_with_parent"], false);
+}
+
+#[test]
+fn a_caller_on_another_machine_that_gave_up_hears_at_once_that_the_change_may_have_been_made() {
+    let (rohan, s) = with_rohan();
+    parent_with_child_on_rohan(&s, &["--outlive-parent"], "sleep 100");
+    let mut desk = Session::new();
+    desk.env.push(fake_ssh(&desk, &[("rohan", &rohan)]));
+    desk.json(&["machine", "add", "rohan"]);
+    let mut caller = common::framed::Framed::open(&desk);
+    let pid = s.json(&["server", "status"])["pid"].as_i64().unwrap() as i32;
+    unsafe { libc::kill(pid, libc::SIGSTOP) };
+    let _paused = PausedCore(pid);
+    let mut send = |message: Value| caller.send(0, herdr_core::wire::DATA, message.to_string().as_bytes());
+    send(json!({"jsonrpc": "2.0", "id": 42, "method": "terminal.end_with_parent", "params": {"terminal": "rohan/t1"}}));
+    send(json!({"jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"id": 42}}));
+    let (_, _, reply) = caller.read(std::time::Duration::from_secs(5)).expect("the cancel is answered");
+    let reply: Value = serde_json::from_slice(&reply).unwrap();
+    assert_eq!((&reply["id"], &reply["error"]["data"]["kind"]), (&json!(42), &json!("cancelled")), "{reply}");
+    assert!(reply["error"]["message"].as_str().unwrap().contains("may already have made the change"), "{reply}");
 }
 
 #[test]

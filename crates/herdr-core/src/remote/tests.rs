@@ -787,3 +787,141 @@ fn a_child_on_a_machine_this_core_added_may_be_answered_by_the_name_it_calls_bac
     assert!(answerable(&st, "m1/t5"));
     assert!(!answerable(&st, "elsewhere/t5"));
 }
+
+/// A core with a terminal, and the line to the peer its parent is on.
+fn core_with_a_child_of_a_peer() -> (Arc<Core>, u32, Arc<Line>, mpsc::UnboundedReceiver<Vec<u8>>, std::path::PathBuf) {
+    let root = crate::test_tmp().join(format!("hc-afar-{}", crate::platform::random_hex()));
+    let paths = Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.clone(),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    let (frames, rx) = mpsc::unbounded_channel();
+    let line = Line::new(frames, &json!({}));
+    let child = {
+        let mut st = core.lock();
+        st.peers.insert("p1".into(), Peer { name: "desk".into(), calls_me: "here".into(), outbox: vec![] });
+        st.peer_lines.insert("p1".into(), (1, line.clone()));
+        let new = crate::terminals::NewTerminal {
+            parent: Some("p1/t3".into()),
+            argv: vec!["sh".into()],
+            ..Default::default()
+        };
+        st.reg.create(new, 0).unwrap()
+    };
+    (core, child, line, rx, root)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_parent_on_a_peer_is_asked_about_again_if_it_ends_meanwhile_and_is_not_waited_for_forever() {
+    let (core, child, line, mut rx, root) = core_with_a_child_of_a_peer();
+    let ask = || {
+        let core = core.clone();
+        tokio::spawn(async move {
+            let call = crate::api::Call { core: &core, conn: None, plain: None };
+            let params = json!({"terminal": crate::terminals::address(child)});
+            crate::api::dispatch(&call, "terminal.end_with_parent", params).await
+        })
+    };
+    let call = ask();
+    for state in ["live", "finished"] {
+        let asked = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
+        let frame = asked.expect("asked about the parent").unwrap();
+        let request: Value = serde_json::from_slice(&frame[wire::HEADER..]).unwrap();
+        assert_eq!((&request["method"], &request["params"]["terminal"]), (&json!("terminal.get"), &json!("t3")));
+        assert!(core.lock().end_with_parent("p1/t3").is_empty(), "nothing asked to end with it yet");
+        line.take_reply(crate::rpc::response(request["id"].clone(), Ok(json!({"address": "t3", "state": state}))));
+    }
+    let refused = call.await.unwrap().unwrap_err();
+    assert_eq!(
+        (refused.kind.as_ref(), refused.message.as_ref()),
+        ("unavailable", "desk/t3, the parent of t1, has ended")
+    );
+    let started = tokio::time::Instant::now();
+    let unanswered = ask().await.unwrap().unwrap_err();
+    assert!(unanswered.message.contains("did not say in time"), "{}", unanswered.message);
+    assert!(started.elapsed() < Duration::from_secs(30), "sooner than a caller elsewhere gives up");
+    assert!(!core.lock().reg.terminals[&child].die_with_parent);
+    drop(core);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_parent_on_a_peer_is_asked_about_no_longer_than_a_caller_with_a_shorter_timeout_waits() {
+    let (core, child, line, mut rx, root) = core_with_a_child_of_a_peer();
+    let (frames, mut sent) = mpsc::unbounded_channel();
+    let callers = Line::new(frames, &json!({}));
+    let waits = Duration::from_secs(2);
+    let params = json!({"terminal": crate::terminals::address(child)});
+    let caller = callers.call("here", "terminal.end_with_parent", params, waits);
+    let here = async {
+        let request: Value = serde_json::from_slice(&sent.recv().await.unwrap()[wire::HEADER..]).unwrap();
+        let call = crate::api::Call { core: &core, conn: None, plain: None };
+        let refused = crate::api::dispatch(&call, "terminal.end_with_parent", request["params"].clone()).await;
+        callers.take_reply(crate::rpc::response(request["id"].clone(), refused));
+    };
+    let (refused, ()) = tokio::join!(caller, here);
+    let refused = refused.unwrap_err();
+    assert!(refused.message.contains("did not say in time"), "the caller hears the refusal: {}", refused.message);
+    assert!(!core.lock().reg.terminals[&child].die_with_parent);
+    assert!(lock(&line.pending).is_empty(), "the question given up on waits for no reply");
+    let asked: Value = serde_json::from_slice(&rx.recv().await.unwrap()[wire::HEADER..]).unwrap();
+    let given_up: Value = serde_json::from_slice(&rx.recv().await.unwrap()[wire::HEADER..]).unwrap();
+    assert_eq!((&given_up["method"], &given_up["params"]["id"]), (&json!("$/cancelRequest"), &asked["id"]));
+    line.take_reply(crate::rpc::response(asked["id"].clone(), Ok(json!({"address": "t3", "state": "live"}))));
+    assert!(!core.lock().reg.terminals[&child].die_with_parent, "a late answer changes nothing");
+    drop(core);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_end_with_parent_that_timed_out_says_it_may_already_have_completed() {
+    let (frames, _sent) = mpsc::unbounded_channel();
+    let line = Line::new(frames, &json!({}));
+    let params = json!({"terminal": "t1"});
+    let late = line.call("rohan", "terminal.end_with_parent", params, Duration::from_secs(30)).await.unwrap_err();
+    assert_eq!(
+        (late.message.as_ref(), late.hint.as_ref()),
+        ("rohan didn't answer within 30 s", "it may already have completed; check the terminal before retrying")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_forwarded_end_with_parent_cancelled_here_never_claims_it_changed_nothing() {
+    for replied in std::iter::once(false).chain([true; 30]) {
+        let (frames, mut sent) = mpsc::unbounded_channel();
+        let line = Line::new(frames, &json!({}));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let params = json!({"terminal": "t1"});
+        let call = line.call("rohan", "terminal.end_with_parent", params, Duration::from_secs(30));
+        let mut call = Box::pin(crate::server::SEND_CANCELLED.scope(cancelled.clone(), call));
+        let mut polled = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(call.as_mut().poll(&mut polled).is_pending());
+        let mut next = || -> Value { serde_json::from_slice(&sent.try_recv().unwrap()[wire::HEADER..]).unwrap() };
+        let asked = next();
+        cancelled.store(true, Ordering::Relaxed);
+        if replied {
+            line.take_reply(crate::rpc::response(asked["id"].clone(), Ok(json!({"die_with_parent": true}))));
+        }
+        tokio::time::advance(Duration::from_millis(50)).await;
+        let std::task::Poll::Ready(result) = call.as_mut().poll(&mut polled) else { panic!("still waiting") };
+        if replied {
+            assert_eq!(result.expect("the reply already here")["die_with_parent"], true);
+            continue;
+        }
+        let gave_up = result.unwrap_err();
+        assert_eq!(
+            (gave_up.kind.as_ref(), gave_up.message.as_ref(), gave_up.hint.as_ref()),
+            (
+                "cancelled",
+                "cancelled, but rohan may already have made the change",
+                "check the terminal before retrying"
+            )
+        );
+        let told = next();
+        assert_eq!((&told["method"], &told["params"]["id"]), (&json!("$/cancelRequest"), &asked["id"]));
+    }
+}

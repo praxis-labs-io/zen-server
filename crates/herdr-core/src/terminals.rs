@@ -483,15 +483,15 @@ impl Registry {
         Ok(())
     }
 
-    /// Whether `id` has a parent whose end can end it, else why not. A parent on a peer is taken as running.
-    pub fn parent_to_end_with(&self, id: u32) -> Result<(), String> {
+    /// The parent whose end can end `id`, else why there is none. Whether one on a peer runs is that peer's to say.
+    pub fn parent_to_end_with(&self, id: u32) -> Result<&str, String> {
         let address = address(id);
         let Some(parent) = self.terminals.get(&id).and_then(|t| t.parent.as_deref()) else {
             return Err(format!("{address} has no parent"));
         };
         let here = |p| parse_id(p).and_then(|p| self.terminals.get(&p)).is_some_and(Terminal::is_live);
         match parent.contains('/') || here(parent) {
-            true => Ok(()),
+            true => Ok(parent),
             false => Err(format!("{parent}, the parent of {address}, has ended")),
         }
     }

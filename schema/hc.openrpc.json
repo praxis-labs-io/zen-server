@@ -3102,7 +3102,7 @@
       }
     },
     {
-      "description": "End a live terminal when its parent's program ends, as `terminal.run` does without `outlive_parent`. The reverse of `terminal.outlive_parent`; a terminal that already ends with its parent gets the same answer. Refused `unavailable` when it has no parent, when its parent here has ended, and once the core starts ending this terminal. A parent on another machine is not checked, so with one that already ended the terminal keeps running.",
+      "description": "End a live terminal when its parent's program ends, as `terminal.run` does without `outlive_parent`. The reverse of `terminal.outlive_parent`; a terminal that already ends with its parent gets the same answer. Refused `unavailable` when it has no parent, when its parent has ended, when its parent's machine cannot be asked, and once the core starts ending this terminal.",
       "errors": [
         {
           "code": -32000,
@@ -3131,6 +3131,13 @@
             "kind": "unavailable"
           },
           "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "cancelled"
+          },
+          "message": "cancelled"
         }
       ],
       "name": "terminal.end_with_parent",
@@ -3144,6 +3151,20 @@
             "description": "Who is calling; a parent looking at its child has seen its news.",
             "type": [
               "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "How long a machine that forwards this call waits for the answer, in ms; set by that machine.",
+          "name": "caller_waits_ms",
+          "required": false,
+          "schema": {
+            "description": "How long a machine that forwards this call waits for the answer, in ms; set by that machine.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
               "null"
             ]
           }
