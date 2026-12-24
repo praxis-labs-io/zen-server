@@ -646,6 +646,7 @@ impl Core {
 
     async fn send_message(&self, id: u32, text: &str, how: Typing<'_>, message: Message<'_>) -> Result<Sent, RpcError> {
         let (status, turn, reported) = self.type_message(id, text, how, message).await?;
+        self.typed_into(how.caller, id);
         Ok(Sent { status, turn, started: self.started(id, turn, reported && how.enter).await })
     }
 

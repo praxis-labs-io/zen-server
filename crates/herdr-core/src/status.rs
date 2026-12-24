@@ -137,6 +137,16 @@ pub struct LeftBlock {
     pub ms: Option<u64>,
 }
 
+/// A rest after a block, waiting `block_settle()` before it is news; `seq` names its timer.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Resting {
+    #[serde(skip)]
+    pub seq: u64,
+    /// The block it left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<LeftBlock>,
+}
+
 /// What a report changed, for events and waiters.
 #[derive(Default, Debug, PartialEq)]
 pub struct Change {
@@ -148,7 +158,9 @@ pub struct Change {
     pub stuck: bool,
     /// It left a block to work on, in the same turn.
     pub resumed: bool,
-    /// With `resumed`: the block it left.
+    /// It left a block for idle or done.
+    pub rested: bool,
+    /// With `resumed` or `rested`: the block it left.
     pub left_block: Option<LeftBlock>,
 }
 
@@ -223,10 +235,12 @@ impl Before {
     }
 
     fn change(self, t: &mut Terminal, root_report: bool) -> Change {
-        let resumed = self.word.as_deref() == Some("blocked") && working(t);
+        let was_blocked = self.word.as_deref() == Some("blocked");
+        let resumed = was_blocked && working(t);
+        let rested = was_blocked && matches!(word(t).as_deref(), Some("idle" | "done"));
         stamp(t, self.word);
         track_block(t);
-        let left_block = self.block.filter(|_| resumed).map(|b| LeftBlock {
+        let left_block = self.block.filter(|_| resumed || rested).map(|b| LeftBlock {
             kind: b.kind,
             ms: b.since.zip(seen_at(t)).map(|(since, now)| now.saturating_sub(since)),
         });
@@ -236,6 +250,7 @@ impl Before {
             turn_ended: end_turn(t, self.working),
             stuck: stuck(t).is_some() && stuck(t) != self.stuck.as_deref(),
             resumed,
+            rested,
             left_block,
         }
     }

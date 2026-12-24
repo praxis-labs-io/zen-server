@@ -325,6 +325,31 @@ fn a_child_back_at_work_after_a_told_block_is_no_news_to_wait_for() {
 }
 
 #[test]
+fn a_child_that_rests_after_a_told_block_ends_a_wait_for_any() {
+    let s = session();
+    let p = run(&s, &[], "stty -echo; r state=idle; read -r l; echo \"parent-got:$l\"; r state=blocked; sleep 100");
+    let kid = run(&s, &["--parent", &p], "r state=working; w a; r state=blocked; w go; r state=idle; sleep 100");
+    touch(&s, "a");
+    wait_until("block note", || text(&s, &p).contains(&format!("parent-got:<hc>{kid} is blocked")));
+    touch(&s, "go");
+    wait_until("idle", || get(&s, &kid)["status"]["state"] == "idle");
+    let r = hc_in(&s, &p, &["wait", "--children", "any", "--timeout", "5"]);
+    assert_eq!((&r["reason"], &r["children"][0]["status"]), (&json!("children"), &json!("idle")), "{r}");
+}
+
+#[test]
+fn news_a_send_answered_with_is_not_told_again() {
+    let s = session();
+    let p = run(&s, &[], "r state=blocked; sleep 100");
+    let kid = run(&s, &["--parent", &p], "stty -echo; r state=idle; read -r l; r state=error; sleep 100");
+    wait_until("idle", || get(&s, &kid)["status"]["state"] == "idle");
+    let r = hc_in(&s, &p, &["send", &kid, "go", "--wait"]);
+    assert_eq!((&r["wait"]["reason"], &r["wait"]["status"]), (&json!("not_started"), &json!("error")), "{r}");
+    let r = hc_in(&s, &p, &["wait", "--children", "any", "--timeout", "1"]);
+    assert_eq!(r["reason"], "timeout", "{r}");
+}
+
+#[test]
 fn a_child_its_parent_killed_is_no_news_to_wait_for() {
     let s = session();
     let p = run(&s, &[], "stty -echo; r state=idle; sleep 100");
