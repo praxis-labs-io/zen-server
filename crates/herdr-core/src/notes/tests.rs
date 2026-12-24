@@ -252,6 +252,61 @@ async fn a_person_closing_a_child_tells_its_parent_and_its_parent_closing_it_tel
     crate::runtime::tests::remove_root(&root);
 }
 
+fn reports(core: &std::sync::Arc<Core>, child: u32, state: &str) {
+    let mut st = core.lock();
+    let held = crate::status::HeldBlock { seq: 0, status: status(state, None).unwrap() };
+    let change = crate::status::apply_held(st.reg.terminals.get_mut(&child).unwrap(), held);
+    core.status_changed(&mut st, child, change);
+}
+
+#[tokio::test]
+async fn a_stop_reported_while_its_parent_closes_it_is_no_news() {
+    for (by_parent, told) in [(true, false), (false, true)] {
+        let (core, root, child) = parent_and_child();
+        reports(&core, child, "working");
+        let parent = core.lock().reg.terminals[&child].parent.clone().unwrap();
+        let mut unseen = Vec::new();
+        let hangup = async {
+            reports(&core, child, "idle");
+            unseen = core.unseen(&core.lock(), &parent);
+            killed().await
+        };
+        let caller = by_parent.then_some(&parent);
+        end(&core, child, "terminal.kill", json!({"caller": caller}), hangup).await;
+        assert_eq!(unseen.contains(&(child, true)), told, "closed by its parent: {by_parent}");
+        drop(core);
+        crate::runtime::tests::remove_root(&root);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_child_that_survives_its_parents_close_tells_it_later_news_but_not_the_exit_that_close_caused() {
+    for finishes_a_turn in [true, false] {
+        let (core, root, child) = parent_and_child();
+        let parent = core.lock().reg.terminals[&child].parent.clone().unwrap();
+        let told = || core.unseen(&core.lock(), &parent).contains(&(child, true));
+        reports(&core, child, "working");
+        let close = json!({"terminal": crate::terminals::address(child), "caller": parent});
+        let real_clock_for_the_save = async {
+            tokio::time::sleep(Duration::from_millis(2990)).await;
+            tokio::time::resume();
+        };
+        let (answer, ()) = tokio::join!(call(&core, "terminal.kill", close), real_clock_for_the_save);
+        assert_eq!(answer["state"], "live");
+        if finishes_a_turn {
+            reports(&core, child, "idle");
+            assert!(told(), "its stop");
+            core.saw(Some(&parent), child);
+        }
+        let exit = killed().await;
+        core.finish(&mut core.lock(), child, exit);
+        assert_eq!(told(), finishes_a_turn, "its exit");
+        drop(core);
+        crate::runtime::tests::remove_root(&root);
+        tokio::time::pause();
+    }
+}
+
 #[tokio::test]
 async fn a_parents_interrupt_hides_only_the_exit_it_caused() {
     let ctrl_c = Exit { code: None, signal: Some(2) };
@@ -292,16 +347,10 @@ async fn a_parents_interrupt_hides_only_the_exit_it_caused() {
 async fn an_agent_that_stopped_its_turn_survived_its_parents_interrupt() {
     let (core, root, child) = parent_and_child();
     let parent = core.lock().reg.terminals[&child].parent.clone();
-    let report = |state: &str| {
-        let mut st = core.lock();
-        let held = crate::status::HeldBlock { seq: 0, status: status(state, None).unwrap() };
-        let change = crate::status::apply_held(st.reg.terminals.get_mut(&child).unwrap(), held);
-        core.status_changed(&mut st, child, change);
-    };
-    report("working");
+    reports(&core, child, "working");
     let params = json!({"terminal": crate::terminals::address(child), "timeout": 0, "caller": parent});
     call(&core, "terminal.interrupt", params).await;
-    report("idle");
+    reports(&core, child, "idle");
     let crash = async { Exit { code: Some(1), signal: None } };
     let t = end(&core, child, "terminal.get", json!({}), crash).await;
     assert!(core.unseen(&core.lock(), t.parent.as_deref().unwrap()).contains(&(child, true)), "its crash is news");
