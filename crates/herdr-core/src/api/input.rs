@@ -51,7 +51,7 @@ pub(crate) async fn send_with_receipt(
         }
         Some(crate::input::Hold { waits_out_block, .. }) => {
             let asked = tokio::time::Instant::now();
-            let text = p.text.clone();
+            let text = core.tagged(p.caller.as_deref(), p.caller_name.as_deref(), id, &p.text, false);
             let (queued, typed, sent) = queue(core, id, text, p, waits_out_block, receipt);
             if !wait {
                 return Ok(queued);
@@ -146,7 +146,7 @@ fn queue(
         };
         let hold = crate::input::Hold { set_aside: p.set_aside.as_deref(), waits_out_block };
         let sent = core
-            .send_held(place, &text, p.caller_name.as_deref(), how, hold, || {
+            .send_held(place, &text, how, hold, || {
                 if let Some(report) = report {
                     report.delivered();
                 }
@@ -173,14 +173,10 @@ fn queue(
 fn delivered(core: &Core, p: &SendParams, id: u32, sent: &crate::input::Sent) {
     if p.enter && sent.status.as_deref() == Some("working") {
         let mut st = core.lock();
-        let from = p
-            .caller
-            .as_deref()
-            .and_then(crate::terminals::parse_id)
-            .and_then(|c| st.reg.terminals.get(&c))
-            .map(|t| t.address.clone());
-        let from =
-            from.or_else(|| p.caller.as_deref().filter(|c| c.contains('/')).map(|c| crate::remote::peer_named(&st, c)));
+        let from = p.caller.as_deref().and_then(|c| match crate::terminals::parse_id(c) {
+            Some(id) => Some(crate::terminals::address(id)),
+            None => c.contains('/').then(|| crate::remote::peer_named(&st, c)),
+        });
         let waiter = crate::terminals::address(id);
         let waiting = st.waiting.keys().any(|(caller, _)| *caller == waiter);
         st.messages.entry(id).or_default().arrive(from, std::time::Instant::now(), waiting);

@@ -381,3 +381,92 @@ fn a_held_send_is_dropped_when_its_agent_exits_to_its_shell() {
     std::thread::sleep(Duration::from_millis(350));
     assert!(!ran.exists(), "queued send ran in plain shell after agent exited");
 }
+
+/// A working parent at whose prompt a person has typed `draft`.
+fn drafting_parent(s: &Session) -> (String, Viewer) {
+    let parent = run(s, &["sh", "-c", &script(s, "stty -echo; r state=working; cat")]);
+    wait_until("the parent works", || get(s, &parent)["status"]["state"] == "working");
+    let mut person = Viewer::attach(s, &parent, 80, 24, json!({}));
+    person.typed(b"draft");
+    std::thread::sleep(PLACED);
+    (parent, person)
+}
+
+fn hold_from(s: &Session, sender: Option<&str>, to: &str, text: &str) {
+    let params = json!({"terminal": to, "caller": sender, "text": text, "queue": true});
+    let reply = s.connect().call(1, "terminal.send", params);
+    assert_eq!(reply["result"]["queued"], true, "{reply}");
+}
+
+#[test]
+fn a_held_message_names_its_sender_after_the_senders_agent_exits_to_its_shell() {
+    let mut s = session();
+    let bash = s.program("sh").args(["-c", "command -v bash"]).output().unwrap().stdout;
+    s.env.push(("SHELL".into(), String::from_utf8(bash).unwrap().trim().to_string()));
+    for rc in [".bashrc", ".bash_profile"] {
+        std::fs::write(s.root.join(rc), "").unwrap();
+    }
+    let (parent, mut person) = drafting_parent(&s);
+    let agent = executable(&s, &format!("#!/bin/sh\n{}", script(&s, "r state=working; w quit; exit 0")));
+    let child = run(&s, &["--parent", &parent]);
+    s.json(&["send", &child, &agent]);
+    wait_until("the child works", || get(&s, &child)["status"]["state"] == "working");
+    hold_from(&s, Some(&child), &parent, "my result");
+    touch(&s, "quit");
+    wait_until("the child is back at its shell", || get(&s, &child)["reported"] == false);
+    person.typed(b"\r");
+    let tagged = format!("<hc from=\"{child}\">my result</hc>");
+    wait_until("the message", || text(&s, &parent).contains("my result"));
+    assert!(text(&s, &parent).contains(&tagged), "{}", text(&s, &parent));
+}
+
+#[test]
+fn a_held_message_names_its_sender_after_the_senders_record_is_removed() {
+    let s = session();
+    let (parent, mut person) = drafting_parent(&s);
+    let child = run(&s, &["--rm", "--parent", &parent, "sh", "-c", &script(&s, "r state=working; w end; exit 0")]);
+    run(&s, &["--parent", &parent, "sleep", "100"]);
+    wait_until("the child works", || get(&s, &child)["status"]["state"] == "working");
+    hold_from(&s, Some(&child), &parent, "my result");
+    touch(&s, "end");
+    wait_until("the record is removed", || s.hc(&["get", &child]).status.code() == Some(3));
+    let mut wait = s.cmd();
+    wait.env("HC_TERMINAL_ID", &parent).args(["--json", "wait", "--children", "any", "--timeout", "10"]);
+    let waiting = std::thread::spawn(move || wait.output().unwrap().stdout);
+    std::thread::sleep(PLACED);
+    person.typed(b"\r");
+    let answer: serde_json::Value = serde_json::from_slice(&waiting.join().unwrap()).unwrap();
+    let screen = text(&s, &parent);
+    let tagged = screen.contains(&format!("<hc from=\"{child}\">my result</hc>"));
+    assert_eq!((tagged, answer["from"].as_str()), (true, Some(child.as_str())), "{answer}\n{screen}");
+}
+
+#[test]
+fn a_held_message_from_a_person_or_a_plain_shell_has_no_tag() {
+    let s = session();
+    let (parent, mut person) = drafting_parent(&s);
+    let shell = run(&s, &["sleep", "100"]);
+    hold_from(&s, None, &parent, "from a person");
+    hold_from(&s, Some(&shell), &parent, "from a shell");
+    person.typed(b"\r");
+    wait_until("both go in", || text(&s, &parent).contains("from a shell"));
+    let screen = text(&s, &parent);
+    assert!(screen.contains("from a person") && !screen.contains("<hc"), "{screen}");
+}
+
+#[test]
+fn a_message_held_by_its_receivers_first_block_names_its_sender() {
+    let mut s = session();
+    s.env.push(("HC_BLOCK_SETTLE_MS".into(), "3000".into()));
+    let body = "stty -echo; w block; r state=blocked:kind=permission; w answered; r state=idle; cat";
+    let parent = run(&s, &["sh", "-c", &script(&s, body)]);
+    let child = run(&s, &["--parent", &parent, "sh", "-c", &script(&s, "r state=working; sleep 100")]);
+    wait_until("the child works", || get(&s, &child)["status"]["state"] == "working");
+    touch(&s, "block");
+    std::thread::sleep(Duration::from_millis(700));
+    assert_ne!(get(&s, &parent)["reported"], true, "its first block has not settled");
+    hold_from(&s, Some(&child), &parent, "my result");
+    touch(&s, "answered");
+    wait_until("the message", || text(&s, &parent).contains("my result"));
+    assert!(text(&s, &parent).contains(&format!("<hc from=\"{child}\">my result</hc>")), "{}", text(&s, &parent));
+}

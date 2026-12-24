@@ -206,7 +206,7 @@ async fn a_set_aside_key_is_pressed_only_over_a_draft_still_there_as_the_send_go
     let hold = Hold { set_aside: Some("ctrl+s"), waits_out_block: false };
     for draft in [0, 3] {
         core.lock().gates.entry(id).or_default().draft = draft;
-        core.type_message(id, "x", how, Message::Held { hold, agent_gen: 0, caller_name: None }).await.unwrap();
+        core.type_message(id, "x", how, Message::Held { hold, agent_gen: 0 }).await.unwrap();
         let pressed = frames.try_iter().any(|f| f == set_aside);
         assert_eq!(pressed, draft > 0, "draft {draft}");
         assert_eq!(core.lock().gates[&id].restored_until.is_some(), draft > 0, "draft {draft}");
@@ -229,7 +229,7 @@ async fn a_held_send_goes_back_to_waiting_when_a_draft_appears_before_it_types()
         gate.last_human = Some(Instant::now().checked_sub(quiet() + Duration::from_secs(1)).expect("up 4 s"));
     }
     let hold = Hold { set_aside: None, waits_out_block: false };
-    let held = core.type_message(id, "x", how, Message::Held { hold, agent_gen: 0, caller_name: None }).await;
+    let held = core.type_message(id, "x", how, Message::Held { hold, agent_gen: 0 }).await;
     assert_eq!(held.err().map(|e| e.kind), Some("held".into()));
     assert!(frames.try_iter().next().is_none(), "typed into the person's draft");
     drop(core);

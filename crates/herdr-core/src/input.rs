@@ -473,7 +473,6 @@ enum Message<'a> {
     Held {
         hold: Hold<'a>,
         agent_gen: u64,
-        caller_name: Option<&'a str>,
     },
     FirstTask,
     /// A first task kept until its program was ready, at this instant. Fails with `held` if it no longer is.
@@ -664,7 +663,7 @@ impl Core {
         }
         self.settle(id).await?;
         let hold = if let Message::Held { hold, .. } = message { Some(hold) } else { None };
-        let notes_on = matches!(message, Message::Plain { tag: true, .. } | Message::Held { .. }) && self.notes_on();
+        let notes_on = matches!(message, Message::Plain { tag: true, .. }) && self.notes_on();
         let draft_wait = draft_timeout(&self.paths.config);
         self.type_in(id, quiet(), true, |st, t| {
             if let Message::Held { agent_gen, .. } = message
@@ -704,7 +703,7 @@ impl Core {
             let gap = t.paste_gap_ms.map_or(PASTE_GAP, Duration::from_millis);
             let formatted;
             let paste_text = match message {
-                Message::Plain { caller_name, tag: true } | Message::Held { caller_name, .. } if notes_on => {
+                Message::Plain { caller_name, tag: true } if notes_on => {
                     formatted = Self::tagged_in(st, caller, caller_name, id, text, false);
                     formatted.as_str()
                 }
