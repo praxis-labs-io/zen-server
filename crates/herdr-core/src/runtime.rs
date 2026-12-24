@@ -92,8 +92,9 @@ pub struct State {
     pub holders: Vec<Link>,
     pub pending: HashMap<u32, oneshot::Sender<Result<crate::terminals::Terminal, String>>>,
     pub killing: HashSet<u32>,
-    /// Terminals their parent is ending as the caller: their exit is no news to it.
-    pub ended_by_parent: HashSet<u32>,
+    /// Terminals their parent closed as the caller, and when, until they end or finish a turn after surviving it: what
+    /// they do while closing, and their exit, is no news to it.
+    pub ended_by_parent: HashMap<u32, tokio::time::Instant>,
     /// Terminals their parent interrupted, and when, until they end or report that their turn stopped.
     pub interrupted_by_parent: HashMap<u32, Instant>,
     /// A person closed or quit these, and when: what their end records (`terminals::user_end`).
@@ -909,7 +910,7 @@ impl Core {
             }
             self.save(&st);
         }
-        for (signal, wait) in [(signal::HUP, 500), (signal::TERM, 500), (signal::KILL, 2000)] {
+        for (signal, wait) in crate::terminals::KILL_STEPS {
             {
                 let st = self.lock();
                 for &id in ids {

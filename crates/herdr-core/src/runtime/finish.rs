@@ -59,7 +59,7 @@ impl Core {
             st.reg.terminals.get_mut(&id).expect("finished").ended_by_user = Some(by);
             end["ended_by_user"] = serde_json::json!(by);
         }
-        let by_parent = !pending && st.ended_by_parent.remove(&id);
+        let by_parent = !pending && st.ended_by_parent.remove(&id).is_some();
         self.emit(st, if pending { "lost" } else { "finished" }, id, end.clone());
         if pending {
             let t = st.reg.terminals.get_mut(&id).expect("lost");

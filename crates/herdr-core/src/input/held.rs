@@ -130,14 +130,14 @@ impl Core {
         Ok(blocked)
     }
 
-    /// Types `text` once its person releases it, after the sends ahead of its
-    /// place, and calls `typed` as soon as it is in. Fails with `dropped` when
-    /// the terminal finishes or its agent stays blocked.
+    /// Types `text`, tagged by the caller since its sender may be gone by then,
+    /// once its person releases it, after the sends ahead of its place, and calls
+    /// `typed` as soon as it is in. Fails with `dropped` when the terminal
+    /// finishes or its agent stays blocked.
     pub async fn send_held(
         &self,
         mut place: Place,
         text: &str,
-        caller_name: Option<&str>,
         how: Typing<'_>,
         hold: Hold<'_>,
         typed: impl FnOnce(),
@@ -173,7 +173,7 @@ impl Core {
                     continue;
                 }
             }
-            match self.type_message(id, text, how, Message::Held { hold, agent_gen, caller_name }).await {
+            match self.type_message(id, text, how, Message::Held { hold, agent_gen }).await {
                 Err(e) if e.kind == "blocked" || e.kind == "held" => continue,
                 Err(e) if e.kind == "finished" => return Err(dropped(id, "its terminal finished")),
                 Err(e) => return Err(e),
