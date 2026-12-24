@@ -425,7 +425,7 @@ async fn terminal_kill(core: Ctx<'_>, p: KillParams) -> Result<Public, RpcError>
             .filter(|t| t.is_live())
             .map(|t| p.caller.is_some() && t.parent.as_deref() == p.caller.as_deref());
         if by_parent == Some(true) {
-            st.ended_by_parent.insert(id);
+            st.ended_by_parent.insert(id, tokio::time::Instant::now());
         }
         if by_parent.is_some() {
             st.killing.insert(id);

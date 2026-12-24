@@ -456,6 +456,7 @@ impl Core {
         let reporting =
             || t.report_turn.checked_sub(1).is_some_and(|turn| st.queued_reports.contains_key(&(t.id(), turn)));
         !t.interrupted
+            && st.ended_by_parent.get(&t.id()).is_none_or(|at| !crate::terminals::still_closing(at.elapsed()))
             && (t.news > t.seen.max(t.noted) || t.working_again.is_some())
             && !(t.deferred_stop && reporting())
             && !st.waiting.contains_key(&(parent.to_string(), t.id()))

@@ -2,6 +2,7 @@
 //! Terminal records: ids, names, labels, lifecycle facts and retention.
 //! Pure state, no IO; the core persists `Registry` as JSON.
 
+use crate::platform::signal;
 use crate::rpc::RpcError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -216,6 +217,14 @@ pub fn user_end(
 pub fn ended_by_interrupt(since: std::time::Duration, exit: &crate::holder_proto::Exit) -> bool {
     let names_it = exit.signal == Some(2) || exit.code == Some(130);
     since <= if names_it { QUIT_WINDOW } else { KEYS_WINDOW }
+}
+
+/// The signals that end a program, and how long each gets, in ms.
+pub const KILL_STEPS: [(i32, u64); 3] = [(signal::HUP, 500), (signal::TERM, 500), (signal::KILL, 2000)];
+
+/// Whether a close that began `since` ago may still be ending its program.
+pub fn still_closing(since: std::time::Duration) -> bool {
+    since < std::time::Duration::from_millis(KILL_STEPS.iter().map(|(_, wait)| wait).sum())
 }
 
 /// A terminal's hold on idle sleep.

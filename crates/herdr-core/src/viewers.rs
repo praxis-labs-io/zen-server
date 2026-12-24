@@ -421,6 +421,9 @@ impl Core {
         if change.turn_ended {
             if status.is_some() {
                 st.interrupted_by_parent.remove(&id);
+                if st.ended_by_parent.get(&id).is_some_and(|at| !crate::terminals::still_closing(at.elapsed())) {
+                    st.ended_by_parent.remove(&id);
+                }
             }
             let state = status.map(|s| s.state);
             self.emit(st, "turn", id, serde_json::json!({"turn": turn, "state": state, "first_task": first_task}));
