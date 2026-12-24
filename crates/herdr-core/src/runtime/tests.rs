@@ -787,8 +787,6 @@ pub(crate) fn remove_root(root: impl AsRef<std::path::Path>) {
     }
 }
 
-/// What a subscriber hears when a holder whose program reported `tail` while
-/// unwatched is adopted after a crash or a failed read (not a handover).
 fn adopt_with_tail(core: &Arc<Core>, id: u32, tail: &[u8]) {
     let welcome = proto::Welcome {
         version: proto::VERSION,
@@ -814,6 +812,8 @@ fn adopt_with_tail(core: &Arc<Core>, id: u32, tail: &[u8]) {
     }
 }
 
+/// What a subscriber hears when a holder whose program reported `tail` while
+/// unwatched is adopted after a crash or a failed read (not a handover).
 fn status_events_on_crash_adoption(tail: &[u8]) -> Vec<Value> {
     use crate::events::{Filter, Sink};
     use std::sync::atomic::AtomicBool;
