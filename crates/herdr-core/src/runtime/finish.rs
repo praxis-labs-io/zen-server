@@ -64,6 +64,8 @@ impl Core {
         if pending {
             let t = st.reg.terminals.get_mut(&id).expect("lost");
             t.news += 1;
+            t.heard_resume();
+            t.resting = None;
             t.told_parent = false;
             t.deferred_stop = false;
             t.end_report_turn();

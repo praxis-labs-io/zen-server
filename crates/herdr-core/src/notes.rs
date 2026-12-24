@@ -21,6 +21,8 @@ pub enum Job {
     NotesAfar(String),
     /// Apply `id`'s held block, if it is still the one `seq` names, once it lasts `status::block_settle()`.
     Settle(u32, u64),
+    /// Make `id`'s rest after a block news, if it is still the one `seq` names, once it lasts `status::block_settle()`.
+    Rested(u32, u64),
 }
 
 /// What a typed note told a parent about its child `id`; `news`: its state news up to there, if it told any;
@@ -90,6 +92,11 @@ fn blocked(t: &Terminal) -> bool {
 /// Blocked or errored: stuck in a way it can't report itself.
 fn stuck(t: &Terminal) -> bool {
     blocked(t) || says(t, "error")
+}
+
+/// Working after a block, straight from it or after a rest its parent hasn't heard of.
+fn back_at_work(t: &Terminal) -> bool {
+    t.working_again.is_some() || t.left_block.is_some() && working(t)
 }
 
 /// The last lines on a screen, for an exit note or an unsent first task: blanks dropped,
@@ -181,6 +188,13 @@ fn never_got_task(t: &Terminal) -> bool {
 fn hc_note(t: &Terminal, address: &str, last: &[String]) -> String {
     let status = t.status.as_ref();
     let read = Cli::Hc.read(address);
+    let after_block = || {
+        let after = t.left_block.as_ref().map(|b| {
+            let kind = b.kind.as_deref().map(|k| format!(" ({k})")).unwrap_or_default();
+            format!(" after {}{kind}", blocked_for(b))
+        });
+        after.unwrap_or_default()
+    };
     let (what, look, how) = if blocked(t) {
         let kind = status.and_then(|s| s.kind.as_deref()).unwrap_or("waiting");
         (format!("is blocked ({kind})"), "See", read)
@@ -189,14 +203,10 @@ fn hc_note(t: &Terminal, address: &str, last: &[String]) -> String {
             Some(msg) => (format!("hit an error: {msg}"), "See", read),
             None => ("hit an error".into(), "See", read),
         }
-    } else if t.working_again.is_some() {
-        let after = t.left_block.as_ref().map(|b| {
-            let kind = b.kind.as_deref().map(|k| format!(" ({k})")).unwrap_or_default();
-            format!(" after {}{kind}", blocked_for(b))
-        });
-        (format!("is working again{}", after.unwrap_or_default()), "Wait", format!("hc wait {address}"))
+    } else if back_at_work(t) {
+        (format!("is working again{}", after_block()), "Wait", format!("hc wait {address}"))
     } else if t.is_live() {
-        (format!("stopped{}", stopped_word(t)), "Read", read)
+        (format!("stopped{}{}", stopped_word(t), after_block()), "Read", read)
     } else {
         let how = match (t.exit_code, t.signal) {
             (Some(code), _) => format!("exit {code}"),
@@ -263,6 +273,18 @@ fn zen_note(t: &Terminal, address: &str, last: &[String]) -> String {
 
 fn zen_text(t: &Terminal, address: &str, last: &[String], who: &str) -> String {
     let read = format!("read it with zen pane read --pane {address}");
+    let after_block = || {
+        let after = t.left_block.as_ref().map(|b| {
+            let on = match b.kind.as_deref() {
+                Some("permission") => " on a permission prompt",
+                Some("auth") => " on a login",
+                Some("question") => " on a question",
+                _ => "",
+            };
+            format!(" after {}{on}", blocked_for(b))
+        });
+        after.unwrap_or_default()
+    };
     if blocked(t) {
         match t.status.as_ref().and_then(|s| s.kind.as_deref()) {
             Some("question") => {
@@ -274,21 +296,12 @@ fn zen_text(t: &Terminal, address: &str, last: &[String], who: &str) -> String {
             Some("auth") => format!("{who} is blocked on a login; that decision is the user's"),
             _ => format!("{who} is blocked; that decision is the user's"),
         }
-    } else if t.working_again.is_some() {
-        let after = t.left_block.as_ref().map(|b| {
-            let on = match b.kind.as_deref() {
-                Some("permission") => " on a permission prompt",
-                Some("auth") => " on a login",
-                Some("question") => " on a question",
-                _ => "",
-            };
-            format!(" after {}{on}", blocked_for(b))
-        });
-        format!("{who} is working again{}; wait on it with zen wait {address}", after.unwrap_or_default())
+    } else if back_at_work(t) {
+        format!("{who} is working again{}; wait on it with zen wait {address}", after_block())
     } else if t.is_live() {
         let said = t.status.as_ref().filter(|_| !working(t)).and_then(message);
         let said = said.map(|m| format!(" and says \"{}\"", escaped(&m))).unwrap_or_default();
-        format!("{who} stopped{}{said}: {read}", stopped_word(t))
+        format!("{who} stopped{}{}{said}: {read}", stopped_word(t), after_block())
     } else {
         let code = t.exit_code.map(|c| format!(" with code {c}")).unwrap_or_default();
         let untold = if never_got_task(t) { " before it got its first task" } else { "" };
@@ -327,9 +340,12 @@ impl Core {
         let Some(t) = st.reg.terminals.get_mut(&id) else { return };
         t.news += 1;
         t.heard_resume();
+        t.resting = None;
         t.deferred_stop = false;
         let told = std::mem::take(&mut t.told_parent);
-        if !blocked(t) {
+        if blocked(t) {
+            t.queued_since_block = false;
+        } else {
             let held = st.queued_reports.contains_key(&(id, t.report_turn));
             let delivered = t.end_report_turn();
             if t.is_live() && !stuck(t) {
@@ -352,6 +368,46 @@ impl Core {
         self.wake_parent(t);
     }
 
+    /// `id` left a block and came to rest: news once the rest has lasted, since it may work again at once.
+    pub fn rested(&self, st: &mut State, id: u32, left: Option<crate::status::LeftBlock>) {
+        let Some(t) = st.reg.terminals.get_mut(&id) else { return };
+        let seq = crate::status::next_hold();
+        t.resting = Some(crate::status::Resting { seq, left });
+        drop(self.jobs.send(Job::Rested(id, seq)));
+    }
+
+    /// `id` works again before its rest was news: as if it had left the block for work.
+    pub fn back_from_rest(&self, st: &mut State, id: u32) {
+        let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| working(t)) else { return };
+        if let Some(rest) = t.resting.take() {
+            self.resumed(st, id, rest.left);
+        }
+    }
+
+    /// A child waiting for its first task tells its parent about that instead. A report
+    /// queued before the block doesn't stand in for the rest.
+    async fn settle_rest(self: Arc<Self>, id: u32, seq: u64) {
+        tokio::time::sleep(crate::status::block_settle()).await;
+        let mut st = self.lock();
+        let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.is_live()) else { return };
+        if t.held.is_some() && t.resting.as_ref().is_some_and(|r| r.seq == seq) {
+            drop(self.jobs.send(Job::Rested(id, seq)));
+            return;
+        }
+        let Some(rest) = t.resting.take_if(|r| r.seq == seq) else { return };
+        if t.awaits_first_task() {
+            self.wake_parent(t);
+        } else {
+            if !t.queued_since_block {
+                t.end_report_turn();
+            }
+            self.news(&mut st, id);
+            st.reg.terminals.get_mut(&id).expect("live").left_block = rest.left;
+            self.changed.notify_waiters();
+        }
+        self.save(&st);
+    }
+
     pub(crate) fn wake_parent_of(&self, id: u32) {
         if let Some(t) = self.lock().reg.terminals.get(&id) {
             self.wake_parent(t);
@@ -367,14 +423,14 @@ impl Core {
     }
 
     pub(crate) fn recover_deferred_notes(&self) {
-        for t in self
-            .lock()
-            .reg
-            .terminals
-            .values()
-            .filter(|t| t.task_news || t.deferred_stop && t.news > t.seen.max(t.noted))
-        {
-            self.wake_parent(t);
+        for t in self.lock().reg.terminals.values_mut() {
+            if t.task_news || (t.deferred_stop || t.left_block.is_some()) && t.news > t.seen.max(t.noted) {
+                self.wake_parent(t);
+            }
+            if let Some(rest) = &mut t.resting {
+                rest.seq = crate::status::next_hold();
+                drop(self.jobs.send(Job::Rested(parse_id(&t.address).expect("own address"), rest.seq)));
+            }
         }
     }
 
@@ -390,7 +446,9 @@ impl Core {
     pub(crate) fn queue_report(self: &Arc<Self>, caller: Option<&str>, to: &str) -> Option<QueuedReport> {
         let mut st = self.lock();
         let child = self.reporting_child(&st, caller, to)?;
-        let turn = st.reg.terminals[&child].report_turn;
+        let t = st.reg.terminals.get_mut(&child).expect("listed");
+        t.queued_since_block = true;
+        let turn = t.report_turn;
         *st.queued_reports.entry((child, turn)).or_default() += 1;
         Some(QueuedReport { core: self.clone(), child, turn, delivered: false })
     }
@@ -402,8 +460,22 @@ impl Core {
         (child.parent.as_deref() == Some(peer.as_deref().unwrap_or(to))).then_some(id)
     }
 
-    /// The caller looked at `id`; if it is the parent, that news is seen.
+    /// The caller looked at `id`; if it is the parent, that news is seen, a rest that isn't news yet too.
     pub fn saw(&self, caller: Option<&str>, id: u32) {
+        let mut st = self.lock();
+        if let Some(t) = st.reg.terminals.get_mut(&id)
+            && caller.is_some()
+            && t.parent.as_deref() == caller
+            && t.resting.take().is_some()
+        {
+            self.save(&st);
+        }
+        drop(st);
+        self.typed_into(caller, id);
+    }
+
+    /// The caller typed into `id`; if it is the parent, the news before that is seen.
+    pub fn typed_into(&self, caller: Option<&str>, id: u32) {
         let mut st = self.lock();
         if let Some(t) = st.reg.terminals.get_mut(&id)
             && caller.is_some()
@@ -479,6 +551,7 @@ impl Core {
         let reporting =
             || t.report_turn.checked_sub(1).is_some_and(|turn| st.queued_reports.contains_key(&(t.id(), turn)));
         !t.interrupted
+            && t.resting.is_none()
             && st.ended_by_parent.get(&t.id()).is_none_or(|at| !crate::terminals::still_closing(at.elapsed()))
             && (t.news > t.seen.max(t.noted) || t.working_again.is_some())
             && !(t.deferred_stop && reporting())
@@ -507,6 +580,9 @@ impl Core {
                 }
                 Job::Settle(id, seq) => {
                     tokio::spawn(self.clone().settle_block(id, seq));
+                }
+                Job::Rested(id, seq) => {
+                    tokio::spawn(self.clone().settle_rest(id, seq));
                 }
                 Job::NotesAfar(parent) => {
                     let mut st = self.lock();
@@ -627,7 +703,7 @@ impl Core {
             t.task_news &= !task;
             if let Some(news) = news {
                 t.noted = t.noted.max(*news);
-                if t.working_again == *working_again {
+                if t.news == *news && t.working_again == *working_again {
                     t.heard_resume();
                 }
             }
@@ -638,7 +714,7 @@ impl Core {
 }
 
 impl Terminal {
-    fn heard_resume(&mut self) {
+    pub(crate) fn heard_resume(&mut self) {
         self.working_again = None;
         self.left_block = None;
     }

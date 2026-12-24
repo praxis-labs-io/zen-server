@@ -419,21 +419,27 @@ impl Core {
                 serde_json::json!({"status": status, "records": records, "reported": reported, "first_task": first_task}),
             );
         }
-        if change.turn_ended {
-            if status.is_some() {
-                st.interrupted_by_parent.remove(&id);
-                if st.ended_by_parent.get(&id).is_some_and(|at| !crate::terminals::still_closing(at.elapsed())) {
-                    st.ended_by_parent.remove(&id);
-                }
+        if (change.turn_ended || change.rested) && status.is_some() {
+            st.interrupted_by_parent.remove(&id);
+            if st.ended_by_parent.get(&id).is_some_and(|at| !crate::terminals::still_closing(at.elapsed())) {
+                st.ended_by_parent.remove(&id);
             }
+        }
+        if change.turn_ended {
             let state = status.map(|s| s.state);
             self.emit(st, "turn", id, serde_json::json!({"turn": turn, "state": state, "first_task": first_task}));
         }
-        if (change.turn_ended || change.stuck || first_task_finished) && st.reg.terminals[&id].is_live() {
-            self.news(st, id);
+        if !st.reg.terminals[&id].is_live() {
+            return;
         }
-        if change.resumed && st.reg.terminals[&id].is_live() {
+        if change.rested {
+            self.rested(st, id, change.left_block);
+        } else if change.turn_ended || change.stuck || first_task_finished {
+            self.news(st, id);
+        } else if change.resumed {
             self.resumed(st, id, change.left_block);
+        } else {
+            self.back_from_rest(st, id);
         }
     }
 
