@@ -127,10 +127,14 @@ pub struct Terminal {
     /// Its reports are being read back from its holder, so when they were made is unknown.
     #[serde(skip)]
     pub(crate) replaying: bool,
-    /// With `working_again`: the block it left.
+    /// The block it left to work again or to rest, and its parent hasn't heard.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub(crate) left_block: Option<crate::status::LeftBlock>,
+    /// It came to rest after a block too short a time ago to be news.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub(crate) resting: Option<crate::status::Resting>,
     /// It messaged its parent during this turn: the turn's end tells nothing new.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub told_parent: bool,
@@ -138,6 +142,10 @@ pub struct Terminal {
     pub(crate) report_turn: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) queued_report_delivered: bool,
+    /// It queued a report to its parent since it last blocked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(skip)]
+    pub(crate) queued_since_block: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) deferred_stop: bool,
     /// Its parent's interrupt ended it: no note, though a wait still answers with the exit.
@@ -413,9 +421,11 @@ impl Registry {
                 block: None,
                 replaying: false,
                 left_block: None,
+                resting: None,
                 told_parent: false,
                 report_turn: 0,
                 queued_report_delivered: false,
+                queued_since_block: false,
                 deferred_stop: false,
                 interrupted: false,
                 scope: None,
@@ -567,9 +577,11 @@ const PRIVATE: &[&str] = &[
     "working_again",
     "block",
     "left_block",
+    "resting",
     "seen_ms",
     "told_parent",
     "queued_report_delivered",
+    "queued_since_block",
     "deferred_stop",
     "interrupted",
     "scope",

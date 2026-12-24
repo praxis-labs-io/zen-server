@@ -180,6 +180,7 @@ impl Core {
                 Ok((status, turn, reported)) => {
                     typed();
                     drop(place);
+                    self.typed_into(how.caller, id);
                     return Ok(Sent { status, turn, started: self.started(id, turn, reported && how.enter).await });
                 }
             }

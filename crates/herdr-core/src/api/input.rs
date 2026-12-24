@@ -64,6 +64,7 @@ pub(crate) async fn send_with_receipt(
         }
     };
     let wait = if wait && sent.started == Some(false) {
+        core.saw(caller.as_deref(), id);
         Some(core.wait_result(id, false, "not_started", None))
     } else if wait {
         let spec = WaitSpec {
@@ -183,7 +184,6 @@ fn delivered(core: &Core, p: &SendParams, id: u32, sent: &crate::input::Sent) {
         drop(st);
         core.changed.notify_waiters();
     }
-    core.saw(p.caller.as_deref(), id);
     if let Some(caller) = p.caller.as_ref().filter(|_| p.enter) {
         core.lock().last_send.insert((caller.clone(), id), sent.turn);
     }
@@ -192,7 +192,7 @@ fn delivered(core: &Core, p: &SendParams, id: u32, sent: &crate::input::Sent) {
 pub(super) async fn terminal_keys(core: Ctx<'_>, p: KeysParams) -> Result<KeysResult, RpcError> {
     let id = resolve(core, &p.terminal)?;
     let (status, turn) = core.keys(id, &p.keys, p.force, p.caller.as_deref()).await?;
-    core.saw(p.caller.as_deref(), id);
+    core.typed_into(p.caller.as_deref(), id);
     core.flush_observed().await?;
     Ok(KeysResult { status, turn })
 }

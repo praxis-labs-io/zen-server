@@ -274,11 +274,11 @@ async fn a_stop_reported_while_its_parent_closes_it_is_no_news() {
 
 #[tokio::test(start_paused = true)]
 async fn a_child_that_survives_its_parents_close_tells_it_later_news_but_not_the_exit_that_close_caused() {
-    for finishes_a_turn in [true, false] {
+    for (before, stops) in [("working", true), ("working", false), ("blocked", true)] {
         let (core, root, child) = parent_and_child();
         let parent = core.lock().reg.terminals[&child].parent.clone().unwrap();
         let told = || core.unseen(&core.lock(), &parent).contains(&(child, true));
-        reports(&core, child, "working", None);
+        reports(&core, child, before, None);
         let close = json!({"terminal": crate::terminals::address(child), "caller": parent});
         let real_clock_for_the_save = async {
             tokio::time::sleep(Duration::from_millis(2990)).await;
@@ -286,14 +286,14 @@ async fn a_child_that_survives_its_parents_close_tells_it_later_news_but_not_the
         };
         let (answer, ()) = tokio::join!(call(&core, "terminal.kill", close), real_clock_for_the_save);
         assert_eq!(answer["state"], "live");
-        if finishes_a_turn {
+        if stops {
             reports(&core, child, "idle", None);
-            assert!(told(), "its stop");
+            assert!(told() || before == "blocked", "its stop, unless it may work again at once");
             core.saw(Some(&parent), child);
         }
         let exit = killed().await;
         core.finish(&mut core.lock(), child, exit);
-        assert_eq!(told(), finishes_a_turn, "its exit");
+        assert_eq!(told(), stops, "its exit, {before} before");
         drop(core);
         crate::runtime::tests::remove_root(&root);
         tokio::time::pause();
@@ -337,18 +337,23 @@ async fn a_parents_interrupt_hides_only_the_exit_it_caused() {
 }
 
 #[tokio::test]
-async fn an_agent_that_stopped_its_turn_survived_its_parents_interrupt() {
-    let (core, root, child) = parent_and_child();
-    let parent = core.lock().reg.terminals[&child].parent.clone();
-    reports(&core, child, "working", None);
-    let params = json!({"terminal": crate::terminals::address(child), "timeout": 0, "caller": parent});
-    call(&core, "terminal.interrupt", params).await;
-    reports(&core, child, "idle", None);
-    let crash = async { Exit { code: Some(1), signal: None } };
-    let t = end(&core, child, "terminal.get", json!({}), crash).await;
-    assert!(core.unseen(&core.lock(), t.parent.as_deref().unwrap()).contains(&(child, true)), "its crash is news");
-    drop(core);
-    crate::runtime::tests::remove_root(&root);
+async fn an_agent_that_stopped_survived_its_parents_interrupt() {
+    for before in ["working", "blocked"] {
+        let (core, root, child) = parent_and_child();
+        let parent = core.lock().reg.terminals[&child].parent.clone();
+        reports(&core, child, before, None);
+        let params = json!({"terminal": crate::terminals::address(child), "timeout": 0, "caller": parent});
+        call(&core, "terminal.interrupt", params).await;
+        reports(&core, child, "idle", None);
+        let crash = async { Exit { code: Some(1), signal: None } };
+        let t = end(&core, child, "terminal.get", json!({}), crash).await;
+        assert!(
+            core.unseen(&core.lock(), t.parent.as_deref().unwrap()).contains(&(child, true)),
+            "its crash is news, {before} before"
+        );
+        drop(core);
+        crate::runtime::tests::remove_root(&root);
+    }
 }
 
 #[tokio::test]
@@ -613,8 +618,9 @@ async fn a_second_block_before_the_resume_note_replaces_the_first_and_its_parent
     crate::runtime::tests::remove_root(&root);
 }
 
-#[tokio::test(start_paused = true)]
-async fn typing_the_resume_note_clears_the_block_it_told() {
+type Frames = std::sync::mpsc::Receiver<Vec<u8>>;
+
+fn listening_parent() -> (std::sync::Arc<Core>, std::path::PathBuf, u32, u32, Frames) {
     let (core, root) = crate::runtime::tests::test_core();
     let (parent, frames) = crate::runtime::tests::fake_terminal(&core);
     let child = {
@@ -625,6 +631,12 @@ async fn typing_the_resume_note_clears_the_block_it_told() {
         let new = NewTerminal { argv: vec!["sh".into()], parent: of_parent, notify: true, ..Default::default() };
         st.reg.create(new, now_ms()).unwrap()
     };
+    (core, root, parent, child, frames)
+}
+
+#[tokio::test(start_paused = true)]
+async fn typing_the_resume_note_clears_the_block_it_told() {
+    let (core, root, parent, child, frames) = listening_parent();
     blocks_for(&core, child, Some("permission"), 60);
     assert!(core.type_note(parent).await.unwrap());
     let typed: Vec<u8> = frames.try_iter().flatten().collect();
@@ -675,6 +687,245 @@ async fn a_record_saved_before_blocks_were_kept_loads_and_its_resume_note_stays_
     assert!(saved.as_object_mut().unwrap().remove("left_block").is_some(), "{saved}");
     let t: Terminal = serde_json::from_value(saved).unwrap();
     assert_eq!(note(Cli::Hc, &t, "t1", &[]), "<hc>t1 is working again. Wait: hc wait t1</hc>");
+    drop(core);
+    crate::runtime::tests::remove_root(&root);
+}
+
+async fn typed_after(frames: &Frames, ms: u64) -> String {
+    tokio::time::sleep(Duration::from_millis(ms)).await;
+    String::from_utf8(frames.try_iter().flatten().collect())
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_child_that_rests_after_a_block_tells_its_parent_once() {
+    let (core, root, _, child, frames) = listening_parent();
+    let jobs = tokio::spawn(core.clone().run_jobs(core.jobs_rx.lock().unwrap().take().unwrap()));
+    reports(&core, child, "blocked", Some("permission"));
+    began_earlier(&core, child, 29_940);
+    assert!(typed_after(&frames, 1500).await.contains("blocked"));
+    let turn = core.lock().reg.terminals[&child].turn;
+    let parent = core.lock().reg.terminals[&child].parent.clone().unwrap();
+    let told = || core.unseen(&core.lock(), &parent).contains(&(child, true));
+    reports(&core, child, "idle", None);
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(!told(), "it may work again at once");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(told());
+    let t = core.lock().reg.terminals[&child].clone();
+    assert_eq!(t.turn, turn);
+    assert_eq!(
+        note(Cli::Hc, &t, "t1", &[]),
+        "<hc>t1 stopped (idle) after 8h 19m blocked (permission). Read: hc read t1</hc>"
+    );
+    assert!(note(Cli::Zen, &t, "t1", &[]).ends_with(
+        ">pane t1 stopped (idle) after 8h 19m blocked on a permission prompt and says \"boom\": \
+         read it with zen pane read --pane t1</zen>"
+    ));
+    let typed = typed_after(&frames, 5000).await;
+    assert_eq!(typed.matches("stopped (idle) after 8h 19m blocked").count(), 1, "{typed}");
+    assert_eq!(core.lock().reg.terminals[&child].left_block, None);
+    jobs.abort();
+    drop(core);
+    crate::runtime::tests::remove_root(&root);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_short_rest_after_a_block_is_told_as_working_again() {
+    let (core, root, parent, child, frames) = listening_parent();
+    let jobs = tokio::spawn(core.clone().run_jobs(core.jobs_rx.lock().unwrap().take().unwrap()));
+    reports(&core, child, "blocked", Some("question"));
+    began_earlier(&core, child, 120);
+    typed_after(&frames, 1500).await;
+    reports(&core, child, "idle", None);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let parent = crate::terminals::address(parent);
+    assert!(!core.unseen(&core.lock(), &parent).contains(&(child, true)));
+    reports(&core, child, "working", None);
+    let typed = typed_after(&frames, 5000).await;
+    assert_eq!(typed.matches("is working again after 2m blocked").count(), 1, "{typed}");
+    assert!(!typed.contains("stopped"), "{typed}");
+    jobs.abort();
+    drop(core);
+    crate::runtime::tests::remove_root(&root);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rest_its_parent_had_not_heard_of_is_told_as_working_again_once_the_child_works() {
+    let (core, root, child) = parent_and_child();
+    let jobs = tokio::spawn(core.clone().run_jobs(core.jobs_rx.lock().unwrap().take().unwrap()));
+    reports(&core, child, "blocked", None);
+    began_earlier(&core, child, 120);
+    reports(&core, child, "idle", None);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    reports(&core, child, "working", None);
+    let t = core.lock().reg.terminals[&child].clone();
+    assert_eq!(note(Cli::Hc, &t, "t1", &[]), "<hc>t1 is working again after 2m blocked. Wait: hc wait t1</hc>");
+    jobs.abort();
+    drop(core);
+    crate::runtime::tests::remove_root(&root);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rest_during_the_send_that_answered_the_block_is_still_news() {
+    let (core, root) = crate::runtime::tests::test_core();
+    let (child, _frames) = crate::runtime::tests::fake_terminal(&core);
+    let jobs = tokio::spawn(core.clone().run_jobs(core.jobs_rx.lock().unwrap().take().unwrap()));
+    {
+        let mut st = core.lock();
+        let t = st.reg.terminals.get_mut(&child).unwrap();
+        (t.reported, t.pid, t.parent, t.notify) = (true, Some(42), Some("t9".into()), true);
+    }
+    reports(&core, child, "blocked", Some("question"));
+    let how = crate::input::Typing { force: false, only_if: None, enter: true, caller: Some("t9") };
+    let rests = async {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(!core.unseen(&core.lock(), "t9").contains(&(child, true)), "answered");
+        reports(&core, child, "idle", None);
+    };
+    let (sent, ()) = tokio::join!(core.send(child, "yes", how), rests);
+    assert_eq!(sent.unwrap().started, Some(false));
+    assert!(core.unseen(&core.lock(), "t9").contains(&(child, true)));
+    jobs.abort();
+    drop(core);
+    crate::runtime::tests::remove_root(&root);
+}
+
+#[tokio::test]
+async fn a_look_at_a_rest_too_new_to_tell_is_saved() {
+    let (core, root, child) = parent_and_child();
+    let parent = core.lock().reg.terminals[&child].parent.clone().unwrap();
+    reports(&core, child, "blocked", None);
+    core.typed_into(Some(&parent), child);
+    reports(&core, child, "idle", None);
+    core.save(&core.lock());
+    core.saw(Some(&parent), child);
+    core.flush_saved().await.unwrap();
+    let saved = std::fs::read(core.paths.state.join("terminals.json")).unwrap();
+    let saved: Registry = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(saved.terminals[&child].resting, None);
+    drop(core);
+    crate::runtime::tests::remove_root(&root);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_child_that_exits_right_after_resting_tells_only_its_exit() {
+    let (core, root, _, child, frames) = listening_parent();
+    let jobs = tokio::spawn(core.clone().run_jobs(core.jobs_rx.lock().unwrap().take().unwrap()));
+    reports(&core, child, "blocked", None);
+    typed_after(&frames, 1500).await;
+    reports(&core, child, "idle", None);
+    core.finish(&mut core.lock(), child, Exit { code: Some(3), signal: None });
+    let typed = typed_after(&frames, 5000).await;
+    assert_eq!((typed.matches("exited").count(), typed.matches("stopped").count()), (1, 0), "{typed}");
+    jobs.abort();
+    drop(core);
+    crate::runtime::tests::remove_root(&root);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rest_after_a_block_is_news_unless_its_parent_heard_of_it_or_is_closing_it() {
+    for (case, told) in [
+        ("the parent saw the block", true),
+        ("the parent answered it as it came to rest", true),
+        ("the parent answered it and it soon works again", false),
+        ("a report queued before the block arrives after the rest", true),
+        ("a report queued since the block was delivered", false),
+        ("a report queued since the block still waits", false),
+        ("it waits for its first task", false),
+        ("its next dialog is up", false),
+        ("its program was lost", false),
+        ("a queued report was delivered in this turn", true),
+        ("a report reached the parent after the block", false),
+        ("the parent saw the rest", false),
+        ("the parent is closing it", false),
+    ] {
+        let (core, root, child) = parent_and_child();
+        let jobs = tokio::spawn(core.clone().run_jobs(core.jobs_rx.lock().unwrap().take().unwrap()));
+        let parent = core.lock().reg.terminals[&child].parent.clone().unwrap();
+        let mut queued = None;
+        if case == "a report queued before the block arrives after the rest" {
+            queued = core.queue_report(Some(&crate::terminals::address(child)), &parent);
+        }
+        reports(&core, child, "blocked", None);
+        {
+            let mut st = core.lock();
+            let t = st.reg.terminals.get_mut(&child).unwrap();
+            t.noted = t.news;
+        }
+        match case {
+            "the parent saw the block" => core.saw(Some(&parent), child),
+            "the parent answered it and it soon works again" => core.typed_into(Some(&parent), child),
+            "a report queued since the block was delivered" => {
+                core.queue_report(Some(&crate::terminals::address(child)), &parent).unwrap().delivered();
+            }
+            "a report queued since the block still waits" => {
+                queued = core.queue_report(Some(&crate::terminals::address(child)), &parent);
+            }
+            "a queued report was delivered in this turn" => {
+                core.lock().reg.terminals.get_mut(&child).unwrap().queued_report_delivered = true;
+            }
+            "a report reached the parent after the block" => {
+                core.sent_to(Some(&crate::terminals::address(child)), &parent);
+            }
+            _ => {}
+        }
+        reports(&core, child, "done", None);
+        match case {
+            "the parent saw the rest" => core.saw(Some(&parent), child),
+            "the parent answered it as it came to rest" => core.typed_into(Some(&parent), child),
+            "the parent answered it and it soon works again" => reports(&core, child, "working", None),
+            "a report queued before the block arrives after the rest" => queued.take().unwrap().delivered(),
+            "it waits for its first task" => {
+                core.lock().reg.terminals.get_mut(&child).unwrap().first_task_turn = Some(9);
+            }
+            "its next dialog is up" => {
+                let held = crate::status::HeldBlock { seq: 0, status: status("blocked", None).unwrap() };
+                core.lock().reg.terminals.get_mut(&child).unwrap().held = Some(held);
+            }
+            "its program was lost" => {
+                core.lock().reg.terminals.get_mut(&child).unwrap().keep = true;
+                core.record_finish(&mut core.lock(), child, Exit { code: None, signal: None }, "holder_lost");
+                core.typed_into(Some(&parent), child);
+                assert_eq!(core.lock().reg.terminals[&child].resting, None, "{case}");
+            }
+            "the parent is closing it" => {
+                core.lock().ended_by_parent.insert(child, tokio::time::Instant::now());
+            }
+            _ => {}
+        }
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        assert_eq!(core.unseen(&core.lock(), &parent).contains(&(child, true)), told, "{case}");
+        if case == "its next dialog is up" {
+            core.lock().reg.terminals.get_mut(&child).unwrap().held = None;
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+            assert!(core.unseen(&core.lock(), &parent).contains(&(child, true)), "the dialog went away again");
+        }
+        drop(queued);
+        jobs.abort();
+        drop(core);
+        crate::runtime::tests::remove_root(&root);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_core_still_tells_a_rest_the_last_one_was_holding() {
+    let (core, root, child) = parent_and_child();
+    let mut jobs = core.jobs_rx.lock().unwrap().take().unwrap();
+    reports(&core, child, "blocked", None);
+    reports(&core, child, "idle", None);
+    while jobs.try_recv().is_ok() {}
+    let saved = serde_json::to_value(&core.lock().reg.terminals[&child]).unwrap();
+    let t: Terminal = serde_json::from_value(saved).unwrap();
+    let parent = t.parent.clone().unwrap();
+    core.lock().reg.terminals.insert(child, t);
+    core.recover_deferred_notes();
+    let told = || core.unseen(&core.lock(), &parent).contains(&(child, true));
+    assert!(!told(), "nor does the block it hadn't told cut the hold short");
+    let jobs = tokio::spawn(core.clone().run_jobs(jobs));
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert!(told());
+    jobs.abort();
     drop(core);
     crate::runtime::tests::remove_root(&root);
 }
