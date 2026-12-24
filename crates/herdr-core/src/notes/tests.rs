@@ -517,3 +517,122 @@ fn a_kept_first_tasks_note_says_it_went_in_or_why_it_was_dropped() {
     let exited = "review exited with code 1 before it got its first task, last lines:\nDo you trust this folder?";
     assert_eq!(note(Cli::Zen, &r.terminals[&id], "t1", &["Do you trust this folder?".into()]), zen(exited));
 }
+
+fn reports(core: &Core, id: u32, state: &str, kind: Option<&str>) {
+    let mut st = core.lock();
+    let held = crate::status::HeldBlock { seq: 0, status: status(state, kind).unwrap() };
+    let change = crate::status::apply_held(st.reg.terminals.get_mut(&id).unwrap(), held);
+    core.status_changed(&mut st, id, change);
+}
+
+fn began_earlier(core: &Core, id: u32, secs: u64) {
+    let mut st = core.lock();
+    let block = st.reg.terminals.get_mut(&id).unwrap().block.as_mut().unwrap();
+    *block.since.as_mut().unwrap() -= secs * 1000;
+}
+
+fn blocks_for(core: &Core, id: u32, kind: Option<&str>, secs: u64) {
+    reports(core, id, "blocked", kind);
+    began_earlier(core, id, secs);
+    reports(core, id, "working", None);
+}
+
+#[tokio::test]
+async fn a_resume_note_says_what_the_block_was_and_how_long_it_lasted() {
+    for (kind, secs, zen, hc) in [
+        (Some("permission"), 29_940, "8h 19m blocked on a permission prompt", "8h 19m blocked (permission)"),
+        (Some("auth"), 75, "1m blocked on a login", "1m blocked (auth)"),
+        (Some("question"), 45, "45s blocked on a question", "45s blocked (question)"),
+        (None, 3600, "1h 0m blocked", "1h 0m blocked"),
+    ] {
+        let (core, root, child) = parent_and_child();
+        blocks_for(&core, child, kind, secs);
+        let t = core.lock().reg.terminals[&child].clone();
+        let said = note(Cli::Zen, &t, "t1", &[]);
+        assert!(said.ends_with(&format!("is working again after {zen}; wait on it with zen wait t1</zen>")), "{said}");
+        let said = note(Cli::Hc, &t, "t1", &[]);
+        assert_eq!(said, format!("<hc>t1 is working again after {hc}. Wait: hc wait t1</hc>"));
+        drop(core);
+        crate::runtime::tests::remove_root(&root);
+    }
+}
+
+#[tokio::test]
+async fn a_second_block_before_the_resume_note_replaces_the_first_and_its_parent_looking_clears_it() {
+    let (core, root, child) = parent_and_child();
+    blocks_for(&core, child, Some("permission"), 7200);
+    blocks_for(&core, child, Some("question"), 60);
+    let t = core.lock().reg.terminals[&child].clone();
+    assert!(note(Cli::Hc, &t, "t1", &[]).contains("after 1m blocked (question)"), "{:?}", t.left_block);
+    core.saw(t.parent.as_deref(), child);
+    let t = core.lock().reg.terminals[&child].clone();
+    assert_eq!((t.working_again, t.left_block), (None, None));
+    drop(core);
+    crate::runtime::tests::remove_root(&root);
+}
+
+#[tokio::test(start_paused = true)]
+async fn typing_the_resume_note_clears_the_block_it_told() {
+    let (core, root) = crate::runtime::tests::test_core();
+    let (parent, frames) = crate::runtime::tests::fake_terminal(&core);
+    let child = {
+        let mut st = core.lock();
+        let p = st.reg.terminals.get_mut(&parent).unwrap();
+        (p.reported, p.pid) = (true, Some(42));
+        let of_parent = Some(crate::terminals::address(parent));
+        let new = NewTerminal { argv: vec!["sh".into()], parent: of_parent, notify: true, ..Default::default() };
+        st.reg.create(new, now_ms()).unwrap()
+    };
+    blocks_for(&core, child, Some("permission"), 60);
+    assert!(core.type_note(parent).await.unwrap());
+    let typed: Vec<u8> = frames.try_iter().flatten().collect();
+    assert!(String::from_utf8_lossy(&typed).contains("is working again after 1m blocked"));
+    let t = core.lock().reg.terminals[&child].clone();
+    assert_eq!((t.working_again, t.left_block), (None, None));
+    drop(core);
+    crate::runtime::tests::remove_root(&root);
+}
+
+#[tokio::test]
+async fn a_block_whose_reason_changed_gives_its_time_and_no_reason() {
+    let (core, root, child) = parent_and_child();
+    reports(&core, child, "blocked", Some("permission"));
+    began_earlier(&core, child, 7200);
+    reports(&core, child, "blocked", Some("question"));
+    reports(&core, child, "working", None);
+    let t = core.lock().reg.terminals[&child].clone();
+    assert_eq!(note(Cli::Hc, &t, "t1", &[]), "<hc>t1 is working again after 2h 0m blocked. Wait: hc wait t1</hc>");
+    drop(core);
+    crate::runtime::tests::remove_root(&root);
+}
+
+#[tokio::test]
+async fn a_block_with_an_end_no_core_saw_gives_its_reason_and_no_time() {
+    for (began_unseen, ended_unseen) in [(true, false), (false, true)] {
+        let (core, root, child) = parent_and_child();
+        let replaying = |on| core.lock().reg.terminals.get_mut(&child).unwrap().replaying = on;
+        replaying(began_unseen);
+        reports(&core, child, "blocked", Some("permission"));
+        replaying(ended_unseen);
+        reports(&core, child, "working", None);
+        let t = core.lock().reg.terminals[&child].clone();
+        let hc = "<hc>t1 is working again after it was blocked (permission). Wait: hc wait t1</hc>";
+        assert_eq!(note(Cli::Hc, &t, "t1", &[]), hc);
+        let zen = note(Cli::Zen, &t, "t1", &[]);
+        assert!(zen.contains("is working again after it was blocked on a permission prompt; wait on it"), "{zen}");
+        drop(core);
+        crate::runtime::tests::remove_root(&root);
+    }
+}
+
+#[tokio::test]
+async fn a_record_saved_before_blocks_were_kept_loads_and_its_resume_note_stays_plain() {
+    let (core, root, child) = parent_and_child();
+    blocks_for(&core, child, Some("permission"), 60);
+    let mut saved = serde_json::to_value(&core.lock().reg.terminals[&child]).unwrap();
+    assert!(saved.as_object_mut().unwrap().remove("left_block").is_some(), "{saved}");
+    let t: Terminal = serde_json::from_value(saved).unwrap();
+    assert_eq!(note(Cli::Hc, &t, "t1", &[]), "<hc>t1 is working again. Wait: hc wait t1</hc>");
+    drop(core);
+    crate::runtime::tests::remove_root(&root);
+}

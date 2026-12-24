@@ -190,7 +190,11 @@ fn hc_note(t: &Terminal, address: &str, last: &[String]) -> String {
             None => ("hit an error".into(), "See", read),
         }
     } else if t.working_again.is_some() {
-        ("is working again".into(), "Wait", format!("hc wait {address}"))
+        let after = t.left_block.as_ref().map(|b| {
+            let kind = b.kind.as_deref().map(|k| format!(" ({k})")).unwrap_or_default();
+            format!(" after {}{kind}", blocked_for(b))
+        });
+        (format!("is working again{}", after.unwrap_or_default()), "Wait", format!("hc wait {address}"))
     } else if t.is_live() {
         (format!("stopped{}", stopped_word(t)), "Read", read)
     } else {
@@ -214,6 +218,15 @@ fn hc_note(t: &Terminal, address: &str, last: &[String]) -> String {
         false => format!(". Last lines:\n{}\n", last.join("\n")),
     };
     format!("<hc>{address}{name} {what}{gap}{look}: {how}</hc>")
+}
+
+fn blocked_for(b: &crate::status::LeftBlock) -> String {
+    match b.ms.map(|ms| ms / 1000) {
+        None => "it was blocked".into(),
+        Some(s @ 0..60) => format!("{s}s blocked"),
+        Some(s @ 60..3600) => format!("{}m blocked", s / 60),
+        Some(s) => format!("{}h {}m blocked", s / 3600, s % 3600 / 60),
+    }
 }
 
 /// The first line of what a program said with its status, short and safe to type.
@@ -262,7 +275,16 @@ fn zen_text(t: &Terminal, address: &str, last: &[String], who: &str) -> String {
             _ => format!("{who} is blocked; that decision is the user's"),
         }
     } else if t.working_again.is_some() {
-        format!("{who} is working again; wait on it with zen wait {address}")
+        let after = t.left_block.as_ref().map(|b| {
+            let on = match b.kind.as_deref() {
+                Some("permission") => " on a permission prompt",
+                Some("auth") => " on a login",
+                Some("question") => " on a question",
+                _ => "",
+            };
+            format!(" after {}{on}", blocked_for(b))
+        });
+        format!("{who} is working again{}; wait on it with zen wait {address}", after.unwrap_or_default())
     } else if t.is_live() {
         let said = t.status.as_ref().filter(|_| !working(t)).and_then(message);
         let said = said.map(|m| format!(" and says \"{}\"", escaped(&m))).unwrap_or_default();
@@ -304,7 +326,7 @@ impl Core {
     pub fn news(&self, st: &mut State, id: u32) {
         let Some(t) = st.reg.terminals.get_mut(&id) else { return };
         t.news += 1;
-        t.working_again = None;
+        t.heard_resume();
         t.deferred_stop = false;
         let told = std::mem::take(&mut t.told_parent);
         if !blocked(t) {
@@ -323,9 +345,10 @@ impl Core {
 
     /// `id` left a block to work: a note of its own, unless its parent looked
     /// at it since the block (read, answered, waited).
-    pub fn resumed(&self, st: &mut State, id: u32) {
+    pub fn resumed(&self, st: &mut State, id: u32, left: Option<crate::status::LeftBlock>) {
         let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.seen < t.news) else { return };
         t.working_again = Some(t.news);
+        t.left_block = left;
         self.wake_parent(t);
     }
 
@@ -389,7 +412,7 @@ impl Core {
         {
             t.seen = t.news;
             t.seen_ms = Some(now_ms());
-            t.working_again = None;
+            t.heard_resume();
             self.save(&st);
         }
     }
@@ -502,7 +525,7 @@ impl Core {
                         t.task_news = false;
                         if *news {
                             t.noted = t.noted.max(t.news);
-                            t.working_again = None;
+                            t.heard_resume();
                         }
                     }
                     self.save(&st);
@@ -604,7 +627,7 @@ impl Core {
             if let Some(news) = news {
                 t.noted = t.noted.max(*news);
                 if t.working_again == *working_again {
-                    t.working_again = None;
+                    t.heard_resume();
                 }
             }
         }
@@ -614,6 +637,11 @@ impl Core {
 }
 
 impl Terminal {
+    fn heard_resume(&mut self) {
+        self.working_again = None;
+        self.left_block = None;
+    }
+
     pub(crate) fn end_report_turn(&mut self) -> bool {
         self.report_turn += 1;
         std::mem::take(&mut self.queued_report_delivered)

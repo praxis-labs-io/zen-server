@@ -584,6 +584,8 @@ impl Core {
                 held.seq = crate::status::next_hold();
                 drop(self.jobs.send(crate::notes::Job::Settle(id, held.seq)));
             }
+            rec.replaying = true;
+            let block = rec.block.clone();
             if exact {
                 // Every handover report is fresh, including endpoints followed by idle.
                 for r in &reports {
@@ -626,6 +628,9 @@ impl Core {
                 rec.turn = turn + (was.as_deref() == Some("working") && now.as_deref() != Some("working")) as u64;
                 if now == was {
                     rec.status_ms = since;
+                    if now.as_deref() == Some("blocked") {
+                        rec.block = block;
+                    }
                 }
                 // Only a changed final word/turn proves new activity in a crash replay.
                 // A repeated done, or done -> idle, entirely during downtime can remain unobservable.
@@ -634,6 +639,7 @@ impl Core {
                 let status = facts(rec) != heard;
                 self.status_changed(st, id, crate::status::Change { status, root_report, ..Default::default() });
             }
+            st.reg.terminals.get_mut(&id).expect("live id").replaying = false;
             if spawning {
                 self.spawn_result(st, instance, id, Ok(h.pid));
             }

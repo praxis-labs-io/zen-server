@@ -97,6 +97,46 @@ pub fn rests(word: Option<&str>) -> bool {
     !matches!(word, Some("working" | "blocked" | "error"))
 }
 
+/// The block a program is in, held ones too.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Block {
+    /// What it said it waits on; none once it has said two different things.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// When it began, ms since the epoch; none when no core was there to see it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
+}
+
+/// Keeps `t.block` in step with the status that guards its dialog.
+pub fn track_block(t: &mut Terminal) {
+    let Some(kind) = guarding(t).filter(|s| s.state == "blocked").map(|s| s.kind.clone()) else {
+        t.block = None;
+        return;
+    };
+    let since = seen_at(t);
+    let block = t.block.get_or_insert_with(|| Block { kind: kind.clone(), since });
+    if block.kind != kind {
+        block.kind = None;
+    }
+}
+
+/// Now, unless the report being applied is a replay of an unknown time.
+fn seen_at(t: &Terminal) -> Option<u64> {
+    (!t.replaying).then(crate::runtime::now_ms)
+}
+
+/// A block a program left to work again.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct LeftBlock {
+    /// permission, question or auth, when the program said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// How long it was blocked, when a core saw both ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ms: Option<u64>,
+}
+
 /// What a report changed, for events and waiters.
 #[derive(Default, Debug, PartialEq)]
 pub struct Change {
@@ -108,6 +148,8 @@ pub struct Change {
     pub stuck: bool,
     /// It left a block to work on, in the same turn.
     pub resumed: bool,
+    /// With `resumed`: the block it left.
+    pub left_block: Option<LeftBlock>,
 }
 
 fn working(t: &Terminal) -> bool {
@@ -172,22 +214,29 @@ struct Before {
     working: bool,
     word: Option<String>,
     stuck: Option<String>,
+    block: Option<Block>,
 }
 
 impl Before {
     fn of(t: &Terminal) -> Before {
-        Before { working: working(t), word: word(t), stuck: stuck(t).map(String::from) }
+        Before { working: working(t), word: word(t), stuck: stuck(t).map(String::from), block: t.block.clone() }
     }
 
     fn change(self, t: &mut Terminal, root_report: bool) -> Change {
         let resumed = self.word.as_deref() == Some("blocked") && working(t);
         stamp(t, self.word);
+        track_block(t);
+        let left_block = self.block.filter(|_| resumed).map(|b| LeftBlock {
+            kind: b.kind,
+            ms: b.since.zip(seen_at(t)).map(|(since, now)| now.saturating_sub(since)),
+        });
         Change {
             status: true,
             root_report,
             turn_ended: end_turn(t, self.working),
             stuck: stuck(t).is_some() && stuck(t) != self.stuck.as_deref(),
             resumed,
+            left_block,
         }
     }
 }
@@ -197,6 +246,7 @@ pub fn reset(t: &mut Terminal) -> Change {
     let (was_working, was_word) = (working(t), word(t));
     let had = t.status.is_some() || !t.records.is_empty();
     t.held = None;
+    t.block = None;
     t.status = None;
     t.records.clear();
     stamp(t, was_word);

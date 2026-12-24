@@ -789,6 +789,31 @@ pub(crate) fn remove_root(root: impl AsRef<std::path::Path>) {
 
 /// What a subscriber hears when a holder whose program reported `tail` while
 /// unwatched is adopted after a crash or a failed read (not a handover).
+fn adopt_with_tail(core: &Arc<Core>, id: u32, tail: &[u8]) {
+    let welcome = proto::Welcome {
+        version: proto::VERSION,
+        instance: "fake".into(),
+        pid: 0,
+        build: crate::client::build_id(),
+        login_session: None,
+        draining: false,
+        previous: "crash".into(),
+        terminals: vec![proto::HeldTerminal {
+            id,
+            pid: 1,
+            cols: 80,
+            rows: 24,
+            exit: None,
+            raw_offset: 0,
+            saved_offset: 0,
+        }],
+    };
+    {
+        let mut st = core.lock();
+        core.adopt(&mut st, &welcome, HashMap::from([(id, tail.to_vec())]));
+    }
+}
+
 fn status_events_on_crash_adoption(tail: &[u8]) -> Vec<Value> {
     use crate::events::{Filter, Sink};
     use std::sync::atomic::AtomicBool;
@@ -812,28 +837,7 @@ fn status_events_on_crash_adoption(tail: &[u8]) -> Vec<Value> {
         core.subscribe(&mut st, Filter::default(), Sink::Plain { tx, behind: Arc::new(AtomicBool::new(false)) });
         id
     };
-    let welcome = proto::Welcome {
-        version: proto::VERSION,
-        instance: "fake".into(),
-        pid: 0,
-        build: crate::client::build_id(),
-        login_session: None,
-        draining: false,
-        previous: "crash".into(),
-        terminals: vec![proto::HeldTerminal {
-            id,
-            pid: 1,
-            cols: 80,
-            rows: 24,
-            exit: None,
-            raw_offset: 0,
-            saved_offset: 0,
-        }],
-    };
-    {
-        let mut st = core.lock();
-        core.adopt(&mut st, &welcome, HashMap::from([(id, tail.to_vec())]));
-    }
+    adopt_with_tail(&core, id, tail);
     let mut events = Vec::new();
     while let Ok(line) = rx.try_recv() {
         let msg: Value = serde_json::from_str(&line).unwrap();
@@ -855,4 +859,28 @@ fn adopting_a_holder_announces_a_status_its_tail_changed() {
 fn adopting_a_holder_whose_tail_repeats_the_status_announces_nothing() {
     let events = status_events_on_crash_adoption(b"\x1b]7501;state=working\x1b\\");
     assert!(events.is_empty(), "a replay of what subscribers already heard: {events:?}");
+}
+
+#[test]
+fn a_restart_keeps_when_a_block_began_unless_no_core_saw_it() {
+    let blocked = b"\x1b]7501;state=blocked:kind=permission\x1b\\";
+    let (core, root) = test_core();
+    let (id, _frames) = fake_terminal(&core);
+    let report = |state: &'static str| {
+        let tail = format!("\x1b]7501;state={state}:kind=permission\x1b\\");
+        core.output(&mut core.lock(), id, tail.as_bytes());
+    };
+    let since = || core.lock().reg.terminals[&id].block.as_ref().map(|b| b.since);
+    report("working");
+    report("blocked");
+    let began = since();
+    assert!(began.flatten().is_some());
+    adopt_with_tail(&core, id, blocked);
+    assert_eq!(since(), began, "its tail repeats the block");
+    report("working");
+    adopt_with_tail(&core, id, blocked);
+    assert_eq!(since(), Some(None), "it began while no core ran");
+    assert!(!core.lock().reg.terminals[&id].replaying);
+    drop(core);
+    remove_root(&root);
 }
