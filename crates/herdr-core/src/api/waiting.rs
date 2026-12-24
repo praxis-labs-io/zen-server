@@ -380,13 +380,13 @@ mod tests {
             let new = NewTerminal { argv: vec!["x".into()], parent, ..Default::default() };
             core.lock().reg.create(new, now_ms()).unwrap();
         }
-        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancelled = Arc::new(crate::server::Cancel::default());
         let call = Call { core: &core, conn: None, plain: None };
         let wait = dispatch(&call, "terminal.wait", json!({"children": "any", "caller": "t1"}));
         let mut wait = Box::pin(crate::server::SEND_CANCELLED.scope(cancelled.clone(), wait));
         let mut polled = std::task::Context::from_waker(std::task::Waker::noop());
         assert!(wait.as_mut().poll(&mut polled).is_pending());
-        cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+        cancelled.set();
         core.news(&mut core.lock(), 2);
         core.changed.notify_waiters();
         let std::task::Poll::Ready(result) = wait.as_mut().poll(&mut polled) else { panic!("still waiting") };

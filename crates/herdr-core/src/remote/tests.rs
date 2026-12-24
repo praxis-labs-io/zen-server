@@ -898,14 +898,14 @@ async fn a_forwarded_call_cancelled_here_never_claims_it_did_nothing() {
         for replied in std::iter::once(false).chain([true; 30]) {
             let (frames, mut sent) = mpsc::unbounded_channel();
             let line = Line::new(frames, &json!({}));
-            let cancelled = Arc::new(AtomicBool::new(false));
+            let cancelled = Arc::new(crate::server::Cancel::default());
             let call = line.call("rohan", method, json!({"terminal": "t1"}), Duration::from_secs(30));
             let mut call = Box::pin(crate::server::SEND_CANCELLED.scope(cancelled.clone(), call));
             let mut polled = std::task::Context::from_waker(std::task::Waker::noop());
             assert!(call.as_mut().poll(&mut polled).is_pending());
             let mut next = || -> Value { serde_json::from_slice(&sent.try_recv().unwrap()[wire::HEADER..]).unwrap() };
             let asked = next();
-            cancelled.store(true, Ordering::Relaxed);
+            cancelled.set();
             if replied {
                 line.take_reply(crate::rpc::response(asked["id"].clone(), Ok(json!("done"))));
             }
