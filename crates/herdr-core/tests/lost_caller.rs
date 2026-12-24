@@ -177,3 +177,35 @@ fn a_send_cancelled_while_it_waited_says_it_was_sent_and_its_turns_end_is_a_note
     wait_until("the stop note", || stops_told(&s, &p, &kid) == 1);
     assert_eq!(text(&s, &kid).matches("kid-got:").count(), 1);
 }
+
+#[test]
+fn a_children_wait_whose_line_dropped_still_answers_for_the_children() {
+    let rohan = Session::new();
+    let mut s = Session::new();
+    let (ssh, line_pid) = recording_ssh(&s, &rohan);
+    s.env.push(("HC_SSH".into(), ssh));
+    s.env.push(("HC_RECONNECT_MS".into(), "200".into()));
+    s.json(&["machine", "add", "rohan"]);
+    // Rohan's own terminal with the parent's number, at rest: a wait on it answers at once.
+    let other = run(&rohan, &["sh", "-c", &script(&rohan, "r state=idle; sleep 100")]);
+    let body = script(&s, "r state=working; w go; r state=idle; sleep 100");
+    let (p, kid) = parent_with_child_on_rohan(&s, &["--no-notify"], &body);
+    assert_eq!(p, other);
+    wait_until("the child works", || get(&s, &kid)["status"]["state"] == "working");
+
+    let mut caller = Framed::open(&s);
+    let wait = json!({"children": "all", "caller": p, "timeout": 30});
+    caller.send(0, wire::DATA, request(42, "terminal.wait", &wait).as_bytes());
+    std::thread::sleep(NOTICED);
+    let dropped = std::fs::read_to_string(&line_pid).unwrap();
+    unsafe { libc::kill(dropped.trim().parse().unwrap(), libc::SIGKILL) };
+    wait_until("another line", || {
+        std::fs::read_to_string(&line_pid).is_ok_and(|pid| !pid.trim().is_empty() && pid != dropped)
+            && s.json(&["machine", "ls"])["machines"][0]["state"] == "connected"
+    });
+    assert!(caller.read(Duration::from_millis(700)).is_none(), "the child still works");
+    touch(&s, "go");
+    let (_, _, reply) = caller.read(Duration::from_secs(10)).expect("the answer");
+    let reply: Value = serde_json::from_slice(&reply).unwrap();
+    assert_eq!(reply["result"]["children"][0]["terminal"], kid.as_str(), "{reply}");
+}
