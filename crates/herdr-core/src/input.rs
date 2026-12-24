@@ -465,9 +465,16 @@ pub struct Typing<'a> {
 /// Which message a paste is, for what it checks and records as it goes in.
 #[derive(Clone, Copy)]
 enum Message<'a> {
-    Plain,
+    Plain {
+        caller_name: Option<&'a str>,
+        tag: bool,
+    },
     /// Rechecks its release under the input lock and fails with `held` if its person holds it again.
-    Held(Hold<'a>),
+    Held {
+        hold: Hold<'a>,
+        agent_gen: u64,
+        caller_name: Option<&'a str>,
+    },
     FirstTask,
     /// A first task kept until its program was ready, at this instant. Fails with `held` if it no longer is.
     KeptTask(Instant),
@@ -517,6 +524,7 @@ impl Core {
             loop {
                 if submits {
                     crate::server::check_cancelled()?;
+                    self.check_agent_foreground(id).await;
                 }
                 let left = {
                     let mut st = self.lock();
@@ -614,7 +622,17 @@ impl Core {
     /// typing. Refuses a blocked program (typing would answer its dialog) unless
     /// `force`, or it asks its parent, the caller, a question.
     pub async fn send(&self, id: u32, text: &str, how: Typing<'_>) -> Result<Sent, RpcError> {
-        self.send_message(id, text, how, Message::Plain).await
+        self.send_message(id, text, how, Message::Plain { caller_name: None, tag: false }).await
+    }
+
+    pub(crate) async fn send_tagged(
+        &self,
+        id: u32,
+        text: &str,
+        caller_name: Option<&str>,
+        how: Typing<'_>,
+    ) -> Result<Sent, RpcError> {
+        self.send_message(id, text, how, Message::Plain { caller_name, tag: true }).await
     }
 
     pub(crate) async fn send_first_task(&self, id: u32, text: &str) -> Result<Sent, RpcError> {
@@ -645,9 +663,16 @@ impl Core {
             t.check_program()?;
         }
         self.settle(id).await?;
-        let hold = if let Message::Held(hold) = message { Some(hold) } else { None };
+        let hold = if let Message::Held { hold, .. } = message { Some(hold) } else { None };
+        let notes_on = matches!(message, Message::Plain { tag: true, .. } | Message::Held { .. }) && self.notes_on();
         let draft_wait = draft_timeout(&self.paths.config);
         self.type_in(id, quiet(), true, |st, t| {
+            if let Message::Held { agent_gen, .. } = message
+                && (t.agent_gen != agent_gen
+                    || (!t.reported && t.held.is_none() && t.foreground.as_ref().is_some_and(|f| f.shell)))
+            {
+                return Err(held::dropped(id, "its program ended"));
+            }
             may_type(t, force, caller)?;
             if let Message::KeptTask(ready) = message {
                 crate::first_task::may_type(st, t, ready)?;
@@ -677,10 +702,18 @@ impl Core {
                 None => b"\r".to_vec(),
             };
             let gap = t.paste_gap_ms.map_or(PASTE_GAP, Duration::from_millis);
-            let bytes = ghostty_vt::paste(text, screen.dec_mode(2004));
+            let formatted;
+            let paste_text = match message {
+                Message::Plain { caller_name, tag: true } | Message::Held { caller_name, .. } if notes_on => {
+                    formatted = Self::tagged_in(st, caller, caller_name, id, text, false);
+                    formatted.as_str()
+                }
+                _ => text,
+            };
+            let bytes = ghostty_vt::paste(paste_text, screen.dec_mode(2004));
             let paste = match message {
                 Message::FirstTask | Message::KeptTask(_) => Step::FirstTask(bytes),
-                Message::Plain | Message::Held(_) => Step::Write(bytes),
+                Message::Plain { .. } | Message::Held { .. } => Step::Write(bytes),
             };
             let set_aside = hold.and_then(|h| h.set_aside).filter(|_| gate.is_some_and(|g| g.draft > 0));
             let mut steps = match set_aside {
@@ -776,6 +809,7 @@ impl Core {
         timeout: Duration,
         caller: Option<&str>,
     ) -> Result<(Interrupted, String), RpcError> {
+        self.check_agent_foreground(id).await;
         let (reported, pid) = {
             let st = self.lock();
             let t = st.reg.terminals.get(&id).ok_or_else(|| RpcError::new("not_found", "terminal removed", ""))?;

@@ -92,6 +92,8 @@ pub struct Terminal {
     /// Whether the program ever sent a 7501 report.
     #[serde(default)]
     pub reported: bool,
+    #[serde(skip)]
+    pub(crate) agent_gen: u64,
     #[serde(default)]
     pub title: String,
     /// The terminal that started it (`t3`), set once at start.
@@ -378,6 +380,7 @@ impl Registry {
                 task_news: false,
                 held: None,
                 reported: false,
+                agent_gen: 0,
                 title: String::new(),
                 parent: new.parent,
                 notify: new.notify,

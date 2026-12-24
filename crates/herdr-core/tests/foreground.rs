@@ -269,3 +269,153 @@ fn a_launch_task_ends_when_its_program_returns_to_the_shell_without_a_word() {
     assert_eq!(r["reason"], "status", "a task whose program is back at the shell is over: {r}");
     assert_eq!(get(&s, &t)["foreground"]["shell"], true, "{r}");
 }
+
+fn shell_bin(name: &str) -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).map(|dir| dir.join(name)).find(|exe| exe.is_file())
+}
+
+fn hc_in(s: &Session, t: &str, args: &[&str]) -> Value {
+    let out = s.cmd().env("HC_TERMINAL_ID", t).args(["--json"]).args(args).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn an_agent_exiting_to_its_shell_stops_notes_into_the_shell_and_a_new_one_gets_them_again() {
+    let shells: Vec<(&str, std::path::PathBuf)> =
+        ["bash", "zsh"].into_iter().filter_map(|name| Some((name, shell_bin(name)?))).collect();
+    assert!(shells.iter().any(|(n, _)| *n == "bash"), "bash required");
+    if cfg!(target_os = "macos") {
+        assert!(shells.iter().any(|(n, _)| *n == "zsh"), "zsh required on macOS");
+    }
+    std::thread::scope(|scope| {
+        for (name, shell) in &shells {
+            scope.spawn(move || {
+                let mut s = Session::new();
+                s.env.push(("SHELL".into(), shell.display().to_string()));
+                s.env.push(("ZDOTDIR".into(), s.root.display().to_string()));
+                s.env.push(("HC_FOREGROUND_MS".into(), "50".into()));
+                s.env.push(("HC_QUIET_MS".into(), "0".into()));
+                s.env.push(("HC_STARTED_MS".into(), "300".into()));
+                for rc in [".bashrc", ".bash_profile", ".zshrc", ".zprofile"] {
+                    std::fs::write(s.root.join(rc), "").unwrap();
+                }
+
+                let agent = executable(
+                    &s,
+                    &format!(
+                        "#!/bin/sh\n{}",
+                        script(
+                            &s,
+                            "stty -echo; r state=idle; \
+                             while read -r l; do \
+                               case \"$l\" in \
+                                 /exit) [ \"$1\" = clear ] && r state=clear; stty echo; exit 0 ;; \
+                                 *) echo \"agent-got:$l\" ;; \
+                               esac; \
+                             done"
+                        )
+                    ),
+                );
+
+                let p = run(&s, &[]);
+                wait_until("shell ready", || get(&s, &p)["foreground"]["shell"] == true);
+
+                s.json(&["send", &p, &agent]);
+                wait_until("first agent idle", || {
+                    get(&s, &p)["reported"] == true && get(&s, &p)["status"]["state"] == "idle"
+                });
+
+                let h1 = hc_in(&s, &p, &["run", "--bg", "sh", "-c", &script(&s, "w h1; echo first-helper; exit 0")])
+                    ["address"]
+                    .as_str()
+                    .unwrap()
+                    .to_string();
+                touch(&s, "h1");
+                wait_until("running agent gets helper note", || {
+                    let screen = text(&s, &p);
+                    screen.contains("agent-got:") && screen.contains(&format!("{h1} exited"))
+                });
+
+                let ran = s.root.join("ran-in-shell");
+                let h2_body = script(&s, &format!("w h2; echo 'touch {}'; echo second-line; exit 1", ran.display()));
+                let h2 = hc_in(&s, &p, &["run", "--bg", "sh", "-c", &h2_body])["address"].as_str().unwrap().to_string();
+
+                s.json(&["send", &p, "/exit"]);
+                wait_until("returned to shell", || get(&s, &p)["foreground"]["shell"] == true);
+
+                touch(&s, "h2");
+                wait_until("h2 finished", || get(&s, &h2)["state"] == "finished");
+                std::thread::sleep(std::time::Duration::from_millis(350));
+                assert!(!ran.exists(), "{name}: helper exit note ran commands in plain shell");
+                assert!(!text(&s, &p).contains(&format!("{h2} exited")), "{name}: note typed into shell");
+                assert_eq!(get(&s, &p)["status"], Value::Null, "{name}");
+                assert_eq!(get(&s, &p)["reported"], false, "{name}: shell must clear reported");
+
+                let peer = run(&s, &["sh", "-c", &script(&s, "r state=idle; sleep 100")]);
+                wait_until("peer ready", || get(&s, &peer)["reported"] == true);
+                hc_in(&s, &peer, &["send", &p, "echo plain-shell-cmd"]);
+                wait_until("plain shell command ran", || text(&s, &p).contains("plain-shell-cmd"));
+                assert!(!text(&s, &p).contains(&format!("from=\"{peer}\"")), "{name}: shell got tagged agent envelope");
+                assert_eq!(s.json(&["wait", &p, "--timeout", "0.2"])["reason"], "timeout", "{name}: shell waits");
+
+                s.json(&["send", &p, &format!("{agent} clear")]);
+                wait_until("second agent idle", || {
+                    get(&s, &p)["reported"] == true && get(&s, &p)["status"]["state"] == "idle"
+                });
+
+                let h3 = hc_in(&s, &p, &["run", "--bg", "sh", "-c", &script(&s, "w h3; echo third-helper; exit 0")])
+                    ["address"]
+                    .as_str()
+                    .unwrap()
+                    .to_string();
+                touch(&s, "h3");
+                wait_until("restarted agent gets notes again", || {
+                    let screen = text(&s, &p);
+                    screen.contains(&format!("{h2} exited")) && screen.contains(&format!("{h3} exited"))
+                });
+
+                let h4_body = script(&s, &format!("w h4; echo 'touch {}'; exit 1", ran.display()));
+                let h4 = hc_in(&s, &p, &["run", "--bg", "sh", "-c", &h4_body])["address"].as_str().unwrap().to_string();
+                s.json(&["send", &p, "/exit"]);
+                wait_until("returned to shell after clear", || get(&s, &p)["foreground"]["shell"] == true);
+                assert_eq!(get(&s, &p)["reported"], false, "{name}: clear before exit still resets reported at shell");
+                touch(&s, "h4");
+                wait_until("h4 finished", || get(&s, &h4)["state"] == "finished");
+                std::thread::sleep(std::time::Duration::from_millis(350));
+                assert!(!ran.exists(), "{name}: helper note after state=clear exit ran in shell");
+                assert!(!text(&s, &p).contains(&format!("{h4} exited")), "{name}: note typed after state=clear exit");
+            });
+        }
+    });
+}
+
+#[test]
+fn a_note_arriving_right_after_an_agent_returns_to_its_shell_before_a_foreground_poll_types_nothing() {
+    let mut s = Session::new();
+    s.env.push(("SHELL".into(), bash(&s)));
+    s.env.push(("HC_FOREGROUND_MS".into(), "10000".into()));
+    s.env.push(("HC_QUIET_MS".into(), "0".into()));
+    for rc in [".bashrc", ".bash_profile"] {
+        std::fs::write(s.root.join(rc), "").unwrap();
+    }
+    let agent =
+        executable(&s, &format!("#!/bin/sh\n{}", script(&s, "stty -echo; r state=idle; read -r _; stty echo; exit 0")));
+    let p = run(&s, &[]);
+    s.json(&["send", &p, &format!("{agent}; printf '%s%s\\n' BACK_AT _SHELL_PROMPT")]);
+    wait_until("agent reported", || get(&s, &p)["reported"] == true);
+
+    let ran = s.root.join("race-ran");
+    let h_body = script(&s, &format!("w go; echo 'touch {}'; exit 1", ran.display()));
+    let h = hc_in(&s, &p, &["run", "--bg", "sh", "-c", &h_body])["address"].as_str().unwrap().to_string();
+
+    s.json(&["send", &p, "/exit"]);
+    wait_until("shell prompt returned before poll", || text(&s, &p).contains("BACK_AT_SHELL_PROMPT"));
+    touch(&s, "go");
+    wait_until("helper finished", || get(&s, &h)["state"] == "finished");
+    std::thread::sleep(std::time::Duration::from_millis(350));
+    assert!(!ran.exists(), "note beat foreground poll and ran command in shell");
+    assert!(!text(&s, &p).contains(&format!("{h} exited")), "note typed into shell before foreground poll");
+    assert_eq!(get(&s, &p)["reported"], false);
+}

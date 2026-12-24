@@ -24,7 +24,10 @@ pub(crate) async fn send_with_receipt(
         return Err(RpcError::invalid_params("set_aside needs enter: the agent puts the draft back after a submit"));
     }
     let id = resolve(core, &p.terminal)?;
-    let text = core.tagged(p.caller.as_deref(), p.caller_name.as_deref(), id, &p.text, false);
+    core.check_agent_foreground(id).await;
+    if let Some(cid) = p.caller.as_deref().and_then(crate::terminals::parse_id) {
+        core.check_agent_foreground(cid).await;
+    }
     let only_if = p.only_if.map(|w| word(&w));
     let how = crate::input::Typing {
         force: p.force,
@@ -36,7 +39,7 @@ pub(crate) async fn send_with_receipt(
     let (wait, caller) = (p.wait, p.caller.clone());
     let (sent, timeout) = match hold {
         None => {
-            let sent = core.send(id, &text, how).await?;
+            let sent = core.send_tagged(id, &p.text, p.caller_name.as_deref(), how).await?;
             if let Some(receipt) = receipt {
                 receipt(true);
             }
@@ -48,6 +51,7 @@ pub(crate) async fn send_with_receipt(
         }
         Some(crate::input::Hold { waits_out_block, .. }) => {
             let asked = tokio::time::Instant::now();
+            let text = p.text.clone();
             let (queued, typed, sent) = queue(core, id, text, p, waits_out_block, receipt);
             if !wait {
                 return Ok(queued);
@@ -142,7 +146,7 @@ fn queue(
         };
         let hold = crate::input::Hold { set_aside: p.set_aside.as_deref(), waits_out_block };
         let sent = core
-            .send_held(place, &text, how, hold, || {
+            .send_held(place, &text, p.caller_name.as_deref(), how, hold, || {
                 if let Some(report) = report {
                     report.delivered();
                 }

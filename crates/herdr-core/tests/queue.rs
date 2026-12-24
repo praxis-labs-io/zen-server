@@ -348,3 +348,36 @@ fn blocked_parent(s: &Session) -> String {
     wait_until("the parent blocks", || get(s, &parent)["status"]["state"] == "blocked");
     parent
 }
+
+#[test]
+fn a_held_send_is_dropped_when_its_agent_exits_to_its_shell() {
+    let mut s = session();
+    let bash_out = s.program("sh").args(["-c", "command -v bash"]).output().unwrap().stdout;
+    let bash = String::from_utf8(bash_out).unwrap().trim().to_string();
+    s.env.push(("SHELL".into(), bash));
+    s.env.push(("HC_FOREGROUND_MS".into(), "10000".into()));
+    for rc in [".bashrc", ".bash_profile"] {
+        std::fs::write(s.root.join(rc), "").unwrap();
+    }
+    let agent_bin = executable(&s, &format!("#!/bin/sh\n{}", script(&s, "r state=idle; read -r _; exit 0")));
+    let parent = run(&s, &[]);
+    s.json(&["send", &parent, &format!("{agent_bin}; printf '%s%s\\n' SHELL _READY")]);
+    wait_until("agent idle", || get(&s, &parent)["status"]["state"] == "idle");
+
+    let mut person = Viewer::attach(&s, &parent, 80, 24, json!({}));
+    person.typed(b"/exit");
+    let ran = s.root.join("queued-ran-in-shell");
+    let mut conn = s.connect();
+    let target = parent.clone();
+    let payload = format!("touch {}", ran.display());
+    let held = json!({"terminal": target, "text": payload, "queue": true, "wait": true});
+    let waiting = std::thread::spawn(move || conn.call(1, "terminal.send", held));
+    std::thread::sleep(PLACED);
+
+    person.typed(b"\r");
+    wait_until("back at shell", || text(&s, &parent).contains("SHELL_READY"));
+    let reply = waiting.join().unwrap();
+    assert_eq!(reply["error"]["data"]["kind"], "dropped", "{reply}");
+    std::thread::sleep(Duration::from_millis(350));
+    assert!(!ran.exists(), "queued send ran in plain shell after agent exited");
+}
