@@ -254,6 +254,7 @@ impl Line {
                         format!("send cancelled, but the text may already have been typed on {machine}"),
                         "read the terminal before sending again",
                     ),
+                    "terminal.wait" => ("the wait was cancelled".into(), "wait again if still needed"),
                     _ => (
                         format!("cancelled, but {machine} may already have made the change"),
                         "check the terminal before retrying",
@@ -839,10 +840,9 @@ async fn forward_waiting(core: &Core, m: &Machine, method: &str, mut params: Val
         Err(e) if line_lost(&e) && method != "terminal.send" => e,
         done => return done,
     };
-    let caller = params["caller"].clone();
     let mut target = params["terminal"].as_str().map(String::from);
     loop {
-        if tokio::time::Instant::now() >= deadline {
+        if tokio::time::Instant::now() >= deadline || crate::server::cancelled() {
             return Err(first);
         }
         dialed(core, &m.id).await;
@@ -863,8 +863,13 @@ async fn forward_waiting(core: &Core, m: &Machine, method: &str, mut params: Val
         let Some(terminal) = target.clone() else { return Err(first) };
         let local = terminal.split_once('/').map_or(terminal.as_str(), |(_, t)| t).to_string();
         let left = deadline.saturating_duration_since(tokio::time::Instant::now()).as_secs_f64();
-        let from_start = method == "terminal.run" || params["from_start"] == true;
-        let wait = json!({"terminal": local, "timeout": left, "caller": caller, "output": params["output"], "from_start": from_start});
+        let mut wait = match method {
+            "terminal.run" => {
+                json!({"terminal": local, "caller": params["caller"], "output": params["output"], "from_start": true})
+            }
+            _ => params.clone(),
+        };
+        wait["timeout"] = left.into();
         let r = match forward_once(core, m, "terminal.wait", wait, None).await {
             Err(e) if line_lost(&e) => continue,
             other => other?,

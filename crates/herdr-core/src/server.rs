@@ -15,18 +15,36 @@ use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 tokio::task_local! {
-    pub(crate) static SEND_CANCELLED: Arc<std::sync::atomic::AtomicBool>;
+    pub(crate) static SEND_CANCELLED: Arc<Cancel>;
 }
 
-/// Methods that stop for a caller that gave up. Only a send's draft hold and a question to a parent's machine do:
-/// input already being typed must finish, and so must a change already made.
+/// Whether a call's caller gave up on it. Setting it wakes everything that waits for that.
+#[derive(Default)]
+pub(crate) struct Cancel {
+    set: std::sync::atomic::AtomicBool,
+    told: tokio::sync::Notify,
+}
+
+impl Cancel {
+    pub(crate) fn set(&self) {
+        self.set.store(true, std::sync::atomic::Ordering::Release);
+        self.told.notify_waiters();
+    }
+
+    fn is_set(&self) -> bool {
+        self.set.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+/// Methods that stop for a caller that gave up. Only a wait (a send's too), a send's draft hold and a question to a
+/// parent's machine do: input already being typed must finish, and so must a change already made.
 pub(crate) fn stops_when_cancelled(method: &str) -> bool {
-    matches!(method, "terminal.send" | "terminal.end_with_parent")
+    matches!(method, "terminal.wait" | "terminal.send" | "terminal.end_with_parent")
 }
 
 /// Whether the caller of the call being handled gave up on it.
 pub(crate) fn cancelled() -> bool {
-    SEND_CANCELLED.try_with(|c| c.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(false)
+    SEND_CANCELLED.try_with(|c| c.is_set()).unwrap_or(false)
 }
 
 pub(crate) fn check_cancelled() -> Result<(), RpcError> {
@@ -37,13 +55,25 @@ pub(crate) fn check_cancelled() -> Result<(), RpcError> {
     }
 }
 
-/// Returns once the caller of the call being handled gave up on it.
+/// Returns once the caller of the call being handled gave up on it. Every poll checks, so news that wakes a call
+/// after its caller left never counts as told.
 pub(crate) async fn given_up() {
-    if SEND_CANCELLED.try_with(|_| ()).is_err() {
-        return std::future::pending().await;
-    }
-    while !cancelled() {
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    let Ok(cancel) = SEND_CANCELLED.try_with(Arc::clone) else { return std::future::pending().await };
+    let mut told = std::pin::pin!(cancel.told.notified());
+    told.as_mut().enable();
+    std::future::poll_fn(|cx| match cancel.is_set() {
+        true => std::task::Poll::Ready(()),
+        false => told.as_mut().poll(cx),
+    })
+    .await
+}
+
+/// `wait`'s answer, or an error once the caller of the call being handled gave up on it. Then `wait` is dropped.
+pub(crate) async fn unless_given_up<T>(wait: impl Future<Output = T>) -> Result<T, RpcError> {
+    tokio::select! {
+        biased;
+        () = given_up() => Err(RpcError::new("cancelled", "the wait was cancelled", "wait again if still needed")),
+        answer = wait => Ok(answer),
     }
 }
 
@@ -253,7 +283,7 @@ async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut write: Write
                 } => return Ok(()),
             },
             Some(method) if stops_when_cancelled(method) => {
-                let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let cancelled = Arc::new(Cancel::default());
                 let handling = SEND_CANCELLED.scope(cancelled.clone(), handling);
                 tokio::pin!(handling);
                 tokio::select! {
@@ -262,7 +292,7 @@ async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut write: Write
                         closed(&mut read, &mut ahead).await;
                         platform::reply_closed(read.get_ref()).await;
                     } => {
-                        cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+                        cancelled.set();
                         handling.await;
                         return Ok(());
                     }
@@ -506,24 +536,24 @@ async fn read_frames(core: &Arc<Core>, conn: &Arc<Conn>, read: &mut Reader) -> i
 
 /// A connection's running calls that stop when cancelled, by request id.
 #[derive(Default)]
-pub(crate) struct Sends(Vec<(String, std::sync::Weak<std::sync::atomic::AtomicBool>)>);
+pub(crate) struct Sends(Vec<(String, std::sync::Weak<Cancel>)>);
 
 impl Sends {
-    pub(crate) fn track(&mut self, request: &Value) -> Arc<std::sync::atomic::AtomicBool> {
-        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    pub(crate) fn track(&mut self, request: &Value) -> Arc<Cancel> {
+        let cancelled = Arc::new(Cancel::default());
         if request["method"].as_str().is_some_and(stops_when_cancelled) {
-            self.0.retain(|(_, flag)| flag.strong_count() > 0);
+            self.0.retain(|(_, cancel)| cancel.strong_count() > 0);
             self.0.push((request["id"].to_string(), Arc::downgrade(&cancelled)));
         }
         cancelled
     }
 
     pub(crate) fn cancel(&self, id: Option<&str>) {
-        for (of, flag) in &self.0 {
+        for (of, cancel) in &self.0 {
             if id.is_none_or(|id| id == of)
-                && let Some(flag) = flag.upgrade()
+                && let Some(cancel) = cancel.upgrade()
             {
-                flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                cancel.set();
             }
         }
     }
@@ -639,6 +669,23 @@ async fn handle(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_waiting_call_hears_at_once_that_its_caller_gave_up() {
+        for before in [true, false] {
+            let cancel = Arc::new(Cancel::default());
+            let start = tokio::time::Instant::now();
+            let waiting = SEND_CANCELLED.scope(cancel.clone(), given_up());
+            let heard = async {
+                match before {
+                    true => tokio::join!(async { cancel.set() }, waiting).1,
+                    false => tokio::join!(waiting, async { cancel.set() }).0,
+                }
+            };
+            let heard = tokio::time::timeout(std::time::Duration::from_secs(60), heard).await;
+            assert!(heard.is_ok() && start.elapsed().is_zero(), "set before it waited: {before}");
+        }
+    }
 
     #[test]
     fn a_disk_under_another_machine_id_is_a_new_machine_without_the_old_ones_life() {

@@ -75,7 +75,10 @@ pub(crate) async fn send_with_receipt(
             from_start: false,
             any_message: false,
         };
-        Some(watched(core, caller, id, spec).await)
+        let answer = watched(core, caller, id, spec).await;
+        Some(answer.map_err(|e| {
+            RpcError::new(&e.kind, "the text was sent, but the wait after it was cancelled", "wait again, don't resend")
+        })?)
     } else {
         None
     };
