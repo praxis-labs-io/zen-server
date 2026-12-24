@@ -403,7 +403,7 @@ fn a_note_arriving_right_after_an_agent_returns_to_its_shell_before_a_foreground
     let agent =
         executable(&s, &format!("#!/bin/sh\n{}", script(&s, "stty -echo; r state=idle; read -r _; stty echo; exit 0")));
     let p = run(&s, &[]);
-    s.json(&["send", &p, &format!("{agent}; echo BACK_AT_SHELL_PROMPT")]);
+    s.json(&["send", &p, &format!("{agent}; printf '%s%s\\n' BACK_AT _SHELL_PROMPT")]);
     wait_until("agent reported", || get(&s, &p)["reported"] == true);
 
     let ran = s.root.join("race-ran");

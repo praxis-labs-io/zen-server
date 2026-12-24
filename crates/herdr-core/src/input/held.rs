@@ -31,6 +31,7 @@ pub struct Hold<'a> {
 pub struct Place {
     core: Arc<Core>,
     id: u32,
+    agent_gen: u64,
     ahead: Option<tokio::sync::watch::Receiver<()>>,
     mine: Option<tokio::sync::watch::Sender<()>>,
 }
@@ -89,6 +90,7 @@ impl Core {
     pub fn take_place(self: &Arc<Self>, id: u32) -> Place {
         let (mine, last) = tokio::sync::watch::channel(());
         let mut st = self.lock();
+        let agent_gen = st.reg.terminals.get(&id).map_or(0, |t| t.agent_gen);
         let ahead = match st.held.get_mut(&id) {
             Some((n, tail)) => {
                 *n += 1;
@@ -99,17 +101,24 @@ impl Core {
                 None
             }
         };
-        Place { core: Arc::clone(self), id, ahead, mine: Some(mine) }
+        Place { core: Arc::clone(self), id, agent_gen, ahead, mine: Some(mine) }
     }
 
     /// Whether `id`'s agent blocks a held send now. Fails with `dropped` once
     /// its terminal finished or, unless the send waits out a block, it has been
     /// blocked for `HC_BLOCKED_HOLD_MS`.
-    fn blocks(&self, id: u32, how: Typing<'_>, hold: Hold<'_>, since: &mut Option<Instant>) -> Result<bool, RpcError> {
+    fn blocks(
+        &self,
+        id: u32,
+        agent_gen: u64,
+        how: Typing<'_>,
+        hold: Hold<'_>,
+        since: &mut Option<Instant>,
+    ) -> Result<bool, RpcError> {
         let st = self.lock();
         let t = st.reg.terminals.get(&id).filter(|t| t.is_live());
         let t = t.ok_or_else(|| dropped(id, "its terminal finished"))?;
-        if !t.reported && t.held.is_none() {
+        if t.agent_gen != agent_gen || (!t.reported && t.held.is_none()) {
             return Err(dropped(id, "its program ended"));
         }
         let blocked = may_type(t, how.force, how.caller).is_err();
@@ -128,11 +137,12 @@ impl Core {
         &self,
         mut place: Place,
         text: &str,
+        caller_name: Option<&str>,
         how: Typing<'_>,
         hold: Hold<'_>,
         typed: impl FnOnce(),
     ) -> Result<Sent, RpcError> {
-        let id = place.id;
+        let (id, agent_gen) = (place.id, place.agent_gen);
         let mut blocked_since: Option<Instant> = None;
         {
             let turn = place.turn();
@@ -142,7 +152,7 @@ impl Core {
                     _ = &mut turn => break,
                     _ = tokio::time::sleep(RECHECK) => {
                         self.check_agent_foreground(id).await;
-                        self.blocks(id, how, hold, &mut blocked_since)?;
+                        self.blocks(id, agent_gen, how, hold, &mut blocked_since)?;
                     }
                 }
             }
@@ -150,7 +160,7 @@ impl Core {
         let draft_wait = draft_timeout(&self.paths.config);
         loop {
             self.check_agent_foreground(id).await;
-            let blocked = self.blocks(id, how, hold, &mut blocked_since)?;
+            let blocked = self.blocks(id, agent_gen, how, hold, &mut blocked_since)?;
             let left = self
                 .lock()
                 .gates
@@ -163,7 +173,7 @@ impl Core {
                     continue;
                 }
             }
-            match self.type_message(id, text, how, Message::Held(hold)).await {
+            match self.type_message(id, text, how, Message::Held { hold, agent_gen, caller_name }).await {
                 Err(e) if e.kind == "blocked" || e.kind == "held" => continue,
                 Err(e) if e.kind == "finished" => return Err(dropped(id, "its terminal finished")),
                 Err(e) => return Err(e),

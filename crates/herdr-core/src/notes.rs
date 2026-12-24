@@ -403,15 +403,25 @@ impl Core {
         if !self.notes_on() {
             return text.to_string();
         }
-        let st = self.lock();
+        Self::tagged_in(&self.lock(), from, from_name, to, text, reach)
+    }
+
+    pub(crate) fn tagged_in(
+        st: &State,
+        from: Option<&str>,
+        from_name: Option<&str>,
+        to: u32,
+        text: &str,
+        reach: bool,
+    ) -> String {
         let sender = from.and_then(parse_id).filter(|f| *f != to).and_then(|f| st.reg.terminals.get(&f));
         let target = st.reg.terminals.get(&to);
         // A child on another machine calling back (`rohan/t7`), not a shell there (`rohan/ppid:12`).
         if let Some(afar) = from.filter(|f| f.rsplit_once('/').is_some_and(|(_, local)| parse_id(local).is_some()))
             && target.is_some_and(|t| t.reported)
         {
-            let answerable = crate::remote::answerable(&st, afar);
-            let afar = crate::remote::as_listed(&st, afar);
+            let answerable = crate::remote::answerable(st, afar);
+            let afar = crate::remote::as_listed(st, afar);
             let named = match from_name.filter(|n| crate::addr::check_name(n).is_ok()) {
                 Some(name) => format!("{afar} {name}"),
                 None => afar.clone(),
@@ -510,7 +520,7 @@ impl Core {
     }
 
     /// Types notes into `parent` whenever it can take them, until there are none.
-    fn notes_on(&self) -> bool {
+    pub(crate) fn notes_on(&self) -> bool {
         crate::config::load(&self.paths.config).map(|c| c.notes.unwrap_or(true)).unwrap_or(true)
     }
 

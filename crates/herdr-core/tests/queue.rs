@@ -361,7 +361,7 @@ fn a_held_send_is_dropped_when_its_agent_exits_to_its_shell() {
     }
     let agent_bin = executable(&s, &format!("#!/bin/sh\n{}", script(&s, "r state=idle; read -r _; exit 0")));
     let parent = run(&s, &[]);
-    s.json(&["send", &parent, &format!("{agent_bin}; echo SHELL_READY")]);
+    s.json(&["send", &parent, &format!("{agent_bin}; printf '%s%s\\n' SHELL _READY")]);
     wait_until("agent idle", || get(&s, &parent)["status"]["state"] == "idle");
 
     let mut person = Viewer::attach(&s, &parent, 80, 24, json!({}));

@@ -266,6 +266,9 @@ impl Core {
                     || kept_task_over))
                 .then(|| {
                     t.first_task_turn = None;
+                    if t.reported || t.held.is_some() {
+                        t.agent_gen = t.agent_gen.wrapping_add(1);
+                    }
                     t.reported = false;
                     crate::status::Change { status: true, ..crate::status::reset(t) }
                 });
