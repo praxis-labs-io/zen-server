@@ -14,7 +14,7 @@ pub(super) fn wait_timeout(core: &Core, given: Option<f64>) -> Result<Duration, 
 pub(super) async fn terminal_wait(core: Ctx<'_>, p: WaitParams) -> Result<WaitResult, RpcError> {
     let timeout = wait_timeout(core, p.timeout)?;
     if let Some(mode) = p.children {
-        let result = wait_children_everywhere(core, &p, &word(&mode), timeout).await;
+        let result = crate::server::unless_given_up(wait_children_everywhere(core, &p, &word(&mode), timeout)).await?;
         core.flush_observed().await?;
         return result;
     }
@@ -34,7 +34,7 @@ pub(super) async fn terminal_wait(core: Ctx<'_>, p: WaitParams) -> Result<WaitRe
         from_start: p.from_start,
         any_message: p.any_message,
     };
-    let r = watched(core, p.caller.clone(), id, spec).await;
+    let r = watched(core, p.caller.clone(), id, spec).await?;
     if r.ended
         && let Some(k) = key
     {
@@ -52,13 +52,21 @@ pub(super) fn watching(core: &Arc<Core>, caller: Option<String>, id: u32) -> Wat
     if let Some(key) = &key {
         *core.lock().waiting.entry(key.clone()).or_default() += 1;
     }
-    Watching { core: core.clone(), key }
+    Watching { core: core.clone(), key, answered: false }
 }
 
-/// A caller's wait in progress: while it runs, its parent needs no note about it.
+/// A caller's wait in progress: while it runs, its parent needs no note about it. Dropped unanswered, it wakes the
+/// parent for the news it held back.
 pub(super) struct Watching {
     core: Arc<Core>,
     key: Option<(String, u32)>,
+    answered: bool,
+}
+
+impl Watching {
+    fn answered(mut self) {
+        self.answered = true;
+    }
 }
 
 impl Drop for Watching {
@@ -71,16 +79,25 @@ impl Drop for Watching {
                     st.waiting.remove(key);
                 }
             }
+            drop(st);
+            if !self.answered {
+                self.core.wake_parent_of(key.1);
+            }
         }
     }
 }
 
 /// A wait the caller is watching; afterwards it has seen the result, and a
-/// `--rm` child it was waiting for can go.
-pub(super) async fn watched(core: &Arc<Core>, caller: Option<String>, id: u32, spec: WaitSpec) -> WaitResult {
-    let result = watch(core, caller.clone(), id, spec).await;
+/// `--rm` child it was waiting for can go. An error once the caller gave up.
+pub(super) async fn watched(
+    core: &Arc<Core>,
+    caller: Option<String>,
+    id: u32,
+    spec: WaitSpec,
+) -> Result<WaitResult, RpcError> {
+    let result = crate::server::unless_given_up(watch(core, caller.clone(), id, spec)).await?;
     has_seen(core, caller.as_deref(), id);
-    result
+    Ok(result)
 }
 
 /// `watched` without removing a finished `--rm` child: while it runs, the
@@ -91,7 +108,7 @@ pub(super) async fn watch(core: &Arc<Core>, caller: Option<String>, id: u32, spe
     let guard = watching(core, caller.clone(), id);
     let result = core.wait(id, spec, waiter).await;
     core.saw(caller.as_deref(), id);
-    drop(guard);
+    guard.answered();
     result
 }
 
@@ -252,7 +269,7 @@ pub(super) async fn wait_children(
     };
     let begun = std::time::Instant::now();
     // While the caller waits on them, it needs no notes about them.
-    let (start, _watching): (std::collections::HashMap<u32, u64>, Vec<Watching>) = {
+    let (start, watching): (std::collections::HashMap<u32, u64>, Vec<Watching>) = {
         let mut st = core.lock();
         let kids = kids_of(&st);
         let watching = kids
@@ -260,7 +277,7 @@ pub(super) async fn wait_children(
             .filter_map(|t| caller.clone().map(|c| (c, t.id())))
             .map(|key| {
                 *st.waiting.entry(key.clone()).or_default() += 1;
-                Watching { core: core.clone(), key: Some(key) }
+                Watching { core: core.clone(), key: Some(key), answered: false }
             })
             .collect();
         (kids.iter().map(|t| (t.id(), t.news)).collect(), watching)
@@ -271,6 +288,10 @@ pub(super) async fn wait_children(
     };
     // The caller has these now; a `--rm` child it was waiting for can go.
     let seen = |ids: &[u32]| ids.iter().for_each(|&id| has_seen(core, caller.as_deref(), id));
+    let answer = |r: WaitResult| {
+        watching.into_iter().for_each(Watching::answered);
+        Ok(r)
+    };
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
         let changed = core.changed.notified();
@@ -291,7 +312,7 @@ pub(super) async fn wait_children(
         };
         if let (None, Some(from)) = (&ready, &message) {
             let children = kids.iter().map(|t| as_is(t, !busy(t))).collect();
-            return Ok(WaitResult { ended: false, reason: "message".into(), from: from.clone(), ..done(children) });
+            return answer(WaitResult { ended: false, reason: "message".into(), from: from.clone(), ..done(children) });
         }
         if let Some(results) = ready {
             seen(&results.iter().map(|t| t.id()).collect::<Vec<_>>());
@@ -302,12 +323,81 @@ pub(super) async fn wait_children(
                 }
                 r.from = from;
             }
-            return Ok(r);
+            return answer(r);
         }
         if tokio::time::Instant::now() >= deadline {
             let children = kids.iter().filter(|t| t.is_live()).map(|t| as_is(t, !busy(t))).collect();
-            return Ok(WaitResult { ended: false, reason: "timeout".into(), ..done(children) });
+            return answer(WaitResult { ended: false, reason: "timeout".into(), ..done(children) });
         }
         let _ = tokio::time::timeout_at(deadline, changed).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_wait_dropped_unanswered_wakes_the_parent_and_an_answered_one_does_not() {
+        let (core, root) = crate::runtime::tests::test_core();
+        let mut jobs = core.jobs_rx.lock().unwrap().take().unwrap();
+        for parent in [None, Some("t1".to_string()), Some("t1".into())] {
+            let new = NewTerminal { argv: vec!["x".into()], parent, notify: true, ..Default::default() };
+            core.lock().reg.create(new, now_ms()).unwrap();
+        }
+        let wait = |params: serde_json::Value| {
+            let core = core.clone();
+            async move { dispatch(&Call { core: &core, conn: None, plain: None }, "terminal.wait", params).await }
+        };
+        for params in [json!({"terminal": "t2", "caller": "t1"}), json!({"children": "all", "caller": "t1"})] {
+            let mut answered = params.clone();
+            answered["timeout"] = 0.into();
+            assert_eq!(wait(answered).await.unwrap()["reason"], "timeout");
+            assert!(core.lock().waiting.is_empty() && jobs.try_recv().is_err(), "{params}");
+
+            let mut held = Box::pin(wait(params.clone()));
+            let mut polled = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(held.as_mut().poll(&mut polled).is_pending());
+            assert!(!core.lock().waiting.is_empty());
+            let (done, dropped) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                drop(held);
+                let _ = done.send(());
+            });
+            dropped.recv_timeout(Duration::from_secs(5)).expect("dropping a wait locked state twice");
+            assert!(core.lock().waiting.is_empty());
+            assert!(matches!(jobs.try_recv(), Ok(crate::notes::Job::Notes(1))), "{params}");
+            while jobs.try_recv().is_ok() {}
+        }
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn news_right_after_the_caller_gave_up_is_not_seen() {
+        let (core, root) = crate::runtime::tests::test_core();
+        for parent in [None, Some("t1".to_string())] {
+            let new = NewTerminal { argv: vec!["x".into()], parent, ..Default::default() };
+            core.lock().reg.create(new, now_ms()).unwrap();
+        }
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let call = Call { core: &core, conn: None, plain: None };
+        let wait = dispatch(&call, "terminal.wait", json!({"children": "any", "caller": "t1"}));
+        let mut wait = Box::pin(crate::server::SEND_CANCELLED.scope(cancelled.clone(), wait));
+        let mut polled = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(wait.as_mut().poll(&mut polled).is_pending());
+        cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+        core.news(&mut core.lock(), 2);
+        core.changed.notify_waiters();
+        let std::task::Poll::Ready(result) = wait.as_mut().poll(&mut polled) else { panic!("still waiting") };
+        assert_eq!(result.unwrap_err().kind, "cancelled");
+        let (seen, news) = {
+            let st = core.lock();
+            (st.reg.terminals[&2].seen, st.reg.terminals[&2].news)
+        };
+        assert!(seen < news, "seen {seen}, news {news}");
+        drop(wait);
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

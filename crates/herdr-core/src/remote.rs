@@ -254,6 +254,7 @@ impl Line {
                         format!("send cancelled, but the text may already have been typed on {machine}"),
                         "read the terminal before sending again",
                     ),
+                    "terminal.wait" => ("the wait was cancelled".into(), "wait again if still needed"),
                     _ => (
                         format!("cancelled, but {machine} may already have made the change"),
                         "check the terminal before retrying",
@@ -842,7 +843,7 @@ async fn forward_waiting(core: &Core, m: &Machine, method: &str, mut params: Val
     let caller = params["caller"].clone();
     let mut target = params["terminal"].as_str().map(String::from);
     loop {
-        if tokio::time::Instant::now() >= deadline {
+        if tokio::time::Instant::now() >= deadline || crate::server::cancelled() {
             return Err(first);
         }
         dialed(core, &m.id).await;

@@ -126,6 +126,8 @@ children finish:
   that terminal did, or anyone with `--any-message`. The message arrives as your next input, possibly late;
   it is not output to fetch with `hc read`. Process it and wait again if needed.
 - `reason: timeout` (default 180 seconds): a check-in, not failure; wait again.
+- `hc wait` and `hc send --wait` end when you stop the command. The child's
+  news then reaches you as a note.
 - A child with a sent launch task counts as working until its turn advances
   past delivery, its root reports done, blocked, error after delivery, or it
   exits. Startup words and child records do not complete that task in either

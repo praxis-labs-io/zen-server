@@ -18,10 +18,10 @@ tokio::task_local! {
     pub(crate) static SEND_CANCELLED: Arc<std::sync::atomic::AtomicBool>;
 }
 
-/// Methods that stop for a caller that gave up. Only a send's draft hold and a question to a parent's machine do:
-/// input already being typed must finish, and so must a change already made.
+/// Methods that stop for a caller that gave up. Only a wait (a send's too), a send's draft hold and a question to a
+/// parent's machine do: input already being typed must finish, and so must a change already made.
 pub(crate) fn stops_when_cancelled(method: &str) -> bool {
-    matches!(method, "terminal.send" | "terminal.end_with_parent")
+    matches!(method, "terminal.wait" | "terminal.send" | "terminal.end_with_parent")
 }
 
 /// Whether the caller of the call being handled gave up on it.
@@ -37,13 +37,28 @@ pub(crate) fn check_cancelled() -> Result<(), RpcError> {
     }
 }
 
-/// Returns once the caller of the call being handled gave up on it.
+/// Returns once the caller of the call being handled gave up on it. Every poll checks, so news that wakes a call
+/// after its caller left never counts as told.
 pub(crate) async fn given_up() {
     if SEND_CANCELLED.try_with(|_| ()).is_err() {
         return std::future::pending().await;
     }
-    while !cancelled() {
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    let mut tick = tokio::time::interval(std::time::Duration::from_millis(25));
+    std::future::poll_fn(|cx| {
+        while !cancelled() {
+            std::task::ready!(tick.poll_tick(cx));
+        }
+        std::task::Poll::Ready(())
+    })
+    .await
+}
+
+/// `wait`'s answer, or an error once the caller of the call being handled gave up on it. Then `wait` is dropped.
+pub(crate) async fn unless_given_up<T>(wait: impl Future<Output = T>) -> Result<T, RpcError> {
+    tokio::select! {
+        biased;
+        () = given_up() => Err(RpcError::new("cancelled", "the wait was cancelled", "wait again if still needed")),
+        answer = wait => Ok(answer),
     }
 }
 
