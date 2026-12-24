@@ -415,10 +415,10 @@ impl Core {
         reach: bool,
     ) -> String {
         let sender = from.and_then(parse_id).filter(|f| *f != to).and_then(|f| st.reg.terminals.get(&f));
-        let target = st.reg.terminals.get(&to);
+        let to_agent = st.reg.terminals.get(&to).is_some_and(|t| t.reported || t.held.is_some());
         // A child on another machine calling back (`rohan/t7`), not a shell there (`rohan/ppid:12`).
         if let Some(afar) = from.filter(|f| f.rsplit_once('/').is_some_and(|(_, local)| parse_id(local).is_some()))
-            && target.is_some_and(|t| t.reported)
+            && to_agent
         {
             let answerable = crate::remote::answerable(st, afar);
             let afar = crate::remote::as_listed(st, afar);
@@ -429,7 +429,7 @@ impl Core {
             let reply = (answerable && Cli::of_build().answers(reach)).then_some(afar.as_str());
             return Cli::of_build().envelope(&named, reply, text);
         }
-        match sender.filter(|s| s.reported && target.is_some_and(|t| t.reported)) {
+        match sender.filter(|s| s.reported && to_agent) {
             Some(s) => {
                 Cli::of_build().envelope(&who(s), Cli::of_build().answers(reach).then_some(s.address.as_str()), text)
             }
