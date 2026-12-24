@@ -259,6 +259,12 @@ fn a_child_with_no_running_parent_is_not_told_it_will_end_with_it() {
     }
 }
 
+fn resumed(s: &Session, parent: &str, kid: &str) -> bool {
+    let end = format!("s blocked (permission). Wait: hc wait {kid}</hc>");
+    let start = format!("parent-got:<hc>{kid} reviewer is working again after ");
+    text(s, parent).lines().any(|l| l.starts_with(&start) && l.ends_with(&end))
+}
+
 #[test]
 fn every_stop_block_resume_error_and_exit_of_a_child_is_one_note() {
     let s = session();
@@ -274,7 +280,7 @@ fn every_stop_block_resume_error_and_exit_of_a_child_is_one_note() {
     touch(&s, "b");
     wait_until("blocked note", || got(&format!("is blocked (permission). See: hc read {kid}")));
     touch(&s, "r");
-    wait_until("resume note", || got(&format!("is working again. Wait: hc wait {kid}")));
+    wait_until("resume note", || resumed(&s, &p, &kid));
     touch(&s, "e");
     wait_until("error note", || got(&format!("hit an error: boom. See: hc read {kid}")));
     touch(&s, "c");
@@ -300,9 +306,7 @@ fn a_resume_while_the_block_note_is_typed_still_gets_its_own_note() {
     );
     wait_until("parent ready", || get(&s, &p)["reported"] == true);
     touch(&s, "a");
-    wait_until("resume note", || {
-        text(&s, &p).contains(&format!("parent-got:<hc>{kid} reviewer is working again. Wait: hc wait {kid}</hc>"))
-    });
+    wait_until("resume note", || resumed(&s, &p, &kid));
     assert!(text(&s, &p).contains(&format!("{kid} reviewer is blocked (permission)")), "{}", text(&s, &p));
 }
 

@@ -388,6 +388,7 @@ impl Core {
                 }
             };
             t.held = Some(crate::status::HeldBlock { seq, status: crate::status::Status::from(r) });
+            crate::status::track_block(t);
             return;
         }
         let change = crate::status::apply(t, r);
@@ -432,7 +433,7 @@ impl Core {
             self.news(st, id);
         }
         if change.resumed && st.reg.terminals[&id].is_live() {
-            self.resumed(st, id);
+            self.resumed(st, id, change.left_block);
         }
     }
 

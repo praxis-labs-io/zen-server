@@ -120,6 +120,17 @@ pub struct Terminal {
     /// It left the block with this news count to work again, and its parent hasn't heard.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub working_again: Option<u64>,
+    /// The block it is in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub(crate) block: Option<crate::status::Block>,
+    /// Its reports are being read back from its holder, so when they were made is unknown.
+    #[serde(skip)]
+    pub(crate) replaying: bool,
+    /// With `working_again`: the block it left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub(crate) left_block: Option<crate::status::LeftBlock>,
     /// It messaged its parent during this turn: the turn's end tells nothing new.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub told_parent: bool,
@@ -399,6 +410,9 @@ impl Registry {
                 seen: 0,
                 noted: 0,
                 working_again: None,
+                block: None,
+                replaying: false,
+                left_block: None,
                 told_parent: false,
                 report_turn: 0,
                 queued_report_delivered: false,
@@ -551,6 +565,8 @@ const PRIVATE: &[&str] = &[
     "seen",
     "noted",
     "working_again",
+    "block",
+    "left_block",
     "seen_ms",
     "told_parent",
     "queued_report_delivered",
