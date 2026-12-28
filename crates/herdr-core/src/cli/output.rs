@@ -31,7 +31,7 @@ pub(super) fn agent(t: &Value) -> String {
 
 /// The current folder, falling back to where the terminal started.
 fn cwd(t: &Value) -> Option<&str> {
-    t["foreground"]["cwd"].as_str().or_else(|| t["cwd"].as_str())
+    t["foreground"]["cwd"].as_str().filter(|cwd| !cwd.is_empty()).or_else(|| t["cwd"].as_str())
 }
 
 /// The last folder of a terminal's current cwd, `~` for home.

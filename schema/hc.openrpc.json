@@ -401,7 +401,7 @@
             "type": "array"
           },
           "cwd": {
-            "description": "Its working directory now (resolved by the OS).",
+            "description": "Its working directory now, as the OS resolves it. When Linux denies that, the folder the terminal last\nreported (OSC 7), if it is on this machine and the OS has not contradicted it. Empty when unknown.",
             "type": "string"
           },
           "name": {

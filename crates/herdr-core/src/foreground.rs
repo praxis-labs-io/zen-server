@@ -16,7 +16,8 @@ pub struct Foreground {
     /// Its name as the OS has it (`node`, `vim`, `sh`).
     pub name: String,
     pub argv: Vec<String>,
-    /// Its working directory now (resolved by the OS).
+    /// Its working directory now, as the OS resolves it. When Linux denies that, the folder the terminal last
+    /// reported (OSC 7), if it is on this machine and the OS has not contradicted it. Empty when unknown.
     pub cwd: String,
     /// It reads a password: canonical input with echo off (Unix).
     #[serde(default)]
@@ -32,8 +33,19 @@ pub struct Foreground {
 pub fn about(pid: i32) -> Option<Foreground> {
     let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?.trim_end().to_string();
     let argv = cmdline_argv(&std::fs::read(format!("/proc/{pid}/cmdline")).ok()?);
-    let cwd = process_cwd(pid)?;
+    let cwd = observed_cwd(std::fs::read_link(format!("/proc/{pid}/cwd")), &argv)?;
     Some(Foreground { pid, name, argv, cwd, password_input: false, shell: false })
+}
+
+// Empty when only the folder is denied, None when the process is gone. Another user's exited process also denies its
+// folder, but has no command line left.
+#[cfg(any(target_os = "linux", test))]
+fn observed_cwd(read: std::io::Result<std::path::PathBuf>, argv: &[String]) -> Option<String> {
+    match read {
+        Ok(path) => Some(path.display().to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && !argv.is_empty() => Some(String::new()),
+        Err(_) => None,
+    }
 }
 
 // Each argument ends in a NUL, and an empty one is still an argument: tcsh blanks its `-l`.
@@ -200,6 +212,39 @@ fn shell_root(root: &Foreground) -> bool {
     matches!(name, "sh" | "bash" | "zsh" | "fish" | "nu" | "dash" | "ksh" | "tcsh" | "csh")
 }
 
+// Ghostty cuts a longer report short, which would name another folder.
+const REPORT_MAX: usize = 4096;
+
+/// The folder an OSC 7 report names, when it is an absolute path on this machine.
+fn reported_folder(report: &str, hostname: &str) -> Option<String> {
+    let (scheme, rest) = report.split_once(':').filter(|_| report.len() < REPORT_MAX)?;
+    let path = match rest.strip_prefix("//") {
+        Some(rest) => {
+            let (host, path) = rest.split_at(rest.find('/')?);
+            let local = ["", "localhost", hostname].iter().any(|name| host.eq_ignore_ascii_case(name));
+            local.then_some(path)?
+        }
+        None => rest,
+    };
+    let path = match scheme {
+        "file" if !path.contains(['?', '#']) => crate::serve::decoded(path)?,
+        "kitty-shell-cwd" => path.to_string(),
+        _ => return None,
+    };
+    let absolute = path.starts_with('/') && !path.starts_with("//") && !path.chars().any(char::is_control);
+    absolute.then(|| if path.len() > 1 { path.trim_end_matches('/').to_string() } else { path })
+}
+
+// A report the OS contradicts is remembered in `stale`, so it is not shown once the OS stops answering.
+fn shown_cwd(os: &str, report: Option<&str>, hostname: &str, stale: &mut Option<String>) -> String {
+    let reported = report.and_then(|r| Some((r, reported_folder(r, hostname)?)));
+    if os.is_empty() {
+        return reported.filter(|(r, _)| stale.as_deref() != Some(*r)).map(|(_, path)| path).unwrap_or_default();
+    }
+    *stale = reported.filter(|(_, path)| path != os).map(|(r, _)| r.to_string());
+    os.to_string()
+}
+
 impl Core {
     /// Keeps every live terminal's `foreground` current, with an event on each change.
     pub async fn watch_foreground(self: Arc<Self>) {
@@ -230,12 +275,13 @@ impl Core {
 
     async fn refresh_foreground(&self, id: u32, configured: Option<&[String]>) {
         for _ in 0..2 {
-            let stamp = {
+            let (stamp, report) = {
                 let st = self.lock();
                 let Some(t) = st.reg.terminals.get(&id).filter(|t| t.is_live() && t.pid.is_some()) else {
                     return;
                 };
-                (t.reported, t.status.clone(), t.held.clone(), t.records.clone())
+                let report = st.screens.get(&id).filter(|_| cfg!(target_os = "linux")).and_then(|s| s.reported_pwd());
+                ((t.reported, t.status.clone(), t.held.clone(), t.records.clone()), report)
             };
             let (pgid, password_input) = self.foreground_facts(id).await;
             let mut now = (pgid > 0).then(|| about(pgid)).flatten().map(|f| Foreground { password_input, ..f });
@@ -253,6 +299,15 @@ impl Core {
                 });
             if let Some(n) = &mut now {
                 n.shell = at_shell;
+                if cfg!(target_os = "linux") {
+                    let shown = shown_cwd(&n.cwd, report.as_deref(), &crate::platform::hostname(), &mut t.stale_report);
+                    if !n.cwd.is_empty() {
+                        t.last_cwd = Some(n.cwd.clone());
+                    }
+                    n.cwd = shown;
+                } else {
+                    t.last_cwd = Some(n.cwd.clone());
+                }
             }
             let returned = !t.foreground.as_ref().is_some_and(|f| f.shell);
             let pending_task = returned && t.first_task_turn.is_some();
@@ -273,9 +328,6 @@ impl Core {
                     crate::status::Change { status: true, ..crate::status::reset(t) }
                 });
             let foreground_changed = t.foreground != now;
-            if let Some(f) = &now {
-                t.last_cwd = Some(f.cwd.clone());
-            }
             t.foreground = now.clone();
             if kept_task_over {
                 self.drop_kept_task(&mut st, id, "its program ended first");
@@ -319,6 +371,63 @@ mod tests {
                 assert!(!shell_root(&root), "{shell} {arg}");
             }
         }
+    }
+
+    #[test]
+    fn a_denied_folder_keeps_the_process_but_an_exited_one_is_gone() {
+        use std::io::ErrorKind::{NotFound, PermissionDenied};
+        let argv = ["sudo".to_string()];
+        assert_eq!(observed_cwd(Ok("/work".into()), &argv).as_deref(), Some("/work"));
+        assert_eq!(observed_cwd(Err(PermissionDenied.into()), &argv).as_deref(), Some(""));
+        assert_eq!(observed_cwd(Err(NotFound.into()), &argv), None, "it exited");
+        assert_eq!(observed_cwd(Err(PermissionDenied.into()), &[]), None, "it exited and awaits its parent");
+    }
+
+    #[test]
+    fn a_folder_report_counts_only_as_an_absolute_path_on_this_machine() {
+        for (report, path) in [
+            ("file:/tmp", "/tmp"),
+            ("file:///", "/"),
+            ("file:///tmp/", "/tmp"),
+            ("file://LOCALHOST/tmp/a%20b%23c", "/tmp/a b#c"),
+            ("file://Host/tmp/%C3%A9", "/tmp/\u{e9}"),
+            ("kitty-shell-cwd://host/tmp/a%20b#c", "/tmp/a%20b#c"),
+        ] {
+            assert_eq!(reported_folder(report, "host").as_deref(), Some(path), "{report}");
+        }
+        let long = format!("file:///{}", "a".repeat(REPORT_MAX));
+        for report in [
+            "",
+            "/tmp",
+            "https://host/tmp",
+            "file://elsewhere/tmp",
+            "file://host",
+            "file:relative/path",
+            "file:///tmp?query",
+            "file:///tmp#fragment",
+            "file:///%2Felsewhere/tmp",
+            "file:///tmp/%00",
+            "file:///tmp/%A",
+            "file:///tmp/%FF",
+            &long[..REPORT_MAX],
+        ] {
+            assert_eq!(reported_folder(report, "host"), None, "{report}");
+        }
+    }
+
+    #[test]
+    fn a_report_fills_in_for_a_denied_folder_until_the_os_contradicts_it() {
+        let mut stale = None;
+        let mut shown = |os: &str, report: Option<&str>| shown_cwd(os, report, "host", &mut stale);
+        let (a, b) = (Some("file://host/a"), Some("file://host/b"));
+        assert_eq!(shown("", None), "", "nothing reported");
+        assert_eq!(shown("", a), "/a");
+        assert_eq!(shown("", Some("file://elsewhere/a")), "", "another machine's folder");
+        assert_eq!(shown("/os", a), "/os", "the OS wins");
+        assert_eq!(shown("", a), "", "the report was already wrong");
+        assert_eq!(shown("", b), "/b", "a new report");
+        assert_eq!(shown("/a", a), "/a");
+        assert_eq!(shown("", a), "/a", "the OS agreed again");
     }
 
     fn root(argv: &[&str]) -> Foreground {
