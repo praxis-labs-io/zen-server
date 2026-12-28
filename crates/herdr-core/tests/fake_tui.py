@@ -13,6 +13,7 @@ screen, scrolled by the mouse wheel, with a status row at the bottom.
   --blink MS       repaint a clock on the status row
   --fixed          ignore wheel scrolling, like a permission prompt
   --blocked        report a permission prompt
+  --child-blocked  report a permission prompt on a child record, and no root status
   --error          report status error
 """
 import os, re, sys, termios, time, tty, select
@@ -48,7 +49,7 @@ def frame():
             row += "┃" if thumb <= i < thumb + 3 else "│"
         body.append(row)
     status = f"status wheels={wheels} keys={keys}"
-    if flag("--blocked"):
+    if flag("--blocked") or flag("--child-blocked"):
         status += " approve shell? [Yes] No"
     if blink:
         status += f" clock={time.monotonic():.2f}"
@@ -72,6 +73,8 @@ if flag("--working"):
     state = "working"
 elif flag("--blocked"):
     state = "blocked:kind=permission"
+elif flag("--child-blocked"):
+    state = "blocked:kind=permission:id=startup/trust"
 elif flag("--error"):
     state = "error"
 out("\x1b]7501;state=" + state + "\x1b\\")

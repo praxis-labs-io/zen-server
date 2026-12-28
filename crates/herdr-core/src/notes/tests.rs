@@ -526,6 +526,8 @@ fn a_kept_parent_without_a_program_takes_no_note_until_it_has_one() {
     let t = r.terminals.get_mut(&id).unwrap();
     t.reported = true;
     t.pid = Some(42);
+    assert!(!can_take_note(t), "its agent cleared its status");
+    t.status = status("idle", None);
     assert!(can_take_note(t));
     for reason in ["signaled", "spawn_pending"] {
         t.pid = None;
@@ -534,9 +536,9 @@ fn a_kept_parent_without_a_program_takes_no_note_until_it_has_one() {
     }
     t.pid = Some(43);
     t.reason = None;
-    t.reported = false; // a fresh shell, as recovery leaves it
+    (t.reported, t.status) = (false, None); // a fresh shell, as recovery leaves it
     assert!(!can_take_note(t));
-    t.reported = true;
+    (t.reported, t.status) = (true, status("idle", None));
     assert!(can_take_note(t), "its new program reported");
 }
 
@@ -626,7 +628,7 @@ fn listening_parent() -> (std::sync::Arc<Core>, std::path::PathBuf, u32, u32, Fr
     let child = {
         let mut st = core.lock();
         let p = st.reg.terminals.get_mut(&parent).unwrap();
-        (p.reported, p.pid) = (true, Some(42));
+        (p.reported, p.status, p.pid) = (true, status("idle", None), Some(42));
         let of_parent = Some(crate::terminals::address(parent));
         let new = NewTerminal { argv: vec!["sh".into()], parent: of_parent, notify: true, ..Default::default() };
         st.reg.create(new, now_ms()).unwrap()

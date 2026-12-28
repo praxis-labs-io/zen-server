@@ -586,7 +586,7 @@ impl Core {
                 drop(self.jobs.send(crate::notes::Job::Settle(id, held.seq)));
             }
             rec.replaying = true;
-            let block = rec.block.clone();
+            let block = rec.block.clone().filter(|_| crate::status::current_word(rec) == Some("blocked"));
             if exact {
                 // Every handover report is fresh, including endpoints followed by idle.
                 for r in &reports {
@@ -629,7 +629,7 @@ impl Core {
                 rec.turn = turn + (was.as_deref() == Some("working") && now.as_deref() != Some("working")) as u64;
                 if now == was {
                     rec.status_ms = since;
-                    if now.as_deref() == Some("blocked") {
+                    if block.is_some() && crate::status::current_word(rec) == Some("blocked") {
                         rec.block = block;
                     }
                 }

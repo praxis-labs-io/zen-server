@@ -75,9 +75,37 @@ pub struct HeldBlock {
     pub status: Status,
 }
 
-/// The root status that guards a dialog: a held block counts, since its dialog may be up.
-pub fn guarding(t: &Terminal) -> Option<&Status> {
+/// The root status, a held block included, since its dialog may be up.
+pub fn root(t: &Terminal) -> Option<&Status> {
     t.held.as_ref().map(|h| &h.status).or(t.status.as_ref())
+}
+
+/// The status that guards a dialog: the root's, else a blocked child's.
+pub fn guarding(t: &Terminal) -> Option<&Status> {
+    root(t).or_else(|| blocked_child(t))
+}
+
+/// The status in effect: the root's once applied, else a blocked child's.
+pub fn current(t: &Terminal) -> Option<&Status> {
+    t.status.as_ref().or_else(|| blocked_child(t))
+}
+
+/// The word of `current`.
+pub fn current_word(t: &Terminal) -> Option<&str> {
+    current(t).map(|s| s.state.as_str())
+}
+
+/// `current_word` of a terminal's JSON: its record, or a `status` event's data.
+pub fn current_word_in(data: &serde_json::Value) -> Option<&str> {
+    let blocked_child =
+        || data["records"].as_object()?.values().filter_map(|s| s["state"].as_str()).find(|w| *w == "blocked");
+    data["status"]["state"].as_str().or_else(blocked_child)
+}
+
+/// A blocked child record, a question last: a parent may answer that one, but not another prompt up with it.
+fn blocked_child(t: &Terminal) -> Option<&Status> {
+    let blocked = t.records.values().filter(|s| s.state == "blocked");
+    blocked.min_by_key(|s| s.kind.as_deref() == Some("question"))
 }
 
 /// The next held block's timer.
@@ -177,7 +205,7 @@ fn end_turn(t: &mut Terminal, was_working: bool) -> bool {
 }
 
 fn stuck(t: &Terminal) -> Option<&str> {
-    t.status.as_ref().map(|s| s.state.as_str()).filter(|w| *w == "blocked" || *w == "error")
+    current_word(t).filter(|w| *w == "blocked" || *w == "error")
 }
 
 fn word(t: &Terminal) -> Option<String> {
@@ -224,6 +252,7 @@ pub fn apply_held(t: &mut Terminal, held: HeldBlock) -> Change {
 
 struct Before {
     working: bool,
+    blocked: bool,
     word: Option<String>,
     stuck: Option<String>,
     block: Option<Block>,
@@ -231,13 +260,18 @@ struct Before {
 
 impl Before {
     fn of(t: &Terminal) -> Before {
-        Before { working: working(t), word: word(t), stuck: stuck(t).map(String::from), block: t.block.clone() }
+        Before {
+            working: working(t),
+            blocked: current_word(t) == Some("blocked"),
+            word: word(t),
+            stuck: stuck(t).map(String::from),
+            block: t.block.clone(),
+        }
     }
 
     fn change(self, t: &mut Terminal, root_report: bool) -> Change {
-        let was_blocked = self.word.as_deref() == Some("blocked");
-        let resumed = was_blocked && working(t);
-        let rested = was_blocked && matches!(word(t).as_deref(), Some("idle" | "done"));
+        let resumed = self.blocked && working(t);
+        let rested = self.blocked && matches!(word(t).as_deref(), Some("idle" | "done"));
         stamp(t, self.word);
         track_block(t);
         let left_block = self.block.filter(|_| resumed || rested).map(|b| LeftBlock {
@@ -335,6 +369,52 @@ mod tests {
             t.status = from.map(|w| Status::from(&report(w, "")));
             assert_eq!(waits_to_settle(&t, &report(state, id)), waits, "{state} {id:?} from {from:?}");
         }
+    }
+
+    fn asks(kind: &'static str, id: &str) -> StatusReport {
+        StatusReport { kind: Some(kind), ..report("blocked", id) }
+    }
+
+    fn guard(t: &Terminal) -> Option<&str> {
+        guarding(t).filter(|s| s.state == "blocked").map(|s| s.kind.as_deref().unwrap_or("waiting"))
+    }
+
+    #[test]
+    fn a_blocked_child_guards_only_without_a_root_and_a_question_comes_last() {
+        for kind in ["permission", "auth"] {
+            for (question, other) in [("a", "b"), ("b", "a")] {
+                let mut t = terminal();
+                apply(&mut t, &report("working", "build"));
+                assert_eq!(guard(&t), None, "a working child is no dialog");
+                apply(&mut t, &asks("question", question));
+                assert_eq!(guard(&t), Some("question"));
+                apply(&mut t, &asks(kind, other));
+                assert_eq!(guard(&t), Some(kind));
+                apply(&mut t, &report("clear", other));
+                assert_eq!(guard(&t), Some("question"));
+                t.held = Some(HeldBlock { seq: 1, status: Status::from(&asks("auth", "")) });
+                assert_eq!(guard(&t), Some("auth"), "a held root block is the root's word");
+                t.held = None;
+                apply(&mut t, &report("idle", ""));
+                assert_eq!(guard(&t), None, "the root's word wins");
+            }
+        }
+    }
+
+    #[test]
+    fn a_child_block_without_a_root_is_news_once_and_ends_no_turn() {
+        let mut t = terminal();
+        let change = apply(&mut t, &asks("permission", "trust"));
+        assert!(change.stuck && !change.root_report && !change.turn_ended, "{change:?}");
+        assert_eq!(t.status_ms, None, "the root's word did not change");
+        assert!(!apply(&mut t, &asks("permission", "trust")).stuck);
+        assert!(waits_to_settle(&t, &report("blocked", "")), "a root block still settles");
+        let change = apply(&mut t, &report("clear", "trust"));
+        assert!(!change.stuck && !change.rested && !change.resumed, "{change:?}");
+        assert!(!apply(&mut t, &report("error", "sub")).stuck, "a child's error is its own");
+        apply(&mut t, &report("working", ""));
+        assert!(!apply(&mut t, &asks("permission", "trust")).stuck, "the root says it works");
+        assert_eq!(t.turn, 0);
     }
 
     #[test]

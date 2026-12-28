@@ -78,7 +78,7 @@ fn parent_id(t: &Terminal) -> Option<u32> {
 }
 
 fn says(t: &Terminal, word: &str) -> bool {
-    t.is_live() && t.status.as_ref().is_some_and(|s| s.state == word)
+    t.is_live() && crate::status::current_word(t) == Some(word)
 }
 
 fn working(t: &Terminal) -> bool {
@@ -115,12 +115,13 @@ pub(crate) fn last_lines(text: &str) -> Vec<String> {
     lines
 }
 
-/// A parent can take a note: a live agent not on a dialog (typing could answer
+/// A parent can take a note: a live agent whose root says what it does now (one
+/// that cleared it may have left a shell), not on a dialog (typing could answer
 /// it), with a program to type into. A working agent takes typed text as a
 /// message, like any steer.
 fn can_take_note(t: &Terminal) -> bool {
     let dialog = crate::status::guarding(t).is_some_and(|s| s.state == "blocked");
-    t.is_live() && t.reported && !dialog && t.check_program().is_ok()
+    t.is_live() && t.status.is_some() && !dialog && t.check_program().is_ok()
 }
 
 /// `t7 reviewer`: address, then name or template.
@@ -186,7 +187,7 @@ fn never_got_task(t: &Terminal) -> bool {
 }
 
 fn hc_note(t: &Terminal, address: &str, last: &[String]) -> String {
-    let status = t.status.as_ref();
+    let status = crate::status::current(t);
     let read = Cli::Hc.read(address);
     let after_block = || {
         let after = t.left_block.as_ref().map(|b| {
@@ -286,7 +287,7 @@ fn zen_text(t: &Terminal, address: &str, last: &[String], who: &str) -> String {
         after.unwrap_or_default()
     };
     if blocked(t) {
-        match t.status.as_ref().and_then(|s| s.kind.as_deref()) {
+        match crate::status::current(t).and_then(|s| s.kind.as_deref()) {
             Some("question") => {
                 format!(
                     "{who} is asking a question: {read} and answer it, or ask the user when it is a product or scope call"

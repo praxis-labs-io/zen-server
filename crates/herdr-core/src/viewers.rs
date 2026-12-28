@@ -361,7 +361,7 @@ impl Core {
 
     /// Applies 7501 reports and tells subscribers what changed.
     pub fn report_status(&self, st: &mut State, id: u32, reports: &[ghostty_vt::StatusReport]) {
-        let word = |st: &State| st.reg.terminals[&id].status.as_ref().map(|s| s.state.clone());
+        let word = |st: &State| crate::status::current_word(&st.reg.terminals[&id]).map(String::from);
         let mut word_changed = false;
         for r in reports {
             let was = word(st);
@@ -767,7 +767,7 @@ fn paint_state(st: &State, id: u32, screen: Vec<u8>) -> Vec<u8> {
     paint.extend(screen);
     let t = &st.reg.terminals[&id];
     paint.extend(if t.win32_input { b"\x1b[?9001h" } else { b"\x1b[?9001l" });
-    let root = crate::status::guarding(t).into_iter().map(|s| ("", s));
+    let root = crate::status::root(t).into_iter().map(|s| ("", s));
     for (rid, status) in root.chain(t.records.iter().map(|(k, s)| (k.as_str(), s))) {
         paint.extend(status.encode(rid).as_bytes());
     }

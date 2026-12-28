@@ -426,7 +426,7 @@ fn working(t: &Terminal) -> bool {
 }
 
 fn state_word(t: &Terminal) -> Option<String> {
-    t.status.as_ref().map(|s| s.state.clone())
+    crate::status::current_word(t).map(String::from)
 }
 
 /// Typing into a blocked program would answer its dialog, which is not the

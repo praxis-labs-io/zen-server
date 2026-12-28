@@ -884,3 +884,18 @@ fn a_restart_keeps_when_a_block_began_unless_no_core_saw_it() {
     drop(core);
     remove_root(&root);
 }
+
+#[test]
+fn a_restart_keeps_when_a_child_block_began() {
+    let blocked = b"\x1b]7501;state=blocked:kind=permission:id=trust\x1b\\";
+    let (core, root) = test_core();
+    let (id, _frames) = fake_terminal(&core);
+    core.output(&mut core.lock(), id, blocked);
+    let since = || core.lock().reg.terminals[&id].block.as_ref().and_then(|b| b.since);
+    let began = since();
+    assert!(began.is_some());
+    adopt_with_tail(&core, id, &[b"\x1b]7501;state=clear\x1b\\", &blocked[..]].concat());
+    assert_eq!(since(), began, "its tail repeats the block");
+    drop(core);
+    remove_root(&root);
+}
