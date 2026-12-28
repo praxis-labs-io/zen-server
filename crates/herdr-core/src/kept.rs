@@ -153,7 +153,8 @@ impl Core {
                 screen
             });
             screen.set_xtversion(&identity);
-            st.reg.terminals.get_mut(&id).expect("pending").stale_report = screen.reported_pwd();
+            screen.take_pwd_reported();
+            st.reg.terminals.get_mut(&id).expect("pending").stale_report = true;
             st.task_marks.remove(&id);
             st.screens.insert(id, screen);
             // Claim and queue the snapshot before sending: a slow holder never gets a second spawn.

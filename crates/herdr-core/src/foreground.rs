@@ -37,8 +37,7 @@ pub fn about(pid: i32) -> Option<Foreground> {
     Some(Foreground { pid, name, argv, cwd, password_input: false, shell: false })
 }
 
-// Empty when only the folder is denied, None when the process is gone. Another user's exited process also denies its
-// folder, but has no command line left.
+// Another user's exited process also denies its folder, but has no command line left.
 #[cfg(any(target_os = "linux", test))]
 fn observed_cwd(read: std::io::Result<std::path::PathBuf>, argv: &[String]) -> Option<String> {
     match read {
@@ -235,13 +234,12 @@ fn reported_folder(report: &str, hostname: &str) -> Option<String> {
     absolute.then(|| if path.len() > 1 { path.trim_end_matches('/').to_string() } else { path })
 }
 
-// A report the OS contradicts is remembered in `stale`, so it is not shown once the OS stops answering.
-fn shown_cwd(os: &str, report: Option<&str>, hostname: &str, stale: &mut Option<String>) -> String {
-    let reported = report.and_then(|r| Some((r, reported_folder(r, hostname)?)));
+// A report the OS contradicts turns `stale`, so it is not shown once the OS stops answering.
+fn shown_cwd(os: &str, reported: Option<String>, stale: &mut bool) -> String {
     if os.is_empty() {
-        return reported.filter(|(r, _)| stale.as_deref() != Some(*r)).map(|(_, path)| path).unwrap_or_default();
+        return reported.filter(|_| !*stale).unwrap_or_default();
     }
-    *stale = reported.filter(|(_, path)| path != os).map(|(r, _)| r.to_string());
+    *stale = reported.is_some_and(|path| path != os);
     os.to_string()
 }
 
@@ -276,11 +274,16 @@ impl Core {
     async fn refresh_foreground(&self, id: u32, configured: Option<&[String]>) {
         for _ in 0..2 {
             let (stamp, report) = {
-                let st = self.lock();
-                let Some(t) = st.reg.terminals.get(&id).filter(|t| t.is_live() && t.pid.is_some()) else {
+                let mut st = self.lock();
+                let st = &mut *st;
+                let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.is_live() && t.pid.is_some()) else {
                     return;
                 };
-                let report = st.screens.get(&id).filter(|_| cfg!(target_os = "linux")).and_then(|s| s.reported_pwd());
+                let screen = st.screens.get_mut(&id).filter(|_| cfg!(target_os = "linux"));
+                let report = screen.and_then(|screen| {
+                    t.stale_report &= !screen.take_pwd_reported();
+                    screen.reported_pwd()
+                });
                 ((t.reported, t.status.clone(), t.held.clone(), t.records.clone()), report)
             };
             let (pgid, password_input) = self.foreground_facts(id).await;
@@ -300,7 +303,8 @@ impl Core {
             if let Some(n) = &mut now {
                 n.shell = at_shell;
                 if cfg!(target_os = "linux") {
-                    let shown = shown_cwd(&n.cwd, report.as_deref(), &crate::platform::hostname(), &mut t.stale_report);
+                    let reported = report.and_then(|r| reported_folder(&r, &crate::platform::hostname()));
+                    let shown = shown_cwd(&n.cwd, reported, &mut t.stale_report);
                     if !n.cwd.is_empty() {
                         t.last_cwd = Some(n.cwd.clone());
                     }
@@ -417,17 +421,14 @@ mod tests {
 
     #[test]
     fn a_report_fills_in_for_a_denied_folder_until_the_os_contradicts_it() {
-        let mut stale = None;
-        let mut shown = |os: &str, report: Option<&str>| shown_cwd(os, report, "host", &mut stale);
-        let (a, b) = (Some("file://host/a"), Some("file://host/b"));
-        assert_eq!(shown("", None), "", "nothing reported");
-        assert_eq!(shown("", a), "/a");
-        assert_eq!(shown("", Some("file://elsewhere/a")), "", "another machine's folder");
-        assert_eq!(shown("/os", a), "/os", "the OS wins");
-        assert_eq!(shown("", a), "", "the report was already wrong");
-        assert_eq!(shown("", b), "/b", "a new report");
-        assert_eq!(shown("/a", a), "/a");
-        assert_eq!(shown("", a), "/a", "the OS agreed again");
+        let mut stale = false;
+        let (a, b) = (|| Some("/a".to_string()), || Some("/b".to_string()));
+        assert_eq!(shown_cwd("", None, &mut stale), "", "nothing reported");
+        assert_eq!(shown_cwd("", a(), &mut stale), "/a");
+        assert_eq!(shown_cwd("/os", a(), &mut stale), "/os", "the OS wins");
+        assert_eq!(shown_cwd("", a(), &mut stale), "", "the report was already wrong");
+        assert_eq!(shown_cwd("/b", b(), &mut stale), "/b");
+        assert_eq!(shown_cwd("", b(), &mut stale), "/b", "the OS agreed");
     }
 
     fn root(argv: &[&str]) -> Foreground {

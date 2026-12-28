@@ -496,8 +496,8 @@ fn a_folder_report_fills_in_only_while_linux_denies_the_folder() {
     touch(&s, "back");
     wait_until("the shell back in front", || get(&s, &t)["foreground"]["pid"] == pid);
     assert_eq!(get(&s, &t)["foreground"]["cwd"], "", "the OS contradicted the report");
-    report(&s, &t, "file:///newer");
-    shows_cwd(&s, &t, "/newer");
+    report(&s, &t, "file:///reported");
+    shows_cwd(&s, &t, "/reported");
 }
 
 #[cfg(target_os = "linux")]

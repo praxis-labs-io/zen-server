@@ -25,9 +25,9 @@ pub struct Terminal {
     pub keep: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_cwd: Option<String>,
-    /// The folder report the OS last contradicted: not shown again until the OS agrees with it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stale_report: Option<String>,
+    /// The OS contradicted the latest folder report, or it is from before a restart: not shown.
+    #[serde(default)]
+    pub stale_report: bool,
     /// Only caller overrides, never the inherited core environment.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub restart_env: BTreeMap<String, String>,
@@ -385,7 +385,7 @@ impl Registry {
                 cwd: new.cwd,
                 keep: new.keep,
                 last_cwd: None,
-                stale_report: None,
+                stale_report: false,
                 restart_env: BTreeMap::new(),
                 restart_shell: None,
                 restart_after_ms: 0,
