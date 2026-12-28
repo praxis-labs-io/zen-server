@@ -526,6 +526,42 @@ fn losing_the_holder_finishes_everything() {
     assert_eq!(run(&s, &["true"]), "t2");
 }
 
+/// A link to itself fails to connect for a reason that says nothing about the holder, even as root.
+#[test]
+fn a_core_that_cannot_reach_a_holder_leaves_its_programs_running_for_the_next_one() {
+    let mut s = Session::new();
+    s.env.push(("HC_HOLDER_GRACE_MS".into(), "60000".into()));
+    let t =
+        s.json(&["run", "--bg", "--keep", "sh", "-c", "echo ready; exec cat"])["address"].as_str().unwrap().to_string();
+    wait_text(&s, &t, "ready");
+    let pid = get(&s, &t)["pid"].as_i64().unwrap();
+    let run_dir = s.socket().parent().unwrap().to_path_buf();
+    let holder = std::fs::read_dir(&run_dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.display().to_string().contains(".holder."))
+        .unwrap();
+    let aside = s.root.join("aside");
+    kill9(status(&s)["pid"].as_i64().unwrap());
+    std::fs::rename(&holder, &aside).unwrap();
+    std::os::unix::fs::symlink(&holder, &holder).unwrap();
+
+    let rec = get(&s, &t);
+    assert_eq!((&rec["state"], &rec["reason"], &rec["pid"]), (&"live".into(), &Value::Null, &pid.into()), "{rec}");
+    let (_, refused) = s.err(&["--json", "send", &t, "lost words"]);
+    assert_eq!(refused["error"]["kind"], "unavailable", "{refused}");
+    let other = run(&s, &["sleep", "100"]);
+    assert_eq!(get(&s, &other)["state"], "live", "new terminals still start");
+    assert!(pid_alive(pid));
+
+    std::fs::remove_file(&holder).unwrap();
+    std::fs::rename(&aside, &holder).unwrap();
+    s.json(&["server", "restart"]);
+    assert_eq!(get(&s, &t)["pid"], pid);
+    s.json(&["send", &t, "still here"]);
+    wait_text(&s, &t, "still here");
+}
+
 #[test]
 fn a_turn_that_starts_and_ends_in_one_burst_survives_losing_the_holder() {
     let s = Session::new();

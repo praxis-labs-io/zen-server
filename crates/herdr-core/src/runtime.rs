@@ -19,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{Notify, oneshot};
 
 mod finish;
+mod holders;
 mod persistence;
 mod screens;
 use persistence::RegistryWriter;
@@ -123,7 +124,8 @@ pub struct State {
     /// The next relink's deadline, and where its watchdog reports whether it cut the link.
     #[cfg(test)]
     pub relink_watch: Option<(Duration, mpsc::Sender<bool>)>,
-    /// Failed relinks still own programs; explicit stop must tell them to exit.
+    /// Holders out of reach may still own programs; explicit stop must tell them to exit.
+    /// By instance after a failed relink, by socket name when none answered at startup.
     pub disconnected: HashMap<String, PathBuf>,
     /// Each connected machine's terminals as seen from here, kept current by
     /// its events: machine id -> address (`rohan/t7`) -> record.
@@ -249,7 +251,7 @@ impl Core {
                 core.save(&st);
             }
         }
-        core.attach_all()?;
+        core.attach_all();
         Ok(core)
     }
 
@@ -346,68 +348,6 @@ impl Core {
         self.take_over(stream, true, socket.as_ref(), None).map(drop)
     }
 
-    /// Holder sockets are `<session>.holder.<id>.sock`, next to `<session>.holder.sock`
-    /// (older holders: a 32-hex id).
-    fn holder_prefix(&self) -> String {
-        let base = self.paths.holder_socket.display().to_string();
-        format!("{}.", base.strip_suffix(".sock").unwrap_or(&base))
-    }
-
-    /// At startup: adopt from every holder still running. Live records no holder
-    /// runs any more ended with it (a reboot, a killed holder).
-    fn attach_all(self: &Arc<Self>) -> io::Result<()> {
-        let prefix = self.holder_prefix();
-        let dir = self.paths.holder_socket.parent().expect("socket has a dir");
-        let mut sockets: Vec<PathBuf> = std::fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                let p = p.display().to_string();
-                p == self.paths.holder_socket.display().to_string() || (p.starts_with(&prefix) && p.ends_with(".sock"))
-            })
-            .collect();
-        sockets.sort();
-        let mut adopted = HashSet::new();
-        for socket in sockets {
-            match platform::connect(&socket) {
-                Ok(stream) => adopted.extend(self.take_over(stream, false, &socket, None)?),
-                Err(_) => {
-                    platform::remove_endpoint(&socket); // its holder is gone
-                }
-            }
-        }
-        let mut st = self.lock();
-        // Kept records already waiting for a shell retain why they stopped.
-        // A normal stop must not turn into crash cleanup on the next start.
-        // A replacement still claimed by a holder (holder set, no pid yet) is
-        // not waiting: if that holder is gone, it was lost like any other.
-        let lost: Vec<u32> = st
-            .reg
-            .terminals
-            .values()
-            .filter(|t| t.is_live() && !(t.program_lost() && t.holder.is_none()) && !adopted.contains(&t.id()))
-            .map(|t| t.id())
-            .collect();
-        for id in lost {
-            self.record_finish(&mut st, id, Exit { code: None, signal: None }, "stopped_by_restart");
-        }
-        // Whatever lost holders left running, even if a crash cut an earlier
-        // cleanup short: sweeping again is harmless.
-        let leftovers = st
-            .reg
-            .terminals
-            .values()
-            .filter(|t| matches!(t.reason.as_deref(), Some("holder_lost" | "stopped_by_restart")));
-        self.sweep_in_background(leftovers.filter_map(|t| t.scope.clone()).collect());
-        crate::exec::sweep_leftovers(&self.paths.state);
-        crate::put::sweep(&self.paths.state);
-        self.prune(&mut st);
-        self.save(&st);
-        Ok(())
-    }
-
     /// Takes over one holder and adopts what it runs; returns the adopted ids.
     /// `answered` is dropped once the holder's welcome and tails are in.
     fn take_over(
@@ -473,6 +413,7 @@ impl Core {
         let (adopted, nudge) = {
             let mut st = self.lock();
             st.disconnected.remove(&welcome.instance);
+            st.reg.holder_sockets.insert(welcome.instance.clone(), holders::file_name(path));
             st.holders.push(link);
             let adopted = self.adopt(&mut st, &welcome, tails);
             self.save(&st);
@@ -998,9 +939,13 @@ impl Core {
         {
             let mut st = self.lock();
             st.holders.clear();
+            let State { reg, .. } = &mut *st;
+            let out_of_reach = |id: &u32| reg.terminals.get(id).is_some_and(|t| t.unreachable);
+            reg.replies.retain(|id, _| out_of_reach(id));
+            reg.drafts.retain(|id, _| out_of_reach(id));
             // Goodbye has consumed all output before the holder's cutoff. Carry
             // replies taken out of the screen, including those from that last output.
-            st.reg.replies = st
+            let replies: Vec<_> = st
                 .relays
                 .iter_mut()
                 .filter_map(|(id, relay)| {
@@ -1008,12 +953,14 @@ impl Core {
                     (!replies.is_empty()).then_some((*id, replies))
                 })
                 .collect();
-            st.reg.drafts = st
+            st.reg.replies.extend(replies);
+            let drafts: Vec<_> = st
                 .gates
                 .iter()
                 .filter(|(id, _)| st.reg.terminals.get(*id).is_some_and(|t| t.is_live()))
                 .filter_map(|(id, gate)| Some((*id, gate.snapshot()?)))
                 .collect();
+            st.reg.drafts.extend(drafts);
             let State { screens, relays, .. } = &mut *st;
             for (id, screen) in screens.iter_mut() {
                 if let Some(relay) = relays.get_mut(id) {
@@ -1052,5 +999,7 @@ impl Core {
     }
 }
 
+#[cfg(all(test, unix))]
+mod holder_tests;
 #[cfg(test)]
 pub(crate) mod tests;
