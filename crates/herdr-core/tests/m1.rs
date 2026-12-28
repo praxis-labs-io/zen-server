@@ -550,6 +550,11 @@ fn a_core_that_cannot_reach_a_holder_leaves_its_programs_running_for_the_next_on
     assert_eq!((&rec["state"], &rec["reason"], &rec["pid"]), (&"live".into(), &Value::Null, &pid.into()), "{rec}");
     let (_, refused) = s.err(&["--json", "send", &t, "lost words"]);
     assert_eq!(refused["error"]["kind"], "unavailable", "{refused}");
+    for ask in [&["--json", "kill", &t][..], &["--json", "wait", &t, "--timeout", "5"]] {
+        let (_, refused) = s.err(ask);
+        assert_eq!(refused["error"]["kind"], "unavailable", "{ask:?}: {refused}");
+    }
+    assert_eq!(s.json(&["read", &t])["complete"], false);
     let other = run(&s, &["sleep", "100"]);
     assert_eq!(get(&s, &other)["state"], "live", "new terminals still start");
     assert!(pid_alive(pid));

@@ -415,6 +415,7 @@ async fn terminal_kill(core: Ctx<'_>, p: KillParams) -> Result<Public, RpcError>
     let id = resolve(core, &p.terminal)?;
     let live = {
         let mut st = core.lock();
+        st.reg.terminals.get(&id).map_or(Ok(()), Terminal::check_reach)?;
         if p.by_user && st.reg.terminals.get(&id).is_some_and(Terminal::is_live) {
             st.ending_by_user.insert(id, (UserEnd::Close, std::time::Instant::now()));
         }
@@ -624,7 +625,7 @@ async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcEr
         let t = st.reg.terminals.get(&id).expect("resolved");
         let lines = if t.is_live() { p.lines } else { p.lines.min(FINISHED_LINES) };
         let rows = t.rows as usize;
-        let exact = t.screen == "exact";
+        let exact = t.screen == "exact" && !t.unreachable;
         let text = core.screen_text(&st, id);
         let mut complete = exact && text.is_some();
         let text = text.unwrap_or_default();

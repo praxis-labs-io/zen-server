@@ -12,15 +12,23 @@ use std::time::Duration;
 const TRIES: u32 = 3;
 const RETRY_GAP: Duration = Duration::from_millis(50);
 
-/// The last of up to `TRIES` answers. Only "not there" is final at once: a busy macOS holder can refuse too.
+/// The last of up to `TRIES` answers. "Not there" is final at once, and so is a timeout, which Windows gives only
+/// after retrying a busy pipe itself. A refusal is not: a macOS holder with a full queue refuses too.
 fn retried<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     for _ in 1..TRIES {
         match attempt() {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => std::thread::sleep(RETRY_GAP),
+            Err(e) if !matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::TimedOut) => {
+                std::thread::sleep(RETRY_GAP)
+            }
             answer => return answer,
         }
     }
     attempt()
+}
+
+/// Whether a failed connection shows that no holder listens there.
+pub(super) fn nobody_there(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound)
 }
 
 pub(super) fn file_name(socket: &Path) -> String {
@@ -42,6 +50,16 @@ impl State {
         match self.reg.holder_sockets.get(instance) {
             Some(socket) => unreachable.contains(socket),
             None => unlisted || !unreachable.is_empty(),
+        }
+    }
+
+    /// The holder at `socket` ended its programs, or is gone: what it ran is no longer in doubt.
+    pub(super) fn settled(&mut self, socket: &Path) {
+        let (sockets, name) = (&self.reg.holder_sockets, file_name(socket));
+        for t in self.reg.terminals.values_mut() {
+            if t.holder.as_ref().and_then(|instance| sockets.get(instance)) == Some(&name) {
+                t.unreachable = false;
+            }
         }
     }
 
@@ -104,9 +122,7 @@ impl Core {
             });
             match taken {
                 Ok(ids) => adopted.extend(ids),
-                Err(e) if matches!(e.kind(), io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound) => {
-                    platform::remove_endpoint(&socket);
-                }
+                Err(e) if nobody_there(&e) => platform::remove_endpoint(&socket),
                 Err(e) => {
                     crate::log::line(format_args!("core: cannot reach a holder at {}: {e}", socket.display()));
                     self.lock().disconnected.insert(file_name(&socket), socket.clone());
@@ -126,6 +142,9 @@ impl Core {
         }
         for id in lost {
             self.record_finish(&mut st, id, Exit { code: None, signal: None }, "stopped_by_restart");
+        }
+        for parent in std::mem::take(&mut st.reg.orphaning) {
+            let _ = self.jobs.send(crate::notes::Job::Orphaned(parent));
         }
         self.sweep_in_background(st.leftovers());
         crate::exec::sweep_leftovers(&self.paths.state);

@@ -440,8 +440,8 @@ paths start at your current folder. Prefer explicit paths for remote work.
   end, and viewers attaching and leaving. On Linux and macOS a log past 2 MiB
   moves to `core.log.1` or `holder.log.1`, replacing the one there.
 - When a starting core cannot tell whether a holder still runs, after three tries,
-  its terminals stay `live` and nothing is ended or started again. Typing, keys and
-  attaching answer `unavailable`. `core.log` names the socket and each terminal.
+  its terminals stay `live` and nothing is ended or started again. Typing, attaching,
+  waiting and `hc kill` answer `unavailable`, and a read is never `complete`. `core.log` names the socket and each terminal.
   `hc server restart` tries again.
 - On macOS, reopening Herdr after logout/login refreshes an older GUI core's
   login context while keeping surviving terminals. New terminals use the new

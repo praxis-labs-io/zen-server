@@ -6,7 +6,7 @@ use crate::platform::signal;
 use crate::rpc::RpcError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const RETAIN_MS: u64 = 24 * 60 * 60 * 1000;
 pub const MAX_FINISHED: usize = 500;
@@ -269,7 +269,8 @@ impl Terminal {
         self.is_live() && self.pid.is_none() && self.reason.as_deref().is_some_and(|r| r != "spawn_pending")
     }
 
-    pub fn check_program(&self) -> Result<(), RpcError> {
+    /// Fails while nothing can be asked of its program or heard from it.
+    pub(crate) fn check_reach(&self) -> Result<(), RpcError> {
         if self.is_live() && self.unreachable {
             return Err(RpcError::new(
                 "unavailable",
@@ -277,6 +278,11 @@ impl Terminal {
                 crate::hints::Hint::RestartServer.say(),
             ));
         }
+        Ok(())
+    }
+
+    pub fn check_program(&self) -> Result<(), RpcError> {
+        self.check_reach()?;
         if self.is_live() && self.pid.is_none() && self.reason.is_some() {
             return Err(RpcError::new(
                 "unavailable",
@@ -337,6 +343,9 @@ pub struct Registry {
     /// The socket file each holder listens on, by its instance: tells whose terminals a failed start leaves undecided.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub holder_sockets: BTreeMap<String, String>,
+    /// Finished parents whose children could not be ended, their holder out of reach: the next start tries again.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub orphaning: BTreeSet<u32>,
     pub terminals: BTreeMap<u32, Terminal>,
     /// Viewer drafts saved only for planned handover; older cores ignore this field.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

@@ -20,6 +20,7 @@ pub(super) async fn terminal_wait(core: Ctx<'_>, p: WaitParams) -> Result<WaitRe
     }
     let terminal = p.terminal.as_deref().ok_or_else(|| RpcError::invalid_params("give a terminal, or children"))?;
     let id = resolve(core, terminal)?;
+    core.lock().reg.terminals.get(&id).map_or(Ok(()), Terminal::check_reach)?;
     let bare = p.output.is_none();
     // The turn the caller's last send started: kept through timeouts (a retry
     // still waits for it), dropped once a wait ends unless a newer send replaced it.
@@ -170,7 +171,12 @@ pub(super) async fn wait_children_everywhere(
     mode: &str,
     timeout: Duration,
 ) -> Result<WaitResult, RpcError> {
-    let (parent, _) = children_of(core, p)?;
+    let (parent, address) = children_of(core, p)?;
+    if mode == "all" {
+        let st = core.lock();
+        let mut kids = st.reg.terminals.values().filter(|t| t.parent.as_deref() == Some(address.as_str()));
+        kids.try_for_each(Terminal::check_reach)?;
+    }
     let afar: Vec<crate::machines::Machine> = {
         let st = core.lock();
         let ids = parent.and_then(|id| st.reg.terminals.get(&id)).map(|t| t.afar.clone()).unwrap_or_default();

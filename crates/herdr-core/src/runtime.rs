@@ -159,7 +159,16 @@ impl State {
             .map(crate::terminals::Terminal::id)
             .collect();
         self.killing.extend(&kids);
+        if let Some(parent) = crate::terminals::parse_id(parent)
+            && kids.iter().any(|id| self.out_of_reach(*id))
+        {
+            self.reg.orphaning.insert(parent);
+        }
         kids
+    }
+
+    fn out_of_reach(&self, id: u32) -> bool {
+        self.reg.terminals.get(&id).is_some_and(|t| t.unreachable)
     }
 
     /// The holder that runs terminal `id`.
@@ -822,14 +831,19 @@ impl Core {
         }
     }
 
-    /// Hang up, then escalate. Returns once the program ended or KILL timed out.
+    /// Hang up, then escalate. Returns once the program ended or KILL timed out. One whose holder is out of reach
+    /// is left as it is.
     pub async fn kill(&self, ids: &[u32]) {
+        let ids: Vec<u32> = {
+            let st = self.lock();
+            ids.iter().copied().filter(|id| !st.out_of_reach(*id)).collect()
+        };
         let all_done = |st: &State| {
             ids.iter().all(|id| !st.reg.terminals.get(id).is_some_and(|t| t.is_live() && t.holder.is_some()))
         };
         {
             let mut st = self.lock();
-            for &id in ids {
+            for &id in &ids {
                 if st.killing.contains(&id)
                     && let Some(resume) = st.reg.terminals.get_mut(&id).and_then(|t| t.resume.take())
                 {
@@ -854,7 +868,7 @@ impl Core {
         for (signal, wait) in crate::terminals::KILL_STEPS {
             {
                 let st = self.lock();
-                for &id in ids {
+                for &id in &ids {
                     self.signal(&st, id, signal);
                 }
             }
@@ -880,7 +894,11 @@ impl Core {
         if mode == Goodbye::Shutdown {
             let sockets: Vec<_> = self.lock().disconnected.drain().map(|(_, path)| path).collect();
             for path in sockets {
-                if let Ok(mut stream) = platform::connect(&path) {
+                let connected = platform::connect(&path);
+                if connected.as_ref().is_err_and(holders::nobody_there) {
+                    self.lock().settled(&path);
+                }
+                if let Ok(mut stream) = connected {
                     let Ok(watch) = stream.try_clone() else { continue };
                     let (done, waiting) = mpsc::channel::<()>();
                     std::thread::spawn(move || {
@@ -899,6 +917,7 @@ impl Core {
                         && io::Write::write_all(&mut stream, &proto::json_frame(proto::GOODBYE, 0, &mode)).is_ok()
                     {
                         let _ = io::copy(&mut stream, &mut io::sink());
+                        self.lock().settled(&path);
                     }
                     drop(done);
                 }
@@ -939,10 +958,10 @@ impl Core {
         {
             let mut st = self.lock();
             st.holders.clear();
-            let State { reg, .. } = &mut *st;
-            let out_of_reach = |id: &u32| reg.terminals.get(id).is_some_and(|t| t.unreachable);
-            reg.replies.retain(|id, _| out_of_reach(id));
-            reg.drafts.retain(|id, _| out_of_reach(id));
+            let Registry { terminals, replies, drafts, .. } = &mut st.reg;
+            let out_of_reach = |id: &u32| terminals.get(id).is_some_and(|t| t.unreachable);
+            replies.retain(|id, _| out_of_reach(id));
+            drafts.retain(|id, _| out_of_reach(id));
             // Goodbye has consumed all output before the holder's cutoff. Carry
             // replies taken out of the screen, including those from that last output.
             let replies: Vec<_> = st
@@ -975,7 +994,8 @@ impl Core {
         self.registry_writer.flush().await
     }
 
-    /// Server stop: end every program, then let the holder exit.
+    /// Server stop: end every program, then let the holder exit. Programs of a holder that could not be told stay
+    /// live for the next start: no end was observed.
     pub async fn shutdown(&self) -> Result<(), crate::rpc::RpcError> {
         let live: Vec<u32> = {
             let mut st = self.lock();
@@ -991,6 +1011,13 @@ impl Core {
         {
             let mut st = self.lock();
             for id in live {
+                if st.out_of_reach(id) {
+                    crate::log::line(format_args!(
+                        "core: {} may still run: its holder could not be told to stop",
+                        crate::terminals::address(id)
+                    ));
+                    continue;
+                }
                 self.record_finish(&mut st, id, Exit { code: None, signal: None }, "server_stop");
             }
             self.save(&st);

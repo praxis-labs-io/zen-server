@@ -155,7 +155,7 @@ fn after<T>(failures: usize, mut answer: impl FnMut() -> io::Result<T>) -> impl 
         0 => answer(),
         _ => {
             left -= 1;
-            Err(io::Error::from(io::ErrorKind::TimedOut))
+            Err(io::Error::from(io::ErrorKind::Interrupted))
         }
     }
 }
@@ -230,4 +230,57 @@ async fn a_restart_carries_the_replies_owed_to_a_program_out_of_reach() {
     core.attach_all();
     core.handover().await.unwrap();
     assert_eq!(core.lock().reg.replies, [(1, b"answer".to_vec())].into());
+}
+
+#[tokio::test]
+async fn a_stop_records_no_end_it_could_not_cause() {
+    let s = Scratch::new(&["aa", "bb"]);
+    Scratch::unreadable(&s.socket("aa"));
+    let core = not_attached(&s);
+    for holder in ["aa", "bb"] {
+        core.lock().reg.holder_sockets.insert(holder.into(), holders::file_name(&s.socket(holder)));
+    }
+    Scratch::unreadable(&s.socket("bb"));
+    core.attach_all();
+    assert!(undecided(&core, 1) && undecided(&core, 2));
+    std::fs::remove_file(s.socket("bb")).unwrap();
+    s.stale("bb");
+    core.shutdown().await.unwrap();
+    assert!(undecided(&core, 1));
+    assert_eq!(core.lock().reg.terminals[&2].reason.as_deref(), Some("server_stop"));
+}
+
+#[tokio::test]
+async fn an_orphan_out_of_reach_is_ended_by_the_start_that_reaches_it() {
+    let s = Scratch::new(&["aa"]);
+    Scratch::unreadable(&s.socket("aa"));
+    let core = not_attached(&s);
+    {
+        let mut st = core.lock();
+        let t = st.reg.terminals.get_mut(&1).unwrap();
+        (t.parent, t.die_with_parent) = (Some("t7".into()), true);
+    }
+    core.attach_all();
+    let kids = core.lock().end_with_parent("t7");
+    core.kill(&kids).await;
+    assert!(undecided(&core, 1), "nothing was sent, so nothing ended");
+    let registry = serde_json::to_vec(&core.lock().reg).unwrap();
+
+    std::fs::remove_file(s.socket("aa")).unwrap();
+    s.serve("aa", 1, 0);
+    let next = not_attached(&s);
+    next.lock().reg = serde_json::from_slice(&registry).unwrap();
+    next.attach_all();
+    let mut jobs = next.jobs_rx.lock().unwrap().take().unwrap();
+    let owed = std::iter::from_fn(|| jobs.try_recv().ok()).any(|j| matches!(j, crate::notes::Job::Orphaned(7)));
+    assert!(adopted(&next, 1) && owed);
+}
+
+#[tokio::test]
+async fn asking_after_a_terminal_out_of_reach_leaves_nothing_behind() {
+    let s = Scratch::new(&["aa"]);
+    Scratch::unreadable(&s.socket("aa"));
+    let core = s.start();
+    assert_eq!(core.foreground(1).await, -1);
+    assert!(core.lock().foreground.is_empty());
 }
