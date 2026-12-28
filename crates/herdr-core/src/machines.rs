@@ -287,7 +287,7 @@ pub fn login(paths: &crate::paths::Paths, to: Reach, askpass: bool) -> Result<()
     }
     paths.create_dirs().map_err(|e| RpcError::internal(e.to_string()))?;
     let mut cmd = ssh(paths, target, &["BatchMode=no", "ControlPersist=600"]);
-    cmd.arg(target).arg("exit");
+    cmd.arg(target).arg("exit 0");
     if !askpass {
         cmd.env_remove("SSH_ASKPASS").env("SSH_ASKPASS_REQUIRE", "never");
         return match cmd.status() {

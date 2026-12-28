@@ -56,3 +56,52 @@ fn askpass_add_reports_a_missing_hc_without_asking_to_install() {
     let (_, missing) = s.err(&["--json", "machine", "add", "bare", "--askpass"]);
     assert_eq!(missing["error"]["kind"], "hc_missing", "{missing}");
 }
+
+#[test]
+fn a_login_counts_when_the_shell_startup_there_ends_in_a_failed_command() {
+    let rohan = Session::new();
+    let mut s = Session::new();
+    s.env.push(fake_ssh(&s, &[("rohan", &rohan)]));
+    let t = run(&s, &["sh", "-c", &format!("{BIN} machine add rc-rohan; echo added-$?; sleep 100")]);
+    wait_until("interactive add finished", || text(&s, &t).contains("added-"));
+    let screen = text(&s, &t);
+    assert!(screen.contains("added-0"), "{screen}");
+}
+
+#[test]
+fn an_askpass_login_counts_when_the_shell_startup_there_ends_in_a_failed_command() {
+    let rohan = Session::new();
+    let mut s = Session::new();
+    s.env.push(fake_ssh(&s, &[("rohan", &rohan)]));
+    s.env.push(("SSH_ASKPASS".into(), "/usr/bin/false".into()));
+    s.json(&["machine", "add", "rc-rohan", "--askpass"]);
+}
+
+#[test]
+fn a_login_that_fails_says_why_with_and_without_askpass() {
+    let rohan = Session::new();
+    let mut s = Session::new();
+    s.env.push(fake_ssh(&s, &[("rohan", &rohan)]));
+    let wrong = executable(&s, "#!/bin/sh\necho 000000\n");
+    s.env.push(("SSH_ASKPASS".into(), wrong));
+    for (target, why) in [
+        ("otp-rohan", "Permission denied (keyboard-interactive)."),
+        ("nowhere", "Could not resolve hostname nowhere: Name or service not known"),
+        ("early-rohan", "This account is closed."),
+    ] {
+        let (_, failed) = s.err(&["--json", "machine", "add", target, "--askpass"]);
+        assert_eq!(failed["error"]["kind"], "needs_login", "{failed}");
+        assert!(failed["error"]["message"].as_str().unwrap().ends_with(why), "{failed}");
+
+        let t = run(&s, &["sh", "-c", &format!("{BIN} machine add {target}; echo added-$?; sleep 100")]);
+        if target.starts_with("otp-") {
+            wait_until("the code prompt", || text(&s, &t).contains("Verification code:"));
+            s.json(&["send", &t, "000000"]);
+        }
+        wait_until("interactive add finished", || text(&s, &t).contains("added-"));
+        let screen = text(&s, &t);
+        assert!(screen.contains("added-1") && screen.contains(why), "{screen}");
+        assert!(screen.contains(&format!("logging in to {target} failed")), "{screen}");
+    }
+    assert_eq!(s.json(&["machine", "ls"])["machines"], serde_json::json!([]));
+}
