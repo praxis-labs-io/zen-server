@@ -45,6 +45,14 @@ pub fn connect(path: &Path) -> io::Result<Stream> {
     Stream::connect(path)
 }
 
+/// Whether nobody holds the socket at `path`, given why connecting failed. A refusal alone does not say: macOS refuses
+/// for a full queue too. A datagram connect tells them apart: any live socket there is the wrong type for it.
+pub fn nobody_listens(path: &Path, error: &io::Error) -> bool {
+    let gone = |e: &io::Error| matches!(e.kind(), io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound);
+    let probe = || std::os::unix::net::UnixDatagram::unbound()?.connect(path);
+    gone(error) && probe().is_err_and(|e| gone(&e))
+}
+
 pub fn open_folder(path: &Path) -> io::Result<File> {
     let relative = path.strip_prefix("/").map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
     open_relative(&File::open("/")?, relative, libc::O_RDONLY | libc::O_DIRECTORY)

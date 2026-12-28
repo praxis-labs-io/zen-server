@@ -39,6 +39,11 @@ impl Scratch {
 
     /// Holder `instance` running terminal `id`; hangs up on its first `failures` cores.
     fn serve(&self, instance: &str, id: u32, failures: usize) {
+        self.serve_until(instance, id, failures, None);
+    }
+
+    /// The same, sending one frame no core can read once `spoiled` says so.
+    fn serve_until(&self, instance: &str, id: u32, failures: usize, mut spoiled: Option<mpsc::Receiver<()>>) {
         let held = proto::HeldTerminal { id, pid: 1, cols: 80, rows: 24, exit: None, raw_offset: 0, saved_offset: 0 };
         let welcome = proto::Welcome {
             version: proto::VERSION,
@@ -55,13 +60,16 @@ impl Scratch {
         let listener = platform::listen(&self.socket(instance)).unwrap();
         std::thread::spawn(move || {
             for (n, stream) in listener.incoming().enumerate() {
-                let (mut stream, answer) = (stream.unwrap(), answer.clone());
+                let (mut stream, answer, spoiled) = (stream.unwrap(), answer.clone(), spoiled.take());
                 std::thread::spawn(move || {
                     let Ok(Some(_)) = proto::read(&mut stream) else { return };
                     if n < failures {
                         return;
                     }
                     let _ = io::Write::write_all(&mut stream, &answer);
+                    if spoiled.is_some_and(|s| s.recv().is_ok()) {
+                        let _ = io::Write::write_all(&mut stream, &super::tests::GARBAGE);
+                    }
                     while let Ok(Some(_)) = proto::read(&mut stream) {}
                 });
             }
@@ -283,4 +291,47 @@ async fn asking_after_a_terminal_out_of_reach_leaves_nothing_behind() {
     let core = s.start();
     assert_eq!(core.foreground(1).await, -1);
     assert!(core.lock().foreground.is_empty());
+}
+
+/// A live listener whose queue is full, as a holder too busy to accept has: macOS refuses, as for a dead one.
+#[cfg(target_os = "macos")]
+fn saturated(socket: &Path) -> (platform::Listener, Vec<platform::Stream>) {
+    let listener = platform::listen(socket).unwrap();
+    let queued: Vec<_> = std::iter::from_fn(|| platform::connect(socket).ok()).collect();
+    assert_eq!(platform::connect(socket).unwrap_err().kind(), io::ErrorKind::ConnectionRefused);
+    (listener, queued)
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_live_holder_with_a_full_queue_is_not_a_dead_one() {
+    let s = Scratch::new(&["aa"]);
+    let _busy = saturated(&s.socket("aa"));
+    let core = not_attached(&s);
+    core.lock().reg.holder_sockets.insert("aa".into(), holders::file_name(&s.socket("aa")));
+    core.attach_all();
+    assert!(undecided(&core, 1));
+    assert!(s.socket("aa").exists());
+    core.shutdown().await.unwrap();
+    assert!(undecided(&core, 1), "a stop it refused to hear ends nothing either");
+}
+
+#[test]
+fn a_link_that_fails_while_its_holder_is_out_of_reach_ends_nothing() {
+    let s = Scratch::new(&["aa"]);
+    let (spoil, spoiled) = mpsc::channel();
+    s.serve_until("aa", 1, 0, Some(spoiled));
+    let core = s.start();
+    assert!(adopted(&core, 1));
+    std::fs::remove_file(s.socket("aa")).unwrap();
+    Scratch::unreadable(&s.socket("aa"));
+    spoil.send(()).unwrap();
+    let start = Instant::now();
+    while core.lock().link(1).is_some() && start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _settled = core.holder_start.lock().unwrap();
+    let st = core.lock();
+    assert!(st.link(1).is_none() && st.reg.terminals[&1].reason.is_none());
+    assert_eq!(st.disconnected.len(), 1, "a stop still tells it");
 }

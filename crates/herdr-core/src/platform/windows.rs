@@ -198,6 +198,11 @@ pub fn connect(path: &Path) -> io::Result<Stream> {
     Err(io::Error::from(io::ErrorKind::TimedOut))
 }
 
+/// Whether nobody serves the pipe, given why connecting failed: its name vanishes with its last handle.
+pub fn nobody_listens(_: &Path, error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound
+}
+
 /// Who may open our pipes: this account and SYSTEM (the default also lets
 /// everyone read, and names Administrators as owner when elevated). The
 /// integrity label keeps lower processes out: an unelevated program can't

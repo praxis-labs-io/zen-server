@@ -13,7 +13,7 @@ const TRIES: u32 = 3;
 const RETRY_GAP: Duration = Duration::from_millis(50);
 
 /// The last of up to `TRIES` answers. "Not there" is final at once, and so is a timeout, which Windows gives only
-/// after retrying a busy pipe itself. A refusal is not: a macOS holder with a full queue refuses too.
+/// after retrying a busy pipe itself. A refusal is not: a macOS holder with a full queue may catch up.
 fn retried<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     for _ in 1..TRIES {
         match attempt() {
@@ -24,11 +24,6 @@ fn retried<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
         }
     }
     attempt()
-}
-
-/// Whether a failed connection shows that no holder listens there.
-pub(super) fn nobody_there(e: &io::Error) -> bool {
-    matches!(e.kind(), io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound)
 }
 
 pub(super) fn file_name(socket: &Path) -> String {
@@ -122,7 +117,7 @@ impl Core {
             });
             match taken {
                 Ok(ids) => adopted.extend(ids),
-                Err(e) if nobody_there(&e) => platform::remove_endpoint(&socket),
+                Err(e) if platform::nobody_listens(&socket, &e) => platform::remove_endpoint(&socket),
                 Err(e) => {
                     crate::log::line(format_args!("core: cannot reach a holder at {}: {e}", socket.display()));
                     self.lock().disconnected.insert(file_name(&socket), socket.clone());

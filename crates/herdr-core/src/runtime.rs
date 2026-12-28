@@ -647,10 +647,13 @@ impl Core {
             // writing to us only lets go when our end is gone, not just shut down.
             drop(link);
             drop(stream);
-            if let Ok(stream) = platform::connect(&socket) {
-                return self.relink(stream, &instance, &socket);
+            match platform::connect(&socket) {
+                Ok(stream) => return self.relink(stream, &instance, &socket),
+                Err(e) if !platform::nobody_listens(&socket, &e) => {
+                    return self.leave_for_next_start(&instance, &socket);
+                }
+                Err(_) => st = self.lock(),
             }
-            st = self.lock();
         }
         // The holder is gone (drained, or died), and with it every program it ran.
         let theirs: Vec<u32> = st
@@ -716,13 +719,18 @@ impl Core {
             crate::log::line(format_args!("core: lost the link to holder {instance}, reconnected"));
             return;
         }
-        crate::log::line(format_args!(
-            "core: lost the link to holder {instance} for good; its terminals wait for the next core start"
-        ));
         // Closed, so the holder sees us leave instead of waiting on a link nobody reads.
         if let Ok(ours) = ours {
             let _ = ours.shutdown(std::net::Shutdown::Both);
         }
+        self.leave_for_next_start(instance, socket);
+    }
+
+    /// Gives up the link to a holder that may still run its programs.
+    fn leave_for_next_start(&self, instance: &str, socket: &std::path::Path) {
+        crate::log::line(format_args!(
+            "core: lost the link to holder {instance} for good; its terminals wait for the next core start"
+        ));
         let mut st = self.lock();
         st.holders.retain(|l| l.instance != instance);
         st.disconnected.insert(instance.into(), socket.to_path_buf());
@@ -895,7 +903,7 @@ impl Core {
             let sockets: Vec<_> = self.lock().disconnected.drain().map(|(_, path)| path).collect();
             for path in sockets {
                 let connected = platform::connect(&path);
-                if connected.as_ref().is_err_and(holders::nobody_there) {
+                if connected.as_ref().is_err_and(|e| platform::nobody_listens(&path, e)) {
                     self.lock().settled(&path);
                 }
                 if let Ok(mut stream) = connected {
