@@ -477,6 +477,31 @@ fn a_viewer_rides_out_a_dropped_line_and_keys_typed_meanwhile_arrive_once_in_ord
 }
 
 #[test]
+fn a_viewer_detached_while_the_line_is_down_never_comes_back() {
+    let (rohan, s) = with_rohan();
+    let t = run(&s, &["--on", "rohan", "sh", "-c", "echo ready; while read l; do echo got-$l; done"]);
+    let mut stays = Viewer::attach(&s, &t, 80, 24, json!({}));
+    stays.shows("ready");
+    let mut leaves = Viewer::attach(&s, &t, 120, 40, json!({}));
+    leaves.shows("ready");
+    std::fs::write(s.root.join("down"), "").unwrap();
+    rohan.hc(&["server", "restart"]);
+    wait_until("rohan unreachable", || s.json(&["machine", "ls"])["machines"][0]["state"] == "unreachable");
+    leaves.typed(b"gone\r");
+    leaves.conn.send(leaves.channel, herdr_core::wire::CLOSE, &[]);
+    leaves.until("detached with the line still down", |v| v.closed.is_some());
+
+    std::fs::remove_file(s.root.join("down")).unwrap();
+    wait_until("rohan back", || s.json(&["machine", "ls"])["machines"][0]["state"] == "connected");
+    stays.typed(b"here\r");
+    stays.shows("got-here");
+    let screen = text(&rohan, "t1");
+    assert!(!screen.contains("got-gone"), "{screen}");
+    let size = (get(&rohan, "t1")["cols"].as_u64(), get(&rohan, "t1")["rows"].as_u64());
+    assert_eq!(size, (Some(80), Some(24)), "only the viewer that stayed is attached there");
+}
+
+#[test]
 fn keys_held_past_the_cap_never_arrive() {
     let (rohan, s) = with_rohan_env(&[("HC_INPUT_HOLD_MS", "300")]);
     let t = run(&s, &["--on", "rohan", "sh", "-c", "echo ready; while read l; do echo got-$l; done"]);

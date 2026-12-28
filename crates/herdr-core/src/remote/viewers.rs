@@ -282,7 +282,15 @@ pub fn relay_in(core: &Core, conn: &Arc<Conn>, here: u32, kind: u8, payload: &[u
         return false;
     }
     let mut st = core.lock();
-    let Some(r) = st.relayed.get_mut(&(conn_key(conn), here)) else { return false };
+    let key = (conn_key(conn), here);
+    if kind == wire::CLOSE {
+        let retired = retire(&mut st, key);
+        if retired {
+            conn.with(|out| out.close(here, b""));
+        }
+        return retired;
+    }
+    let Some(r) = st.relayed.get_mut(&key) else { return false };
     let resize = kind == wire::RESIZE && payload.len() == 4;
     let forwarded = r.line.frames.send(wire::encode(r.there, kind, payload)).is_ok();
     match (kind, forwarded) {
@@ -315,20 +323,20 @@ pub fn relay_in(core: &Core, conn: &Arc<Conn>, here: u32, kind: u8, payload: &[u
     true
 }
 
+fn retire(st: &mut State, key: (usize, u32)) -> bool {
+    let Some(r) = st.relayed.remove(&key) else { return false };
+    lock(&r.line.streams).remove(&r.there);
+    let _ = r.line.frames.send(wire::encode(r.there, wire::CLOSE, b""));
+    true
+}
+
 /// A viewer's connection closed: its relayed streams there end.
 pub fn conn_gone(core: &Core, conn: &Arc<Conn>) {
     let key = conn_key(conn);
     let mut st = core.lock();
-    let gone: Vec<(u32, Arc<Line>, u32)> = st
-        .relayed
-        .iter()
-        .filter(|((k, _), _)| *k == key)
-        .map(|((_, here), r)| (*here, r.line.clone(), r.there))
-        .collect();
-    for (here, line, there) in gone {
-        st.relayed.remove(&(key, here));
-        lock(&line.streams).remove(&there);
-        let _ = line.frames.send(wire::encode(there, wire::CLOSE, b""));
+    let gone: Vec<_> = st.relayed.keys().filter(|(k, _)| *k == key).copied().collect();
+    for viewer in gone {
+        retire(&mut st, viewer);
     }
 }
 

@@ -292,14 +292,12 @@ impl Outbox {
     }
 
     /// Ends a stream once its queued output is delivered (the program ended:
-    /// its last screen is what the viewer most wants to see).
+    /// its last screen is what the viewer most wants to see). A stream already
+    /// closed stays closed: its viewer heard CLOSE.
     pub fn finish(&mut self, channel: u32, reason: &[u8]) {
-        match self.streams.get_mut(&channel) {
-            Some(s) => {
-                s.relayed = false;
-                s.ending = Some(reason.to_vec());
-            }
-            None => self.control(encode(channel, CLOSE, reason)),
+        if let Some(s) = self.streams.get_mut(&channel) {
+            s.relayed = false;
+            s.ending = Some(reason.to_vec());
         }
     }
 
@@ -381,6 +379,16 @@ impl Outbox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_that_ends_after_its_viewer_detached_sends_no_second_close() {
+        let mut out = Outbox::default();
+        out.open(1);
+        out.close(1, b"");
+        out.finish(1, b"{}");
+        assert_eq!(out.next_frame(), Some(encode(1, CLOSE, b"")));
+        assert_eq!(out.next_frame(), None);
+    }
 
     #[test]
     fn streams_sharing_a_link_take_turns_in_frames_of_16_kib() {
