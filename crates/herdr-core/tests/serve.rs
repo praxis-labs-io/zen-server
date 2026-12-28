@@ -88,6 +88,33 @@ fn a_served_folder_answers_through_its_token_until_stopped() {
 }
 
 #[test]
+fn an_unlisted_file_is_sent_whole_as_text_or_a_download_and_never_as_markup() {
+    let s = Session::new();
+    let markup = format!("<!DOCTYPE html><script>alert(1)</script>{}", "\u{e9}".repeat(8 << 10));
+    std::fs::write(s.root.join("page"), &markup).unwrap();
+    std::fs::write(s.root.join("blob.bin"), "<svg>\0</svg>").unwrap();
+    s.json(&["server", "status"]);
+    let mut c = s.connect();
+    let url = c.call(1, "folder.serve", json!({"folder": s.root}))["result"]["url"].as_str().unwrap().to_string();
+    let (host, token) = url.strip_prefix("http://").unwrap().split_once('/').unwrap();
+    let port = host.split_once(':').unwrap().1.parse().unwrap();
+    for (name, kind, content) in [
+        ("page", "text/plain; charset=utf-8", markup.as_str()),
+        ("blob.bin", "application/octet-stream", "<svg>\0</svg>"),
+    ] {
+        for (method, body) in [("GET", content), ("HEAD", "")] {
+            let (status, answer) = request(method, port, &format!("/{token}{name}"), host);
+            let (head, sent) = answer.split_once("\r\n\r\n").unwrap();
+            assert_eq!(status, 200, "{method} {name}");
+            assert!(head.contains(&format!("Content-Type: {kind}\r\n")), "{method} {name}: {head}");
+            assert!(head.contains(&format!("Content-Length: {}\r\n", content.len())), "{method} {name}: {head}");
+            assert!(head.contains("X-Content-Type-Options: nosniff"), "{method} {name}: {head}");
+            assert!(sent == body, "{method} {name}: sent {} bytes", sent.len());
+        }
+    }
+}
+
+#[test]
 fn a_machine_serves_its_own_folder() {
     let remote = Session::new();
     let mut s = Session::new();
