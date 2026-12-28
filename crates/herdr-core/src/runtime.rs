@@ -732,6 +732,9 @@ impl Core {
             "core: lost the link to holder {instance} for good; its terminals wait for the next core start"
         ));
         let mut st = self.lock();
+        for t in st.reg.terminals.values_mut() {
+            t.unreachable |= t.is_live() && t.holder.as_deref() == Some(instance);
+        }
         st.holders.retain(|l| l.instance != instance);
         st.disconnected.insert(instance.into(), socket.to_path_buf());
     }
@@ -924,8 +927,11 @@ impl Core {
                     if io::Write::write_all(&mut stream, &hello).is_ok()
                         && io::Write::write_all(&mut stream, &proto::json_frame(proto::GOODBYE, 0, &mode)).is_ok()
                     {
+                        let ended = holders::said_goodbye(&mut stream);
                         let _ = io::copy(&mut stream, &mut io::sink());
-                        self.lock().settled(&path);
+                        if ended || platform::connect(&path).is_err_and(|e| platform::nobody_listens(&path, &e)) {
+                            self.lock().settled(&path);
+                        }
                     }
                     drop(done);
                 }

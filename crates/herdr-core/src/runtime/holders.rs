@@ -1,6 +1,6 @@
 //! What a starting core takes over. A holder is given up only once its socket shows nobody is there.
 
-use super::{Core, State, proto::Exit};
+use super::{Core, State, proto};
 use crate::platform::{self, Stream};
 use crate::terminals::Terminal;
 use std::collections::HashSet;
@@ -24,6 +24,11 @@ fn retried<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
         }
     }
     attempt()
+}
+
+/// Whether the holder answered a stop, which it does once it has killed its programs.
+pub(super) fn said_goodbye(stream: &mut Stream) -> bool {
+    std::iter::from_fn(|| proto::read(stream).ok().flatten()).any(|(kind, ..)| kind == proto::BYE)
 }
 
 pub(super) fn file_name(socket: &Path) -> String {
@@ -136,7 +141,7 @@ impl Core {
             crate::log::line(format_args!("core: {} may still run under a holder out of reach: left live", t.address));
         }
         for id in lost {
-            self.record_finish(&mut st, id, Exit { code: None, signal: None }, "stopped_by_restart");
+            self.record_finish(&mut st, id, proto::Exit { code: None, signal: None }, "stopped_by_restart");
         }
         for parent in std::mem::take(&mut st.reg.orphaning) {
             let _ = self.jobs.send(crate::notes::Job::Orphaned(parent));

@@ -127,7 +127,7 @@ pub struct Terminal {
     /// Its reports are being read back from its holder, so when they were made is unknown.
     #[serde(skip)]
     pub(crate) replaying: bool,
-    /// Its holder could not be reached when this core started, so its program may still run.
+    /// Its holder is out of this core's reach, so its program may still run.
     #[serde(skip)]
     pub(crate) unreachable: bool,
     /// The block it left to work again or to rest, and its parent hasn't heard.

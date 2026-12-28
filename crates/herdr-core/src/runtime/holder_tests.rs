@@ -120,14 +120,17 @@ fn a_holder_that_fails_once_is_adopted_at_the_same_start() {
     assert!(adopted(&core, 1));
 }
 
-#[test]
-fn a_holder_that_keeps_failing_keeps_its_socket_and_terminals() {
+#[tokio::test]
+async fn a_holder_that_keeps_failing_keeps_its_socket_and_terminals() {
     let s = Scratch::new(&["aa"]);
     s.serve("aa", 1, usize::MAX);
-    let core = s.start();
+    let core = not_attached(&s);
+    core.lock().reg.holder_sockets.insert("aa".into(), holders::file_name(&s.socket("aa")));
+    core.attach_all();
     assert!(undecided(&core, 1));
     assert!(s.socket("aa").exists());
-    assert_eq!(core.lock().disconnected.len(), 1, "a stop still tells it");
+    core.shutdown().await.unwrap();
+    assert!(undecided(&core, 1), "it took the stop's bytes, but never said goodbye");
 }
 
 #[test]
@@ -316,8 +319,8 @@ async fn a_live_holder_with_a_full_queue_is_not_a_dead_one() {
     assert!(undecided(&core, 1), "a stop it refused to hear ends nothing either");
 }
 
-#[test]
-fn a_link_that_fails_while_its_holder_is_out_of_reach_ends_nothing() {
+#[tokio::test]
+async fn a_link_that_fails_while_its_holder_is_out_of_reach_ends_nothing() {
     let s = Scratch::new(&["aa"]);
     let (spoil, spoiled) = mpsc::channel();
     s.serve_until("aa", 1, 0, Some(spoiled));
@@ -330,8 +333,8 @@ fn a_link_that_fails_while_its_holder_is_out_of_reach_ends_nothing() {
     while core.lock().link(1).is_some() && start.elapsed() < Duration::from_secs(5) {
         std::thread::sleep(Duration::from_millis(10));
     }
-    let _settled = core.holder_start.lock().unwrap();
-    let st = core.lock();
-    assert!(st.link(1).is_none() && st.reg.terminals[&1].reason.is_none());
-    assert_eq!(st.disconnected.len(), 1, "a stop still tells it");
+    drop(core.holder_start.lock().unwrap());
+    assert!(!adopted(&core, 1) && undecided(&core, 1));
+    core.shutdown().await.unwrap();
+    assert!(undecided(&core, 1), "the stop could not reach it either");
 }
