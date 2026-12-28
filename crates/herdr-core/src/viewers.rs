@@ -438,6 +438,8 @@ impl Core {
             self.news(st, id);
         } else if change.resumed {
             self.resumed(st, id, change.left_block);
+        } else if change.unblocked {
+            self.unblocked(st, id, change.left_block);
         } else {
             self.back_from_rest(st, id);
         }

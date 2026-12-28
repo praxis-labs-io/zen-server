@@ -173,6 +173,9 @@ pub struct Resting {
     /// The block it left.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left: Option<LeftBlock>,
+    /// A child's block ended and the root hasn't said what came next: no timer runs until it does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awaits_root: bool,
 }
 
 /// What a report changed, for events and waiters.
@@ -188,7 +191,9 @@ pub struct Change {
     pub resumed: bool,
     /// It left a block for idle or done.
     pub rested: bool,
-    /// With `resumed` or `rested`: the block it left.
+    /// A child's block ended before the root said anything.
+    pub unblocked: bool,
+    /// With `resumed`, `rested` or `unblocked`: the block it left.
     pub left_block: Option<LeftBlock>,
 }
 
@@ -272,9 +277,10 @@ impl Before {
     fn change(self, t: &mut Terminal, root_report: bool) -> Change {
         let resumed = self.blocked && working(t);
         let rested = self.blocked && matches!(word(t).as_deref(), Some("idle" | "done"));
+        let unblocked = self.blocked && self.word.is_none() && current_word(t).is_none();
         stamp(t, self.word);
         track_block(t);
-        let left_block = self.block.filter(|_| resumed || rested).map(|b| LeftBlock {
+        let left_block = self.block.filter(|_| resumed || rested || unblocked).map(|b| LeftBlock {
             kind: b.kind,
             ms: b.since.zip(seen_at(t)).map(|(since, now)| now.saturating_sub(since)),
         });
@@ -285,6 +291,7 @@ impl Before {
             stuck: stuck(t).is_some() && stuck(t) != self.stuck.as_deref(),
             resumed,
             rested,
+            unblocked,
             left_block,
         }
     }
@@ -296,6 +303,7 @@ pub fn reset(t: &mut Terminal) -> Change {
     let had = t.status.is_some() || !t.records.is_empty();
     t.held = None;
     t.block = None;
+    t.resting.take_if(|r| r.awaits_root);
     t.status = None;
     t.records.clear();
     stamp(t, was_word);

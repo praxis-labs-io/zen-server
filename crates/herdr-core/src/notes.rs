@@ -373,15 +373,28 @@ impl Core {
     pub fn rested(&self, st: &mut State, id: u32, left: Option<crate::status::LeftBlock>) {
         let Some(t) = st.reg.terminals.get_mut(&id) else { return };
         let seq = crate::status::next_hold();
-        t.resting = Some(crate::status::Resting { seq, left });
+        t.resting = Some(crate::status::Resting { seq, left, awaits_root: false });
         drop(self.jobs.send(Job::Rested(id, seq)));
     }
 
+    /// `id`'s child record left a block before its root reported: the root's next word says whether it works or rests.
+    pub fn unblocked(&self, st: &mut State, id: u32, left: Option<crate::status::LeftBlock>) {
+        let Some(t) = st.reg.terminals.get_mut(&id) else { return };
+        t.resting = Some(crate::status::Resting { seq: 0, left, awaits_root: true });
+    }
+
     /// `id` works again before its rest was news: as if it had left the block for work.
+    /// One whose root had yet to speak rests from its first other word.
     pub fn back_from_rest(&self, st: &mut State, id: u32) {
-        let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| working(t)) else { return };
-        if let Some(rest) = t.resting.take() {
-            self.resumed(st, id, rest.left);
+        let Some(t) = st.reg.terminals.get_mut(&id) else { return };
+        if working(t) {
+            if let Some(rest) = t.resting.take() {
+                self.resumed(st, id, rest.left);
+            }
+        } else if t.status.is_some()
+            && let Some(rest) = t.resting.take_if(|r| r.awaits_root)
+        {
+            self.rested(st, id, rest.left);
         }
     }
 
@@ -423,12 +436,17 @@ impl Core {
         }
     }
 
+    /// Notes the core before this one held: for a rest, a queued report, or a parent that cleared its status.
     pub(crate) fn recover_deferred_notes(&self) {
-        for t in self.lock().reg.terminals.values_mut() {
-            if t.task_news || (t.deferred_stop || t.left_block.is_some()) && t.news > t.seen.max(t.noted) {
+        let mut st = self.lock();
+        let cleared = |t: &Terminal| t.is_live() && t.reported && t.status.is_none();
+        let cleared: Vec<u32> = st.reg.terminals.values().filter(|t| cleared(t)).map(Terminal::id).collect();
+        for t in st.reg.terminals.values_mut() {
+            let held = t.deferred_stop || t.left_block.is_some() || parent_id(t).is_some_and(|p| cleared.contains(&p));
+            if t.task_news || held && t.news > t.seen.max(t.noted) {
                 self.wake_parent(t);
             }
-            if let Some(rest) = &mut t.resting {
+            if let Some(rest) = t.resting.as_mut().filter(|r| !r.awaits_root) {
                 rest.seq = crate::status::next_hold();
                 drop(self.jobs.send(Job::Rested(parse_id(&t.address).expect("own address"), rest.seq)));
             }
