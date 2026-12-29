@@ -511,6 +511,7 @@ impl Core {
         prepare: impl FnOnce(&State, &Terminal) -> Result<(T, Vec<Step>), RpcError>,
     ) -> Result<T, RpcError> {
         let may_go_on = |t: &Terminal| {
+            t.check_program()?;
             let now = crate::runtime::now_ms();
             t.check_agent(&self.paths.state, now, program)?;
             grants.iter().try_for_each(|grant| t.check_grant(&self.paths.state, now, grant))
@@ -545,7 +546,6 @@ impl Core {
                             crate::hints::Hint::Read(&crate::terminals::address(id)).say(),
                         )
                     })?;
-                    t.check_program()?;
                     may_go_on(t)?;
                     let typed_into = t.program;
                     let left = st.gates.get(&id).map_or(Duration::ZERO, |g| g.wait(quiet, submits, draft));

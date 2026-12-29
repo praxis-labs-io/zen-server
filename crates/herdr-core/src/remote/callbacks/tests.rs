@@ -18,6 +18,13 @@ fn replace(core: &Core, id: u32) {
     t.agent_since = t.program;
 }
 
+fn reports_idle(core: &Core, st: &mut crate::runtime::State, id: u32) {
+    let (app, title, message) = (String::new(), String::new(), String::new());
+    let (state, id_of_root) = ("idle", String::new());
+    let idle = ghostty_vt::StatusReport { state, kind: None, progress: None, id: id_of_root, app, title, message };
+    core.take_report(st, id, &idle);
+}
+
 #[tokio::test]
 async fn a_caller_that_names_no_program_calls_for_the_last_to_start_work_there() {
     let (core, root) = test_core();
@@ -140,10 +147,7 @@ async fn a_note_waits_until_a_resume_has_started_the_agent_it_is_for() {
         t.afar.insert("away".into());
         (t.program, t.agent_since, t.resuming_since) = (1, 1, Some(0));
         (t.pid, t.resume) = (Some(42), Some(crate::resume::tests::starting("resume.json")));
-        let (state, id_of_root) = ("idle", String::new());
-        let (app, title, message) = (String::new(), String::new(), String::new());
-        let idle = ghostty_vt::StatusReport { state, kind: None, progress: None, id: id_of_root, app, title, message };
-        core.take_report(&mut st, id, &idle);
+        reports_idle(&core, &mut st, id);
     }
     let typed = || String::from_utf8_lossy(&frames.try_iter().flatten().collect::<Vec<u8>>()).into_owned();
     let (jobs, queue) = mpsc::unbounded_channel();
@@ -218,10 +222,7 @@ async fn a_note_stops_where_its_resumed_agent_ends() {
     {
         let mut st = core.lock();
         st.afar_notes.insert(id, vec![(grant, "a child exited".into())]);
-        let (state, id_of_root) = ("idle", String::new());
-        let (app, title, message) = (String::new(), String::new(), String::new());
-        let idle = ghostty_vt::StatusReport { state, kind: None, progress: None, id: id_of_root, app, title, message };
-        core.take_report(&mut st, id, &idle);
+        reports_idle(&core, &mut st, id);
         st.reg.terminals.get_mut(&id).unwrap().pid = Some(42);
     }
     let (jobs, queue) = mpsc::unbounded_channel();
@@ -260,10 +261,7 @@ async fn a_note_for_the_lost_agent_does_not_hold_up_the_next_ones() {
     };
     {
         let mut st = core.lock();
-        let (state, id_of_root) = ("idle", String::new());
-        let (app, title, message) = (String::new(), String::new(), String::new());
-        let idle = ghostty_vt::StatusReport { state, kind: None, progress: None, id: id_of_root, app, title, message };
-        core.take_report(&mut st, id, &idle);
+        reports_idle(&core, &mut st, id);
         let t = st.reg.terminals.get_mut(&id).unwrap();
         (t.pid, t.program_started_ms) = (Some(42), Some(now_ms()));
         t.afar_programs.insert("away".into(), 1);
@@ -286,5 +284,62 @@ async fn a_note_for_the_lost_agent_does_not_hold_up_the_next_ones() {
     delivering.abort();
     let _ = delivering.await;
     drop((core, jobs));
+    remove_root(&root);
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_a_loss_cuts_off_is_not_said_to_be_typed_and_a_note_waits_for_the_resumed_agent() {
+    let (core, root) = test_core();
+    let (id, frames) = fake_terminal(&core);
+    let input = || frames.try_iter().filter(|frame| frame[0] == proto::INPUT).collect::<Vec<_>>();
+    let runs = || {
+        let mut st = core.lock();
+        let t = st.reg.terminals.get_mut(&id).unwrap();
+        (t.pid, t.holder, t.reason) = (Some(42), Some("fake".into()), None);
+        reports_idle(&core, &mut st, id);
+    };
+    let lose = || {
+        let killed = proto::Exit { code: None, signal: None };
+        core.record_finish(&mut core.lock(), id, killed, "holder_lost");
+    };
+    {
+        let mut st = core.lock();
+        let t = st.reg.terminals.get_mut(&id).unwrap();
+        (t.keep, t.created_ms) = (true, 0);
+        t.afar.insert("away".into());
+    }
+    let sending = {
+        let core = core.clone();
+        tokio::spawn(async move {
+            let how = Typing { force: false, only_if: None, enter: true, caller: None, grant: None };
+            core.send(id, "text", how).await.map(drop)
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(input().len(), 1, "its paste");
+    lose();
+    assert_eq!(sending.await.unwrap().err().map(|e| e.kind), Some("unavailable".into()));
+
+    let grant = Grant { machine: "away".into(), program: 0 };
+    core.lock().afar_notes.insert(id, vec![(grant, "a child exited".into())]);
+    runs();
+    let (jobs, queue) = mpsc::unbounded_channel();
+    jobs.send(crate::notes::Job::Notes(id)).ok().unwrap();
+    let delivering = tokio::spawn(core.clone().run_jobs(queue));
+    while input().is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    lose();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(input().is_empty(), "nothing runs there");
+    resumed_just_now(&core, id);
+    runs();
+    tokio::time::sleep(Duration::from_secs(90)).await;
+    let typed = input();
+    assert_eq!(typed.len(), 2, "the note again, then Enter: {typed:?}");
+    assert!(String::from_utf8_lossy(&typed[0]).contains("a child exited"));
+    delivering.abort();
+    let _ = delivering.await;
+    drop(core);
     remove_root(&root);
 }

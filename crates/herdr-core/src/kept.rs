@@ -49,7 +49,7 @@ impl Terminal {
                 late.then_some(false)
             }
             Launched::Since(_) => Some(true),
-            Launched::Ended => Some(false),
+            Launched::Ended => self.check_program().is_ok().then_some(false),
         }
     }
 
@@ -70,8 +70,8 @@ impl Terminal {
         true
     }
 
-    /// Fails unless the agent that ran as `program` runs now: `dropped` once it is gone, `unavailable` while its
-    /// resume is starting.
+    /// Fails unless the agent that ran as `program` runs now: `dropped` once it is gone, `unavailable` while a
+    /// recovery may still bring it back.
     pub(crate) fn check_agent(&self, state: &Path, now: u64, program: u64) -> Result<(), RpcError> {
         match self.still_runs(state, now, program) {
             Some(true) => Ok(()),
@@ -310,6 +310,13 @@ mod tests {
             let left = [launch.clone(), launch.replace(".json", ".claim")].map(|name| state.join(name).exists());
             assert_eq!(left, [false, false], "its launch is removed");
             let t = st.reg.terminals.get_mut(&id).unwrap();
+            let until_recovery = match (own, settled) {
+                (true, true) => None,
+                (true, false) => Some("unavailable"),
+                (false, _) => Some("dropped"),
+            };
+            let refused = t.check_agent(&state, 0, 0).err().map(|e| e.kind);
+            assert_eq!(refused.as_deref(), until_recovery, "started {started}, settled {settled}");
             t.start_next_program(true);
             t.resume = Some(crate::resume::tests::starting(&launch));
             crate::resume::tests::taken(&state, &launch, 0, false);
