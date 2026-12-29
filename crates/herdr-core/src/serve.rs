@@ -6,6 +6,7 @@ use crate::runtime::Core;
 use crate::wire::Conn;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
+use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -17,6 +18,9 @@ const MAX_HEAD: usize = 16 << 10;
 /// A connection that has not sent its whole head by then is closed.
 const HEAD_DEADLINE: Duration = Duration::from_secs(10);
 const RESPONSE_DEADLINE: Duration = Duration::from_secs(60);
+const PLAIN_TEXT: &str = "text/plain; charset=utf-8";
+/// How much of a file with an unlisted extension is read to tell text from a download.
+const TEXT_SAMPLE: u64 = 8 << 10;
 /// How often a watch reads the files its site has served. Polling needs no watcher of each platform's own.
 const WATCH_EVERY: Duration = Duration::from_millis(200);
 /// A folder still changing after this long answers anyway, so a file written without end still reloads.
@@ -538,9 +542,15 @@ async fn answer(mut stream: TcpStream, root: Arc<Root>) {
             let found = tokio::task::spawn_blocking(move || {
                 let reached = match find(&site, &segments) {
                     Found::Folder(_) if !slash => return Some(None),
-                    Found::File(file, path) | Found::Folder(Some((file, path))) => {
-                        let kind = content_type(&path);
-                        file_state(path, &file).map(|state| (file, kind, state))
+                    Found::File(mut file, path) | Found::Folder(Some((mut file, path))) => {
+                        let listed = listed_type(&path);
+                        file_state(path, &file).and_then(|state| {
+                            let kind = match listed {
+                                Some(kind) => kind,
+                                None => unlisted_type(&read_start(&mut file).ok()?, state.1),
+                            };
+                            Some((file, kind, state))
+                        })
                     }
                     Found::Folder(None) | Found::Missing => None,
                 };
@@ -620,14 +630,14 @@ fn header(status: u16, kind: &str, length: u64, extra: &[(&str, &str)]) -> Strin
     out
 }
 
-fn content_type(file: &Path) -> &'static str {
+fn listed_type(file: &Path) -> Option<&'static str> {
     let ext = file.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
-    match ext.as_str() {
+    Some(match ext.as_str() {
         "html" | "htm" => "text/html; charset=utf-8",
         "css" => "text/css; charset=utf-8",
         "js" | "mjs" => "text/javascript; charset=utf-8",
         "json" | "map" => "application/json",
-        "txt" | "md" | "markdown" => "text/plain; charset=utf-8",
+        "txt" | "md" | "markdown" => PLAIN_TEXT,
         "csv" => "text/csv; charset=utf-8",
         "xml" => "application/xml",
         "svg" => "image/svg+xml",
@@ -636,6 +646,7 @@ fn content_type(file: &Path) -> &'static str {
         "gif" => "image/gif",
         "webp" => "image/webp",
         "avif" => "image/avif",
+        "heic" => "image/heic",
         "ico" => "image/x-icon",
         "wasm" => "application/wasm",
         "pdf" => "application/pdf",
@@ -644,11 +655,30 @@ fn content_type(file: &Path) -> &'static str {
         "ttf" => "font/ttf",
         "otf" => "font/otf",
         "mp4" => "video/mp4",
+        "mov" => "video/quicktime",
         "webm" => "video/webm",
         "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
         "wav" => "audio/wav",
-        _ => "application/octet-stream",
-    }
+        _ => return None,
+    })
+}
+
+/// Reads up to `TEXT_SAMPLE` bytes and rewinds, so the whole file can still be sent.
+fn read_start(file: &mut File) -> std::io::Result<Vec<u8>> {
+    let mut start = Vec::new();
+    file.by_ref().take(TEXT_SAMPLE).read_to_end(&mut start)?;
+    file.rewind()?;
+    Ok(start)
+}
+
+/// Never a type a browser runs, whatever the content: only plain text or a download.
+fn unlisted_type(start: &[u8], len: u64) -> &'static str {
+    let utf8 = match std::str::from_utf8(start) {
+        Ok(_) => true,
+        Err(e) => e.error_len().is_none() && (start.len() as u64) < len,
+    };
+    if utf8 && !start.contains(&0) { PLAIN_TEXT } else { "application/octet-stream" }
 }
 
 #[cfg(test)]
@@ -682,9 +712,35 @@ mod tests {
     }
 
     #[test]
-    fn markdown_is_sent_as_text_in_either_extension() {
-        for name in ["notes.md", "notes.markdown", "NOTES.MARKDOWN"] {
-            assert_eq!(content_type(Path::new(name)), "text/plain; charset=utf-8", "{name}");
+    fn a_listed_extension_decides_the_type_in_either_case() {
+        for (name, kind) in [
+            ("notes.md", "text/plain; charset=utf-8"),
+            ("NOTES.MARKDOWN", "text/plain; charset=utf-8"),
+            ("clip.mov", "video/quicktime"),
+            ("IMG_1.HEIC", "image/heic"),
+            ("memo.m4a", "audio/mp4"),
+        ] {
+            assert_eq!(listed_type(Path::new(name)), Some(kind), "{name}");
+        }
+        for name in ["main.rs", "Makefile", ".gitignore", "page.xhtml"] {
+            assert_eq!(listed_type(Path::new(name)), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn an_unlisted_file_is_text_only_when_its_start_is_utf8_without_a_nul() {
+        for (start, len, text, why) in [
+            (&b""[..], 0, true, "empty"),
+            ("fn main() {} // \u{e9}".as_bytes(), 18, true, "utf-8"),
+            (b"<script>alert(1)</script>", 25, true, "markup is only text"),
+            (b"caf\xc3", 9000, true, "a character cut by the end of the read"),
+            (b"caf\xc3", 4, false, "a character cut by the end of the file"),
+            (b"caf\xe9 noir", 9000, false, "latin-1"),
+            (b"a\0b", 3, false, "a NUL"),
+            (b"\xff\xfeh\0i\0", 6, false, "utf-16"),
+        ] {
+            let kind = if text { "text/plain; charset=utf-8" } else { "application/octet-stream" };
+            assert_eq!(unlisted_type(start, len), kind, "{why}");
         }
     }
 
