@@ -651,6 +651,7 @@ const CALLS_BACK: &[&str] = &["terminal.send", "terminal.get", "terminal.read", 
 
 /// A call or a note from a machine we dialed. It reaches only terminals here
 /// that started work there: adding a machine gives it no say over the rest.
+/// Its callers stay `<its id>/t3`: an id outlives the name it goes by here.
 async fn from_machine(core: Arc<Core>, m: Machine, line: Arc<Line>, message: Value) {
     let method = message["method"].as_str().unwrap_or_default();
     if method == folders::OWNER_ALIVE {
@@ -687,7 +688,7 @@ async fn from_machine(core: Arc<Core>, m: Machine, line: Arc<Line>, message: Val
         Some(id) => {
             params["terminal"] = crate::terminals::address(id).into();
             if let Some(caller) = params["caller"].as_str() {
-                params["caller"] = format!("{}/{caller}", m.name).into();
+                params["caller"] = format!("{}/{caller}", m.id).into();
             }
             let call = crate::api::Call { core: &core, conn: None, plain: None };
             if method == "terminal.send"

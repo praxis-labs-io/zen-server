@@ -84,8 +84,17 @@ impl Messages {
 
     /// Takes every message: the sender of the latest that a wait begun at `begun` answers for.
     pub fn take_any(&mut self, begun: Instant) -> Option<Option<String>> {
-        let latest = self.0.iter().rposition(|m| m.read_after.is_none_or(|r| begun <= r))?;
+        let latest = self.latest(begun)?;
         Some(std::mem::take(&mut self.0).swap_remove(latest).from)
+    }
+
+    /// Whether `take_any` would take one.
+    pub fn any(&self, begun: Instant) -> bool {
+        self.latest(begun).is_some()
+    }
+
+    fn latest(&self, begun: Instant) -> Option<usize> {
+        self.0.iter().rposition(|m| m.read_after.is_none_or(|r| begun <= r))
     }
 }
 

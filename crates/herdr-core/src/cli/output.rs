@@ -163,15 +163,19 @@ pub(super) fn short(t: &Value) -> Value {
     Value::Object(out)
 }
 
-pub(super) fn describe_wait(r: &Value) -> String {
+pub(super) fn describe_wait(r: &Value, on_children: bool) -> String {
     let t = r["terminal"].as_str().unwrap_or("?");
-    let mut lines: Vec<String> = r["children"].as_array().into_iter().flatten().map(describe_wait).collect();
+    let mut lines: Vec<String> =
+        r["children"].as_array().into_iter().flatten().map(|c| describe_wait(c, false)).collect();
     if r["reason"] == "message" || !r["from"].is_null() {
         lines.insert(0, format!("a message from {} (already in your input)", r["from"].as_str().unwrap_or("a person")));
         // A wait on one terminal, cut short: say where that one stands.
         if r["ended"] == false && lines.len() == 1 {
             let word = r["status"].as_str().unwrap_or("no status");
-            lines.push(format!("{t} still running: {word}, turn {} (wait again to keep waiting)", r["turn"]));
+            lines.push(match on_children {
+                true => "wait again for the children still working".into(),
+                false => format!("{t} still running: {word}, turn {} (wait again to keep waiting)", r["turn"]),
+            });
         }
     }
     if r["reason"] == "children" && lines.is_empty() {

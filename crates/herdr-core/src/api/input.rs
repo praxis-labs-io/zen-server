@@ -179,7 +179,7 @@ fn delivered(core: &Core, p: &SendParams, id: u32, sent: &crate::input::Sent) {
         let mut st = core.lock();
         let from = p.caller.as_deref().and_then(|c| match crate::terminals::parse_id(c) {
             Some(id) => Some(crate::terminals::address(id)),
-            None => c.contains('/').then(|| crate::remote::peer_named(&st, c)),
+            None => c.contains('/').then(|| crate::remote::as_listed(&st, c)),
         });
         let waiter = crate::terminals::address(id);
         let waiting = st.waiting.keys().any(|(caller, _)| *caller == waiter);
