@@ -19,6 +19,8 @@ const EXIT_DRAIN: Duration = Duration::from_millis(200);
 const BACKLOG_BYTES: usize = 8 << 20;
 
 struct Term {
+    /// Tells apart programs that had the same terminal ID.
+    serial: u64,
     pid: u32,
     pty: Arc<Pty>,
     /// Input goes through its own thread: a program that stops reading blocks only itself.
@@ -72,9 +74,16 @@ struct State {
     terms: HashMap<u32, Term>,
     core: Option<Core>,
     generation: u64,
+    last_serial: u64,
     previous: &'static str,
     core_left: Instant,
     restarts: Vec<Instant>,
+}
+
+impl State {
+    fn term(&mut self, id: u32, serial: u64) -> Option<&mut Term> {
+        self.terms.get_mut(&id).filter(|t| t.serial == serial)
+    }
 }
 
 struct Holder {
@@ -110,6 +119,7 @@ pub fn run(socket: std::path::PathBuf) -> io::Result<()> {
             terms: HashMap::new(),
             core: None,
             generation: 0,
+            last_serial: 0,
             previous: "none",
             core_left: Instant::now(),
             restarts: Vec::new(),
@@ -378,9 +388,12 @@ impl Holder {
                         }
                     }
                 });
+                st.last_serial += 1;
+                let serial = st.last_serial;
                 st.terms.insert(
                     id,
                     Term {
+                        serial,
                         pid,
                         input,
                         pty: Arc::new(pty),
@@ -395,8 +408,8 @@ impl Holder {
                     },
                 );
                 let (holder, waiter) = (self.clone(), self.clone());
-                std::thread::spawn(move || holder.pump(id, reader));
-                std::thread::spawn(move || waiter.reap(id, child));
+                std::thread::spawn(move || holder.pump(id, serial, reader));
+                std::thread::spawn(move || waiter.reap(id, serial, child));
                 proto::json_frame(proto::SPAWNED, id, &proto::Spawned { pid })
             }
         };
@@ -404,7 +417,8 @@ impl Holder {
     }
 
     /// Always reads, core or not, so programs never stall on a full PTY.
-    fn pump(&self, id: u32, mut reader: impl Read) {
+    /// A descendant can print after the exit was sent: only the recovery tail keeps that.
+    fn pump(&self, id: u32, serial: u64, mut reader: impl Read) {
         platform::prioritize_output_thread();
         let mut buf = vec![0u8; 64 * 1024];
         loop {
@@ -415,32 +429,35 @@ impl Holder {
                 Err(_) => break, // EIO: every slave side closed
             };
             let mut st = self.lock();
-            let Some(t) = st.terms.get_mut(&id) else { break };
+            let Some(t) = st.term(id, serial) else { break };
             t.tail.extend(&buf[..n]);
             let excess = t.tail.len().saturating_sub(TAIL_BYTES);
             t.tail.drain(..excess);
             t.raw_offset += excess as u64;
+            if t.exit.is_some() {
+                continue;
+            }
             self.to_core(&mut st, &proto::frame(proto::OUTPUT, id, &buf[..n]));
             // A core that falls behind slows its programs, as a PTY nobody reads would.
             let Some(backlog) = st.core.as_ref().map(|c| c.backlog.clone()).filter(|b| b.over(BACKLOG_BYTES)) else {
                 continue;
             };
-            st.terms.get_mut(&id).expect("just found").drains_since = None;
+            st.term(id, serial).expect("just found").drains_since = None;
             drop(st);
             backlog.wait(BACKLOG_BYTES, Duration::MAX);
-            if let Some(t) = self.lock().terms.get_mut(&id) {
+            if let Some(t) = self.lock().term(id, serial) {
                 t.drains_since = Some(Instant::now());
             }
             self.changed.notify_all();
         }
-        if let Some(t) = self.lock().terms.get_mut(&id) {
+        if let Some(t) = self.lock().term(id, serial) {
             t.reader_done = true;
         }
         self.changed.notify_all();
     }
 
     /// The exit code comes from here, after the last output has been forwarded.
-    fn reap(self: &Arc<Self>, id: u32, mut child: Process) {
+    fn reap(self: &Arc<Self>, id: u32, serial: u64, mut child: Process) {
         let (code, signal) = match platform::wait(&mut child) {
             Ok(ended) => ended,
             Err(e) => {
@@ -457,7 +474,7 @@ impl Holder {
         ));
         let exited = Instant::now();
         let mut st = self.lock();
-        while let Some(t) = st.terms.get(&id).filter(|t| !t.reader_done) {
+        while let Some(t) = st.term(id, serial).filter(|t| !t.reader_done) {
             // Its output goes first: time a slow core holds the reader back doesn't count.
             let Some(since) = t.drains_since else {
                 st = self.changed.wait(st).unwrap_or_else(|p| p.into_inner());
@@ -470,7 +487,7 @@ impl Holder {
             }
             st = self.changed.wait_timeout(st, left).unwrap_or_else(|p| p.into_inner()).0;
         }
-        if let Some(t) = st.terms.get_mut(&id) {
+        if let Some(t) = st.term(id, serial) {
             t.exit = Some(exit);
             self.to_core(&mut st, &proto::json_frame(proto::EXITED, id, &exit));
         }
