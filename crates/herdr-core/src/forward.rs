@@ -287,7 +287,7 @@ fn pid_in(said: &str) -> Option<u32> {
 /// A shared login with no prompt: keys or an agent. It outlives this ssh, as one from `machine login` does.
 fn open_login(paths: &Paths, to: Reach) -> Result<(), RpcError> {
     let mut cmd = crate::machines::ssh(paths, to.target, &["BatchMode=yes", "ConnectTimeout=10", "ControlPersist=600"]);
-    cmd.arg(to.target).arg("exit");
+    cmd.arg(to.target).arg("exit 0");
     let (status, err) = run_ssh(paths, &mut cmd, SSH_DEADLINE)
         .map_err(|e| crate::machines::unreachable(to, &format!("cannot run ssh: {e}")))?;
     if status.success() {
