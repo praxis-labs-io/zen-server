@@ -380,7 +380,7 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             }
             p.caller = Some(caller());
             let r = call("terminal.wait", to(&p))?;
-            let human = describe_wait(&r);
+            let human = describe_wait(&r, p.children.is_some());
             Out { json: r, human }
         }
         Cmd::Send(mut p) => {
@@ -400,7 +400,7 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
                 format!("pasted at turn {} ({status}); no Enter pressed", r["turn"])
             };
             if !r["wait"].is_null() {
-                human = format!("{human}\n{}", describe_wait(&r["wait"]));
+                human = format!("{human}\n{}", describe_wait(&r["wait"], false));
             }
             Out { json: r, human }
         }

@@ -209,6 +209,10 @@ pub(super) async fn wait_children_everywhere(
     merge_sides(core, parent, mode, listen.then_some(begun), sides).await
 }
 
+/// How long a message waits for machines about to answer: what one reported counts as seen there, so a reply
+/// dropped on its way is lost.
+const ANSWERS_GRACE: Duration = Duration::from_millis(500);
+
 #[derive(PartialEq)]
 enum Side {
     Here,
@@ -226,6 +230,7 @@ async fn merge_sides(
 ) -> Result<WaitResult, RpcError> {
     let take = |begun| core.lock().messages.get_mut(&parent)?.take_any(begun);
     let mut listening = None;
+    let mut grace: Option<tokio::time::Instant> = None;
     let mut merged: Option<WaitResult> = None;
     loop {
         let message = async {
@@ -234,8 +239,8 @@ async fn merge_sides(
                 let changed = core.changed.notified();
                 tokio::pin!(changed);
                 changed.as_mut().enable();
-                if let Some(from) = take(begun) {
-                    return from;
+                if core.lock().messages.get(&parent).is_some_and(|m| m.any(begun)) {
+                    return;
                 }
                 changed.await;
             }
@@ -243,7 +248,13 @@ async fn merge_sides(
         let side = tokio::select! {
             biased;
             side = sides.join_next() => side,
-            from = message => {
+            () = message, if grace.is_none() => {
+                grace = Some(tokio::time::Instant::now() + ANSWERS_GRACE);
+                continue;
+            }
+            () = tokio::time::sleep_until(grace.unwrap_or_else(tokio::time::Instant::now)), if grace.is_some() => {
+                grace = None;
+                let Some(from) = listening.and_then(take) else { continue };
                 let so_far = merged.expect("the local side answered");
                 return Ok(WaitResult { ended: false, reason: "message".into(), from, ..so_far });
             }
@@ -430,21 +441,48 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    #[tokio::test]
-    async fn a_message_and_the_last_sides_answer_at_once_come_together() {
-        let (core, root) = crate::runtime::tests::test_core();
-        let child = |ended| WaitResult {
+    fn side_answer(ended: bool) -> Result<WaitResult, RpcError> {
+        let result = |reason: &str, children| WaitResult {
             terminal: "t2".into(),
             ended,
-            reason: "status".into(),
+            reason: reason.into(),
             status: None,
             turn: 0,
             exit_code: None,
             signal: None,
             ended_by_user: None,
-            children: Vec::new(),
+            children,
             from: None,
         };
+        let child = result(if ended { "status" } else { "running" }, Vec::new());
+        Ok(result(if ended { "children" } else { "timeout" }, vec![child]))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_message_waits_for_a_reply_on_its_way_but_not_for_a_working_machine() {
+        let (core, root) = crate::runtime::tests::test_core();
+        let begun = std::time::Instant::now();
+        for (reply_in, reason, children) in [(ANSWERS_GRACE / 2, "children", 2), (ANSWERS_GRACE * 100, "message", 1)] {
+            let mut sides = tokio::task::JoinSet::new();
+            sides.spawn(async { (Side::Here, side_answer(true)) });
+            sides.spawn(async move {
+                tokio::time::sleep(reply_in).await;
+                (Side::Afar, side_answer(true))
+            });
+            core.lock().messages.entry(1).or_default().arrive(Some("t3".into()), begun, true);
+            let started = tokio::time::Instant::now();
+            let r = merge_sides(&core, 1, "all", Some(begun), sides).await.unwrap();
+            assert_eq!((r.reason.as_str(), r.from.as_deref(), r.children.len()), (reason, Some("t3"), children));
+            assert_eq!(r.ended, reason == "children");
+            assert!(started.elapsed() < ANSWERS_GRACE * 2);
+        }
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn a_message_and_the_last_sides_answer_at_once_come_together() {
+        let (core, root) = crate::runtime::tests::test_core();
         let begun = std::time::Instant::now();
         let earlier = begun.checked_sub(Duration::from_secs(1)).unwrap();
         for (ended, arrived, reason, from) in [
@@ -455,9 +493,7 @@ mod tests {
         ] {
             let mut sides = tokio::task::JoinSet::new();
             for (side, ended) in [(Side::Here, true), (Side::Afar, ended)] {
-                let reason = if ended { "children" } else { "timeout" }.into();
-                let answer = WaitResult { reason, children: vec![child(ended)], ..child(ended) };
-                sides.spawn(async move { (side, Ok(answer)) });
+                sides.spawn(async move { (side, side_answer(ended)) });
             }
             tokio::task::yield_now().await;
             core.lock().messages.entry(1).or_default().arrive(Some("t3".into()), arrived, true);

@@ -105,8 +105,12 @@ fn a_message_that_ends_a_wait_on_all_hides_no_childs_end_from_the_next() {
     let f = family();
     f.message("sent before the child ended");
     f.assert_message(&f.wait_all("5"));
-    touch(&f.s, "go");
-    let r = f.wait_all("5");
+    let r = std::thread::scope(|scope| {
+        let wait = scope.spawn(|| f.wait_all("5"));
+        std::thread::sleep(SETTLED);
+        touch(&f.s, "go");
+        wait.join().unwrap()
+    });
     assert_eq!((&r["reason"], &r["ended"], &r["from"]), (&json!("children"), &json!(true), &Value::Null), "{r}");
     assert_eq!((&r["children"][0]["terminal"], &r["children"][0]["status"]), (&json!(f.child), &json!("idle")), "{r}");
     touch(&f.s, "rest");
@@ -114,6 +118,18 @@ fn a_message_that_ends_a_wait_on_all_hides_no_childs_end_from_the_next() {
     std::thread::sleep(SETTLED * 2);
     let screen = text(&f.s, &f.parent);
     assert!(!screen.contains("stopped"), "the wait already told it: {screen}");
+}
+
+#[test]
+fn a_kept_message_comes_with_the_end_of_a_remote_child_that_was_already_done() {
+    let f = family();
+    touch(&f.s, "go");
+    wait_until("the child rests", || get(&f.s, &f.child)["status"]["state"] == "idle");
+    f.message("sent as it finished");
+    let r = f.wait_all("5");
+    assert_eq!((&r["reason"], &r["ended"], &r["from"]), (&json!("children"), &json!(true), &json!(f.sender)), "{r}");
+    assert!(r["children"].as_array().unwrap().iter().any(|k| k["terminal"] == f.child.as_str()), "{r}");
+    assert_eq!(f.wait_all("5")["from"], Value::Null, "the message answered one wait");
 }
 
 #[test]
