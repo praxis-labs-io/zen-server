@@ -491,6 +491,16 @@ fn a_resumed_agent_still_hears_from_its_children_on_another_machine() {
         let sent = call_parent(&rohan, &child, "still-here");
         assert!(sent.status.success(), "{}", String::from_utf8_lossy(&sent.stderr));
         wait_until("the child's message", || text(s, &t).contains("still-here"));
+        if direct {
+            continue;
+        }
+        let settled = || f.reg_record(&t)["resuming_since"].is_null();
+        wait_until_for("the resume counts as working", std::time::Duration::from_secs(20), settled);
+        f.holder_loss(&t);
+        wait_until("resumed a second time", || text(s, &t).contains("RESUME_REARMED"));
+        let sent = call_parent(&rohan, &child, "here-again");
+        assert!(sent.status.success(), "{}", String::from_utf8_lossy(&sent.stderr));
+        wait_until("the child's message after a second loss", || text(s, &t).contains("here-again"));
     }
 }
 

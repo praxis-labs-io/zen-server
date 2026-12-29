@@ -312,10 +312,10 @@ pub(crate) mod tests {
         Resume { launch: Some(name.into()), ..state() }
     }
 
-    /// A resume from launch `name` that got a report: from this process, or another one.
-    pub(crate) fn reported(name: &str, own: bool) -> Resume {
+    /// A resume from launch `name` that got a report: from this process, or from one gone since.
+    pub(crate) fn reported(name: &str, gone: bool) -> Resume {
         let ProcessState::Alive(this) = platform::resume_process(std::process::id()) else { panic!("this one runs") };
-        let owner = Identity { start: if own { this.identity.start } else { 0 }, ..this.identity };
+        let owner = Identity { start: if gone { 0 } else { this.identity.start }, ..this.identity };
         let (argv, ancestors) = (vec!["example".into()], Vec::new());
         let record = Record { owner, ancestors, argv, reported_cwd: None, owner_cwd: None, gone_since: None };
         let mut resume = starting(name);
@@ -352,6 +352,26 @@ pub(crate) mod tests {
             t.settle_resume(&dir, shell_took + ran + 500);
             assert_eq!(t.check_agent(&dir, 0, 0).is_ok(), stays, "the shell it left after {ran} ms");
             assert!(t.check_agent(&dir, 0, 1).is_ok(), "what is for the current program");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_resume_whose_program_ended_is_undecided_until_that_program_would_not_be_started_again() {
+        let dir = crate::test_tmp().join(format!("hc-resume-{}", platform::random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut reg = crate::terminals::Registry::default();
+        let new = crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() };
+        let id = reg.create(new, 0).unwrap();
+        let t = reg.terminals.get_mut(&id).unwrap();
+        (t.program, t.agent_since, t.resuming_since) = (1, 1, Some(0));
+        t.resume = Some(reported("resume", true));
+        taken(&dir, "resume", 0, true);
+        let owner = t.resume.as_ref().unwrap().owners().next().unwrap();
+        for (now, decided) in [(4_000, false), (5_999, false), (6_000, true)] {
+            t.resume.as_mut().unwrap().check_exit(owner, true, now);
+            assert_eq!(t.settle_resume(&dir, now), decided, "after {now} ms");
+            assert!(t.check_agent(&dir, now, 0).is_err(), "nothing for it reaches the shell it left");
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
