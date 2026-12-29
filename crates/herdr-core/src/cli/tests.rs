@@ -121,20 +121,25 @@ fn a_command_line_becomes_the_api_request() {
 #[test]
 fn a_wait_prints_what_happened() {
     let one = |reason: &str| json!({"terminal": "t1", "ended": reason != "timeout", "reason": reason, "status": "working", "turn": 2, "exit_code": 42, "children": []});
-    assert!(describe_wait(&one("timeout")).starts_with("t1 still running: working"));
-    assert!(describe_wait(&one("exit")).starts_with("t1 exited (exit 42"));
+    assert!(describe_wait(&one("timeout"), false).starts_with("t1 still running: working"));
+    assert!(describe_wait(&one("exit"), false).starts_with("t1 exited (exit 42"));
     let all = json!({"terminal": "t0", "reason": "children", "children": [one("exit")]});
-    assert!(describe_wait(&all).starts_with("t1 exited"));
+    assert!(describe_wait(&all, true).starts_with("t1 exited"));
     let none = json!({"terminal": "t0", "reason": "children", "children": []});
-    assert_eq!(describe_wait(&none), "no children are working");
+    assert_eq!(describe_wait(&none, true), "no children are working");
     let message = json!({"terminal": "t0", "reason": "message", "from": "t2", "children": []});
-    assert!(describe_wait(&message).contains("t2"), "{}", describe_wait(&message));
+    assert!(describe_wait(&message, true).contains("t2"), "{}", describe_wait(&message, true));
     let mut interrupted = one("message");
     interrupted["ended"] = false.into();
     interrupted["from"] = "t1".into();
     assert_eq!(
-        describe_wait(&interrupted),
+        describe_wait(&interrupted, false),
         "a message from t1 (already in your input)\nt1 still running: working, turn 2 (wait again to keep waiting)"
+    );
+    let cut_short = json!({"terminal": "t0", "ended": false, "reason": "message", "from": "t2", "children": []});
+    assert_eq!(
+        describe_wait(&cut_short, true),
+        "a message from t2 (already in your input)\nwait again for the children still working"
     );
 }
 

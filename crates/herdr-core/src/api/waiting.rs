@@ -164,13 +164,14 @@ pub(super) fn children_of(core: &Core, p: &WaitParams) -> Result<(Option<u32>, S
 
 /// Children here and on every machine the parent started work on, waited on
 /// together: `any` ends with the first news anywhere, `all` once none is
-/// working anywhere. A machine that can't be reached is left out.
+/// working anywhere, or with a message to the parent. A machine that can't be reached is left out.
 pub(super) async fn wait_children_everywhere(
     core: &Arc<Core>,
     p: &WaitParams,
     mode: &str,
     timeout: Duration,
 ) -> Result<WaitResult, RpcError> {
+    let begun = std::time::Instant::now();
     let (parent, address) = children_of(core, p)?;
     if mode == "all" {
         let st = core.lock();
@@ -185,6 +186,7 @@ pub(super) async fn wait_children_everywhere(
     let Some(parent) = parent.filter(|_| !afar.is_empty()) else {
         return wait_children(core, p, mode, timeout, false).await;
     };
+    let listen = p.caller.as_deref() == Some(address.as_str());
     let mut sides = tokio::task::JoinSet::new();
     let local = WaitParams {
         terminal: p.terminal.clone(),
@@ -196,7 +198,7 @@ pub(super) async fn wait_children_everywhere(
         caller: p.caller.clone(),
     };
     let (c, m) = (core.clone(), mode.to_string());
-    sides.spawn(async move { wait_children(&c, &local, &m, timeout, true).await });
+    sides.spawn(async move { (Side::Here, wait_children(&c, &local, &m, timeout, true).await) });
     for machine in afar {
         let params = json!({
             "terminal": format!("{}/{}", core.info.id, crate::terminals::address(parent)),
@@ -206,16 +208,71 @@ pub(super) async fn wait_children_everywhere(
         });
         let c = core.clone();
         sides.spawn(async move {
-            let r = crate::remote::forward(&c, &machine, "terminal.wait", params).await?;
-            serde_json::from_value::<WaitResult>(r).map_err(|e| RpcError::internal(e.to_string()))
+            let r = crate::remote::forward(&c, &machine, "terminal.wait", params).await;
+            (Side::Afar, r.and_then(|r| serde_json::from_value(r).map_err(|e| RpcError::internal(e.to_string()))))
         });
     }
+    merge_sides(core, parent, mode, listen.then_some(begun), sides).await
+}
+
+/// How long a message waits for machines about to answer: what one reported counts as seen there, so a reply
+/// dropped on its way is lost.
+const ANSWERS_GRACE: Duration = Duration::from_millis(500);
+
+#[derive(PartialEq)]
+enum Side {
+    Here,
+    Afar,
+}
+
+/// One answer from every side's. `listen`: when the parent's own wait began. In `all` its messages are the local
+/// side's until that answers, then this one's, so each has one listener.
+async fn merge_sides(
+    core: &Core,
+    parent: u32,
+    mode: &str,
+    listen: Option<std::time::Instant>,
+    mut sides: tokio::task::JoinSet<(Side, Result<WaitResult, RpcError>)>,
+) -> Result<WaitResult, RpcError> {
+    let take = |begun| core.lock().messages.get_mut(&parent)?.take_any(begun);
+    let mut listening = None;
+    let mut grace: Option<tokio::time::Instant> = None;
     let mut merged: Option<WaitResult> = None;
-    while let Some(side) = sides.join_next().await {
-        let Ok(Ok(r)) = side else { continue };
+    loop {
+        let message = async {
+            let Some(begun) = listening else { return std::future::pending().await };
+            loop {
+                let changed = core.changed.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                if core.lock().messages.get(&parent).is_some_and(|m| m.any(begun)) {
+                    return;
+                }
+                changed.await;
+            }
+        };
+        let side = tokio::select! {
+            biased;
+            side = sides.join_next() => side,
+            () = message, if grace.is_none() => {
+                grace = Some(tokio::time::Instant::now() + ANSWERS_GRACE);
+                continue;
+            }
+            () = tokio::time::sleep_until(grace.unwrap_or_else(tokio::time::Instant::now)), if grace.is_some() => {
+                grace = None;
+                let Some(from) = listening.and_then(take) else { continue };
+                let so_far = merged.expect("the local side answered");
+                return Ok(WaitResult { ended: false, reason: "message".into(), from, ..so_far });
+            }
+        };
+        let Some(side) = side else { break };
+        let Ok((side, Ok(r))) = side else { continue };
         // News or a message anywhere ends `any` (dropping the others cancels them there).
         if r.reason == "message" || (mode == "any" && r.ended && !r.children.is_empty()) {
             return Ok(WaitResult { terminal: crate::terminals::address(parent), ..r });
+        }
+        if side == Side::Here && mode == "all" {
+            listening = listen;
         }
         merged = Some(match merged {
             None => WaitResult { terminal: crate::terminals::address(parent), ..r },
@@ -228,7 +285,14 @@ pub(super) async fn wait_children_everywhere(
             }
         });
     }
-    merged.ok_or_else(|| RpcError::new("unavailable", "no answer from any machine", ""))
+    let mut merged = merged.ok_or_else(|| RpcError::new("unavailable", "no answer from any machine", ""))?;
+    if let Some(from) = listening.and_then(take) {
+        if !merged.ended || merged.children.is_empty() {
+            merged.reason = "message".into();
+        }
+        merged.from = from;
+    }
+    Ok(merged)
 }
 
 /// Decided from the children's current facts, again on every change:
@@ -237,7 +301,8 @@ pub(super) async fn wait_children_everywhere(
 /// (for the parent itself: news it hasn't seen, even from before the wait), or
 /// a message typed into the waiting parent (it sits in its queue until this
 /// call ends); idle children are waited on too.
-/// `others`: children on other machines count too, so none here is no answer.
+/// `others`: children on other machines count too, so none here is no answer,
+/// and once `all` here are done a message is left for the wait on every machine.
 pub(super) async fn wait_children(
     core: &Arc<Core>,
     p: &WaitParams,
@@ -305,7 +370,10 @@ pub(super) async fn wait_children(
         changed.as_mut().enable();
         let (kids, message) = {
             let mut st = core.lock();
-            (kids_of(&st), parent.filter(|_| listen).and_then(|id| st.messages.get_mut(&id)?.take_any(begun)))
+            let kids = kids_of(&st);
+            let ours = listen && (any || !others || kids.iter().any(busy));
+            let message = parent.filter(|_| ours).and_then(|id| st.messages.get_mut(&id)?.take_any(begun));
+            (kids, message)
         };
         let ready: Option<Vec<&Terminal>> = match any {
             true => {
@@ -375,6 +443,93 @@ mod tests {
             assert!(matches!(jobs.try_recv(), Ok(crate::notes::Job::Notes(1))), "{params}");
             while jobs.try_recv().is_ok() {}
         }
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn side_answer(ended: bool) -> Result<WaitResult, RpcError> {
+        let result = |reason: &str, children| WaitResult {
+            terminal: "t2".into(),
+            ended,
+            reason: reason.into(),
+            status: None,
+            turn: 0,
+            exit_code: None,
+            signal: None,
+            ended_by_user: None,
+            children,
+            from: None,
+        };
+        let child = result(if ended { "status" } else { "running" }, Vec::new());
+        Ok(result(if ended { "children" } else { "timeout" }, vec![child]))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_message_waits_for_a_reply_on_its_way_but_not_for_a_working_machine() {
+        let (core, root) = crate::runtime::tests::test_core();
+        let begun = std::time::Instant::now();
+        for (reply_in, reason, children) in [(ANSWERS_GRACE / 2, "children", 2), (ANSWERS_GRACE * 100, "message", 1)] {
+            let mut sides = tokio::task::JoinSet::new();
+            sides.spawn(async { (Side::Here, side_answer(true)) });
+            sides.spawn(async move {
+                tokio::time::sleep(reply_in).await;
+                (Side::Afar, side_answer(true))
+            });
+            core.lock().messages.entry(1).or_default().arrive(Some("t3".into()), begun, true);
+            let started = tokio::time::Instant::now();
+            let r = merge_sides(&core, 1, "all", Some(begun), sides).await.unwrap();
+            assert_eq!((r.reason.as_str(), r.from.as_deref(), r.children.len()), (reason, Some("t3"), children));
+            assert_eq!(r.ended, reason == "children");
+            assert!(started.elapsed() < ANSWERS_GRACE * 2);
+        }
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn a_message_and_the_last_sides_answer_at_once_come_together() {
+        let (core, root) = crate::runtime::tests::test_core();
+        let begun = std::time::Instant::now();
+        let earlier = begun.checked_sub(Duration::from_secs(1)).unwrap();
+        for (ended, arrived, reason, from) in [
+            (true, begun, "children", Some("t3")),
+            (false, begun, "message", Some("t3")),
+            (true, earlier, "children", None),
+            (false, earlier, "timeout", None),
+        ] {
+            let mut sides = tokio::task::JoinSet::new();
+            for (side, ended) in [(Side::Here, true), (Side::Afar, ended)] {
+                sides.spawn(async move { (side, side_answer(ended)) });
+            }
+            tokio::task::yield_now().await;
+            core.lock().messages.entry(1).or_default().arrive(Some("t3".into()), arrived, true);
+            let r = merge_sides(&core, 1, "all", Some(begun), sides).await.unwrap();
+            assert_eq!((r.ended, r.reason.as_str(), r.from.as_deref()), (ended, reason, from));
+            assert_eq!((r.terminal.as_str(), r.children.len()), ("t1", 2));
+            let left = core.lock().messages.get_mut(&1).unwrap().take_any(earlier);
+            assert_eq!(left.is_some(), from.is_none(), "taken once, and only by a wait open when it arrived");
+        }
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn a_wait_refused_for_an_unreachable_child_leaves_the_message_for_the_next() {
+        let (core, root) = crate::runtime::tests::test_core();
+        for parent in [None, Some("t1".to_string())] {
+            let new = NewTerminal { argv: vec!["x".into()], parent, ..Default::default() };
+            core.lock().reg.create(new, now_ms()).unwrap();
+        }
+        let reach = |lost: bool| core.lock().reg.terminals.get_mut(&2).unwrap().unreachable = lost;
+        let call = Call { core: &core, conn: None, plain: None };
+        let all = || dispatch(&call, "terminal.wait", json!({"children": "all", "caller": "t1", "timeout": 0}));
+        core.lock().messages.entry(1).or_default().arrive(Some("t3".into()), std::time::Instant::now(), false);
+        reach(true);
+        assert_eq!(all().await.unwrap_err().kind, "unavailable");
+        reach(false);
+        let r = all().await.unwrap();
+        assert_eq!((&r["reason"], &r["from"]), (&json!("message"), &json!("t3")), "{r}");
+        assert_eq!(all().await.unwrap()["reason"], "timeout", "the message answered one wait");
         drop(core);
         let _ = std::fs::remove_dir_all(root);
     }
