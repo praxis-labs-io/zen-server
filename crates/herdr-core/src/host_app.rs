@@ -1,6 +1,6 @@
-//! The Mac app that carries this server as its login item (ZenTerm.app), when the build names one.
+//! The host app that carries this server (`ZenTerm.app` on macOS, desktop install on Linux), when the build names one.
 
-use crate::brand::{HOST_APP, HOST_INTEGRATION};
+use crate::brand::{HOST_APP, HOST_CONFIG, HOST_INTEGRATION};
 use crate::rpc::RpcError;
 use std::path::{Path, PathBuf};
 
@@ -56,13 +56,29 @@ fn app(exe: &Path) -> Option<&Path> {
     exe.ancestors().nth(Path::new(&item).components().count())
 }
 
+fn linux_app_dir<'a>(host_app: &str, host_config: &'a str) -> Option<&'a str> {
+    if host_app.is_empty() {
+        return None;
+    }
+    host_config.split('/').next().filter(|dir| !dir.is_empty())
+}
+
+fn linux_prefix() -> String {
+    std::env::var("HC_LINUX_PREFIX").unwrap_or_else(|_| "/usr".into())
+}
+
 /// sh that sets `$p` to the server a pipe to `session` runs there: on PATH,
 /// else in ~/.local/bin, else inside the host app or its dev build in
-/// /Applications or ~/Applications. `$HC_APPLICATIONS` replaces /Applications (tests).
+/// /Applications or ~/Applications, or in a Linux desktop install.
+/// `$HC_APPLICATIONS` replaces /Applications and `$HC_LINUX_PREFIX` replaces /usr (tests).
 pub fn lookup(session: Option<&str>) -> String {
     let name = crate::brand::EXECUTABLE;
     let applications = std::env::var("HC_APPLICATIONS").unwrap_or_else(|_| "/Applications".into());
-    format!("p=$(command -v {name}) || p=$HOME/.local/bin/{name}; {}", in_apps(&applications, &apps(HOST_APP, session)))
+    let usr = linux_prefix();
+    format!(
+        "p=$(command -v {name}) || p=$HOME/.local/bin/{name}; {}",
+        in_apps(&applications, &apps(HOST_APP, session), &usr, linux_app_dir(HOST_APP, HOST_CONFIG), name)
+    )
 }
 
 /// The session the host app's dev build `<name> Dev.app` serves, as the app names it.
@@ -79,15 +95,21 @@ fn apps(app: &str, session: Option<&str>) -> Vec<String> {
     }
 }
 
-fn in_apps(applications: &str, apps: &[String]) -> String {
-    if apps.is_empty() {
-        return String::new();
-    }
+fn in_apps(applications: &str, apps: &[String], usr: &str, linux_dir: Option<&str>, name: &str) -> String {
     let item = login_item();
-    let places: Vec<String> = apps
+    let mut places: Vec<String> = apps
         .iter()
         .flat_map(|app| [format!("\"{applications}/{app}/{item}\""), format!("\"$HOME/Applications/{app}/{item}\"")])
         .collect();
+    if let Some(dir) = linux_dir {
+        places.push(format!("\"{usr}/bin/{name}\""));
+        places.push(format!("\"{usr}/lib/{dir}/{name}\""));
+        places.push(format!("\"${{XDG_DATA_HOME:-$HOME/.local/share}}/{dir}/{name}\""));
+        places.push(format!("\"$HOME/.local/share/{dir}/{name}\""));
+    }
+    if places.is_empty() {
+        return String::new();
+    }
     format!("[ -x \"$p\" ] || for a in {}; do [ -x \"$a\" ] && p=$a && break; done; ", places.join(" "))
 }
 
@@ -95,16 +117,32 @@ fn in_apps(applications: &str, apps: &[String]) -> String {
 const NOT_APP: i32 = 41;
 
 /// sh that prints the server and exits 0 when the pipe to `session` there runs
-/// one inside the host app or its dev build, and exits NOT_APP when it runs
-/// another; None when the build names no host app.
+/// one inside the host app, its dev build, or a Linux desktop install, and exits
+/// NOT_APP when it runs another; None when the build names no host app.
 pub fn serves_from_app(session: Option<&str>) -> Option<String> {
     (!HOST_APP.is_empty()).then(|| {
-        format!(
-            "sh -c '{}case \"$p\" in */\"{}\") echo \"$p\"; exit 0;; esac; exit {NOT_APP}'",
-            lookup(session),
-            login_item()
+        serves_from_app_in(
+            &lookup(session),
+            &login_item(),
+            &linux_prefix(),
+            linux_app_dir(HOST_APP, HOST_CONFIG),
+            crate::brand::EXECUTABLE,
         )
     })
+}
+
+fn serves_from_app_in(lookup: &str, item: &str, usr: &str, linux_dir: Option<&str>, name: &str) -> String {
+    let mut patterns = vec![format!("*/\"{item}\"")];
+    if let Some(dir) = linux_dir {
+        patterns.push(format!("\"{usr}/bin/{name}\""));
+        if usr == "/usr" {
+            patterns.push(format!("\"/bin/{name}\""));
+        }
+        patterns.push(format!("\"{usr}/lib/{dir}/{name}\""));
+        patterns.push(format!("\"${{XDG_DATA_HOME:-$HOME/.local/share}}/{dir}/{name}\""));
+        patterns.push(format!("\"$HOME/.local/share/{dir}/{name}\""));
+    }
+    format!("sh -c '{lookup}case \"$p\" in {}) echo \"$p\"; exit 0;; esac; exit {NOT_APP}'", patterns.join("|"))
 }
 
 /// Ok when `exit`, from `serves_from_app()` on `target`, says its server is in no app.
@@ -115,8 +153,9 @@ pub fn not_app(target: &str, exit: Option<i32>, served: &str, why: &str) -> Resu
     match exit {
         Some(NOT_APP) => Ok(()),
         Some(0) => {
-            let app = Path::new(served.strip_suffix(&format!("/{}", login_item())).unwrap_or(served))
-                .file_name()
+            let app = served
+                .strip_suffix(&format!("/{}", login_item()))
+                .and_then(|parent| Path::new(parent).file_name())
                 .and_then(|name| name.to_str()?.strip_suffix(".app"))
                 .unwrap_or(app);
             Err(RpcError::new(
@@ -175,12 +214,41 @@ mod tests {
             format!("\"/Applications/{item}\" \"$HOME/Applications/{item}\"")
         };
         let (app, dev) = (place("ZenTerm.app"), place("ZenTerm Dev.app"));
-        let found = in_apps("/Applications", &apps("ZenTerm.app", Some("dev-app")));
+        let found = in_apps("/Applications", &apps("ZenTerm.app", Some("dev-app")), "/usr", None, "zenterm-server");
         assert!(found.contains(&format!("{dev} {app}")), "{found}");
         for session in [None, Some("work")] {
-            let found = in_apps("/Applications", &apps("ZenTerm.app", session));
+            let found = in_apps("/Applications", &apps("ZenTerm.app", session), "/usr", None, "zenterm-server");
             assert!(found.contains(&format!("{app} {dev}")), "{session:?}: {found}");
         }
-        assert_eq!(in_apps("/Applications", &apps("", Some("dev-app"))), "");
+        assert_eq!(in_apps("/Applications", &apps("", Some("dev-app")), "/usr", None, "herdr-core"), "");
+    }
+
+    #[test]
+    fn linux_desktop_paths_are_searched_and_recognized_as_app_managed() {
+        assert_eq!(linux_app_dir("ZenTerm.app", "zen-term/config"), Some("zen-term"));
+        assert_eq!(linux_app_dir("", "zen-term/config"), None);
+        assert_eq!(linux_app_dir("ZenTerm.app", ""), None);
+
+        let found = in_apps("/Applications", &apps("ZenTerm.app", None), "/usr", Some("zen-term"), "zenterm-server");
+        for expected in [
+            "\"/usr/bin/zenterm-server\"",
+            "\"/usr/lib/zen-term/zenterm-server\"",
+            "\"${XDG_DATA_HOME:-$HOME/.local/share}/zen-term/zenterm-server\"",
+            "\"$HOME/.local/share/zen-term/zenterm-server\"",
+        ] {
+            assert!(found.contains(expected), "{expected} missing from {found}");
+        }
+
+        let check =
+            serves_from_app_in("p=/usr/bin/zenterm-server; ", "item", "/usr", Some("zen-term"), "zenterm-server");
+        for expected in [
+            "\"/usr/bin/zenterm-server\"",
+            "\"/bin/zenterm-server\"",
+            "\"/usr/lib/zen-term/zenterm-server\"",
+            "\"${XDG_DATA_HOME:-$HOME/.local/share}/zen-term/zenterm-server\"",
+            "\"$HOME/.local/share/zen-term/zenterm-server\"",
+        ] {
+            assert!(check.contains(expected), "{expected} missing from {check}");
+        }
     }
 }

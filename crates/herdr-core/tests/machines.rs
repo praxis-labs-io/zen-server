@@ -919,3 +919,75 @@ fn a_mac_whose_app_check_does_not_answer_cleanly_is_never_installed_to() {
         assert!(std::fs::read_dir(app.root.join(".local/bin")).is_err(), "exit {code}: nothing installed on update");
     }
 }
+
+#[test]
+fn a_linux_desktop_whose_server_is_app_managed_is_reached_there_and_never_replaced() {
+    use herdr_core::brand::{EXECUTABLE, HOST_APP, HOST_CONFIG};
+    let linux_dir = HOST_CONFIG.split('/').next().unwrap_or("");
+    let install_fake_uname = |host: &Session| {
+        let fakebin = host.root.join("fakebin");
+        std::fs::create_dir_all(&fakebin).unwrap();
+        let uname = fakebin.join("uname");
+        std::fs::write(&uname, format!("#!/bin/sh\necho \"Linux {}\"\n", std::env::consts::ARCH)).unwrap();
+        std::fs::set_permissions(&uname, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    };
+
+    let mut share_host = Session::new();
+    share_host.bin = share_host.root.join("bin/herdr-core");
+    install_fake_uname(&share_host);
+    let share_exe = share_host
+        .root
+        .join(".local/share")
+        .join(if linux_dir.is_empty() { "zen-term" } else { linux_dir })
+        .join(EXECUTABLE);
+    std::fs::create_dir_all(share_exe.parent().unwrap()).unwrap();
+    std::fs::copy(BIN, &share_exe).unwrap();
+
+    let mut s = Session::new();
+    s.env.push(fake_ssh(&s, &[("linux-share", &share_host)]));
+    if HOST_APP.is_empty() || linux_dir.is_empty() {
+        let (_, missing) = s.err(&["--json", "machine", "add", "linux-share"]);
+        assert_eq!(missing["error"]["kind"], "hc_missing", "a build with no host app looks in none: {missing}");
+        return;
+    }
+
+    let app = HOST_APP.trim_end_matches(".app");
+    s.json(&["machine", "add", "linux-share", "--install"]);
+    assert!(
+        std::fs::read_dir(share_host.root.join(".local/bin")).is_err(),
+        "add --install wrote nothing to ~/.local/bin"
+    );
+    let (_, refused) = s.err(&["--json", "machine", "update", "linux-share"]);
+    assert_eq!(refused["error"]["kind"], "app_managed", "{refused}");
+    assert_eq!(refused["error"]["hint"], format!("update {app} on linux-share; it updates its own server"));
+    assert!(std::fs::read_dir(share_host.root.join(".local/bin")).is_err(), "update wrote nothing to ~/.local/bin");
+
+    for (label, rel, on_path) in [
+        ("linux-usr-bin", format!("usr/bin/{EXECUTABLE}"), true),
+        ("linux-usr-lib", format!("usr/lib/{linux_dir}/{EXECUTABLE}"), false),
+    ] {
+        let mut host = Session::new();
+        let exe = host.root.join(&rel);
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::copy(BIN, &exe).unwrap();
+        host.bin = if on_path { exe } else { host.root.join("bin/herdr-core") };
+        install_fake_uname(&host);
+
+        let mut client = Session::new();
+        client.env.push(("HC_LINUX_PREFIX".into(), host.root.join("usr").display().to_string()));
+        client.env.push(fake_ssh(&client, &[(label, &host)]));
+        client.json(&["machine", "add", label]);
+        assert!(std::fs::read_dir(host.root.join(".local/bin")).is_err(), "{label}: add wrote nothing");
+        let (_, refused) = client.err(&["--json", "machine", "update", label]);
+        assert_eq!(refused["error"]["kind"], "app_managed", "{label}: {refused}");
+        assert_eq!(refused["error"]["hint"], format!("update {app} on {label}; it updates its own server"));
+        assert!(std::fs::read_dir(host.root.join(".local/bin")).is_err(), "{label}: update wrote nothing");
+    }
+
+    if cfg!(target_os = "linux") {
+        let local = share_host.root.join(".local/bin").join(EXECUTABLE);
+        std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+        std::fs::copy(BIN, &local).unwrap();
+        s.json(&["machine", "update", "linux-share"]);
+    }
+}

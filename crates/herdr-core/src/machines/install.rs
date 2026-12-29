@@ -98,7 +98,7 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
             "nothing was changed there",
         ));
     }
-    if there.starts_with("macos ")
+    if (there.starts_with("macos ") || there.starts_with("linux "))
         && let Some(check) = crate::host_app::serves_from_app(session)
     {
         let out = run_raw(paths, to, &check, b"")?;

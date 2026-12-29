@@ -61,9 +61,15 @@ impl Session {
         }
         // Sends don't wait for fake agents to settle unless a test asks.
         let applications = ("HC_APPLICATIONS".into(), root.join("no-applications").display().to_string());
+        let linux_prefix = ("HC_LINUX_PREFIX".into(), root.join("no-usr").display().to_string());
         Session {
             root,
-            env: vec![("HC_SETTLE_MS".into(), "0".into()), ("HC_BLOCK_SETTLE_MS".into(), "300".into()), applications],
+            env: vec![
+                ("HC_SETTLE_MS".into(), "0".into()),
+                ("HC_BLOCK_SETTLE_MS".into(), "300".into()),
+                applications,
+                linux_prefix,
+            ],
             bin: BIN.into(),
         }
     }
