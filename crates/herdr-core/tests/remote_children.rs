@@ -623,3 +623,97 @@ fn a_child_on_another_machine_its_parent_kills_does_not_answer_a_children_wait_a
     let r = as_parent(&["--json", "wait", "--children", "any", "--timeout", "0.2"]);
     assert_eq!(r["reason"], "timeout", "nor to a later wait: {r}");
 }
+
+/// Dials fail once it returns: a message can only come over the lines open before a rename.
+fn one_parent_on_two_machines(state: &str) -> (Session, Session, Session, String) {
+    let (rohan, desk, mut s) = (Session::new(), Session::new(), Session::new());
+    s.env.push(fake_ssh(&s, &[("rohan", &rohan), ("desk", &desk)]));
+    s.env.extend([("HC_QUIET_MS", "0"), ("HC_STARTED_MS", "100")].map(|(k, v)| (k.into(), v.into())));
+    let parent = run(&s, &["sh", "-c", &script(&s, &format!("r state={state}; cat"))]);
+    wait_until("the parent reports", || get(&s, &parent)["reported"] == true);
+    for machine in ["rohan", "desk"] {
+        s.json(&["machine", "add", machine]);
+        let child = script(&s, "r state=working; cat");
+        let run = ["--json", "run", "--bg", "--no-notify", "--on", machine, "sh", "-c", &child];
+        let out = s.cmd().env("HC_TERMINAL_ID", &parent).args(run).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+    touch(&s, "down");
+    (rohan, desk, s, parent)
+}
+
+fn pass_rohans_name_to_desk(s: &Session) {
+    s.json(&["machine", "rename", "rohan", "office"]);
+    s.json(&["machine", "rename", "desk", "rohan"]);
+}
+
+fn call_from_t1(machine: &Session, id: u64, method: &str, params: Value) -> Value {
+    let mut params = params;
+    params["caller"] = "t1".into();
+    machine.connect().call(id, method, params)
+}
+
+#[test]
+fn a_message_after_a_rename_names_its_machine_as_it_is_called_now() {
+    let (rohan, desk, s, parent) = one_parent_on_two_machines("working");
+    let parent_there = get(&rohan, "t1")["parent"].as_str().unwrap().to_string();
+    let send = |from: &Session, text: &str| {
+        call_from_t1(from, 1, "terminal.send", json!({"terminal": parent_there, "text": text}))
+    };
+    let arrived = |text: &str| wait_until(text, || self::text(&s, &parent).contains(text));
+    assert!(send(&rohan, "before")["error"].is_null());
+    arrived("<hc from=\"rohan/t1\">before</hc>");
+
+    pass_rohans_name_to_desk(&s);
+    assert!(send(&rohan, "after")["error"].is_null());
+    arrived("<hc from=\"office/t1\">after</hc>");
+    assert!(send(&desk, "reused")["error"].is_null());
+    arrived("<hc from=\"rohan/t1\">reused</hc>");
+    assert!(text(&s, &parent).contains("<hc from=\"rohan/t1\">before</hc>"), "a delivered message stays as it was");
+    let waited = s.connect().call(1, "terminal.wait", json!({"children": "any", "caller": parent, "timeout": 5}));
+    assert_eq!((&waited["result"]["reason"], &waited["result"]["from"]), (&json!("message"), &json!("rohan/t1")));
+
+    s.json(&["send", "office/t1", "to-office"]);
+    s.json(&["send", "rohan/t1", "to-desk"]);
+    wait_until("both replies", || text(&rohan, "t1").contains("to-office") && text(&desk, "t1").contains("to-desk"));
+    assert!(!text(&rohan, "t1").contains("to-desk") && !text(&desk, "t1").contains("to-office"));
+
+    let other = run(&s, &["sleep", "100"]);
+    let not_a_parent = parent_there.replace(&format!("/{parent}"), &format!("/{other}"));
+    let refused = call_from_t1(&rohan, 1, "terminal.send", json!({"terminal": not_a_parent, "text": "x"}));
+    assert_eq!(refused["error"]["data"]["kind"], "denied", "{refused}");
+    s.json(&["machine", "rm", "office"]);
+    let refused = send(&rohan, "removed");
+    assert!(!refused["error"].is_null(), "{refused}");
+    assert!(send(&desk, "still-added")["error"].is_null());
+    arrived("<hc from=\"rohan/t1\">still-added</hc>");
+    assert!(!text(&s, &parent).contains("removed"));
+}
+
+#[test]
+fn a_message_held_by_a_draft_during_a_rename_names_its_machine_as_it_is_called_now() {
+    let (rohan, _desk, s, parent) = one_parent_on_two_machines("idle");
+    let parent_there = get(&rohan, "t1")["parent"].as_str().unwrap().to_string();
+    let mut person = framed::Viewer::attach(&s, &parent, 80, 24, json!({}));
+    person.typed(b"draft");
+    let mut there = framed::Framed::open(&rohan);
+    let held = json!({"terminal": parent_there, "caller": "t1", "text": "held"});
+    let send = json!({"jsonrpc": "2.0", "id": "held", "method": "terminal.send", "params": held});
+    there.send(0, herdr_core::wire::DATA, send.to_string().as_bytes());
+    let passed = there.call("terminal.get", json!({"terminal": parent_there}));
+    assert!(passed["error"].is_null() && there.stash.is_empty(), "the send before it is still held: {passed}");
+    pass_rohans_name_to_desk(&s);
+    person.typed(b"\r");
+    wait_until("the held message", || text(&s, &parent).contains("<hc from=\"office/t1\">held</hc>"));
+}
+
+#[test]
+fn a_wait_after_a_rename_still_waits_for_the_turn_the_caller_started() {
+    let (rohan, _desk, s, _parent) = one_parent_on_two_machines("idle");
+    let parent_there = get(&rohan, "t1")["parent"].as_str().unwrap().to_string();
+    let sent = call_from_t1(&rohan, 1, "terminal.send", json!({"terminal": parent_there, "text": "go"}));
+    assert_eq!(sent["result"]["started"], false, "{sent}");
+    pass_rohans_name_to_desk(&s);
+    let waited = call_from_t1(&rohan, 1, "terminal.wait", json!({"terminal": parent_there, "timeout": 0.5}));
+    assert_eq!(waited["result"]["reason"], "timeout", "{waited}");
+}
