@@ -34,7 +34,7 @@ mod run;
 mod viewers;
 #[cfg(test)]
 use mirror::mirror_event;
-pub use mirror::rename_mirror;
+pub use mirror::{Mirror, rename_mirror};
 use mirror::{mirror_events, mirror_replace};
 use orphans::deliver_orphan_notices;
 pub use orphans::{forget_orphan_notices, orphaned, orphaned_afar, parent_afar_runs, send_orphan_notices};
@@ -371,8 +371,8 @@ pub fn keep_up(core: &Arc<Core>, id: String) {
 
 pub fn forget(core: &Core, st: &mut State, id: &str) {
     forget_orphan_notices(core, st, id);
-    for (address, record) in st.mirrors.remove(id).unwrap_or_default() {
-        core.deliver(st, "removed", &address, json!({}), &record, Some(&record));
+    for (address, mirror::Mirrored { shown, .. }) in st.mirrors.remove(id).unwrap_or_default() {
+        core.deliver(st, "removed", &address, json!({}), &shown, Some(&shown));
     }
     if let Some(LineState::Connected(line)) = st.lines.remove(id) {
         line.close();

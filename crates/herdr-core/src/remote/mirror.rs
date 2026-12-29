@@ -1,49 +1,74 @@
 //! A machine's terminals as this core last saw them, kept from its event stream.
 
-use super::route::{localize_in, map_addresses};
+use super::route::localize_in;
 use super::{Line, lock};
 use crate::machines::Machine;
 use crate::runtime::{Core, State};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+#[cfg(test)]
+mod tests;
+
+/// A terminal on another machine, as that machine sent it and as it shows here.
+#[derive(Clone)]
+pub struct Mirrored {
+    sent: Value,
+    pub shown: Value,
+}
+
+/// A machine's terminals by their address here.
+pub type Mirror = BTreeMap<String, Mirrored>;
+
+/// Only a bare ID: a machine name before it could claim another machine's terminal or this core's.
+fn own_address(machine: &str, id: &Value) -> Option<String> {
+    let id = id.as_str().filter(|id| crate::terminals::parse_id(id).is_some())?;
+    Some(format!("{machine}/{id}"))
+}
+
+/// `sent` as shown here, under its address here.
+fn mirrored(core: &Core, st: &State, machine: &str, sent: Value) -> Option<(String, Mirrored)> {
+    let address = own_address(machine, &sent["address"])?;
+    let shown = localize_in(core, st, machine, &[], sent.clone());
+    Some((address, Mirrored { sent, shown }))
+}
 
 /// A machine's terminals now (after a connect, or after it says we missed
 /// some): subscribers here hear what appeared, changed or went.
 pub(super) fn mirror_replace(core: &Core, m: &Machine, terminals: Vec<Value>) {
     let mut st = core.lock();
     let Some(name) = st.machines.iter().find(|current| current.id == m.id).map(|m| m.name.clone()) else { return };
-    let fresh: std::collections::BTreeMap<String, Value> = terminals
-        .into_iter()
-        .map(|t| localize_in(core, &st, &name, &[], t))
-        .map(|t| (t["address"].as_str().unwrap_or_default().to_string(), t))
-        .collect();
-    let old = st.mirrors.remove(&m.id).unwrap_or_default();
-    for (address, record) in old.iter().filter(|(a, _)| !fresh.contains_key(*a)) {
-        core.deliver(&mut st, "removed", address, json!({}), record, Some(record));
-    }
-    for (address, record) in fresh.iter().filter(|(a, r)| old.get(*a) != Some(*r)) {
-        core.deliver(&mut st, "created", address, record.clone(), record, None);
-    }
-    st.mirrors.insert(m.id.clone(), fresh);
+    let fresh: Mirror = terminals.into_iter().filter_map(|t| mirrored(core, &st, &name, t)).collect();
+    let old = st.mirrors.insert(m.id.clone(), fresh.clone()).unwrap_or_default();
+    deliver_changes(core, &mut st, &old, &fresh);
 }
 
-pub fn rename_mirror(core: &Core, st: &mut State, id: &str, old: &str, new: &str) {
-    let Some(records) = st.mirrors.remove(id) else { return };
-    let mut renamed = std::collections::BTreeMap::new();
-    for record in records.values() {
-        let mut record = record.clone();
-        map_addresses(&mut record, &|s| match s.split_once('/') {
-            Some((prefix, rest)) if prefix == old => format!("{new}/{rest}"),
-            _ => s.to_owned(),
-        });
-        let address = record["address"].as_str().unwrap_or_default().to_owned();
-        renamed.insert(address, record);
+/// Tells subscribers what went, then what appeared or shows differently.
+fn deliver_changes(core: &Core, st: &mut State, old: &Mirror, new: &Mirror) {
+    for (address, Mirrored { shown, .. }) in old.iter().filter(|(a, _)| !new.contains_key(*a)) {
+        core.deliver(st, "removed", address, json!({}), shown, Some(shown));
     }
-    st.mirrors.insert(id.to_owned(), renamed.clone());
-    for (address, record) in records {
-        core.deliver(st, "removed", &address, json!({}), &record, Some(&record));
+    for (address, Mirrored { shown, .. }) in new {
+        let was = old.get(address).map(|was| &was.shown);
+        if was != Some(shown) {
+            core.deliver(st, "created", address, shown.clone(), shown, was);
+        }
     }
-    for (address, record) in renamed {
-        core.deliver(st, "created", &address, record.clone(), &record, None);
+}
+
+/// Shows every mirrored record by the names machines go by now, after `id` was renamed.
+pub fn rename_mirror(core: &Core, st: &mut State, id: &str) {
+    let names: Vec<(String, String)> = st.machines.iter().map(|m| (m.id.clone(), m.name.clone())).collect();
+    let mut changes = Vec::new();
+    for (machine, name) in names {
+        let Some(old) = st.mirrors.remove(&machine) else { continue };
+        let new: Mirror = old.values().filter_map(|r| mirrored(core, st, &name, r.sent.clone())).collect();
+        st.mirrors.insert(machine.clone(), new.clone());
+        changes.push((machine != id, old, new));
+    }
+    changes.sort_by_key(|(other, ..)| *other);
+    for (_, old, new) in &changes {
+        deliver_changes(core, st, old, new);
     }
 }
 
@@ -72,35 +97,39 @@ pub(super) fn mirror_events(core: &Core, m: &Machine, line: &Line, payload: &[u8
 pub(super) fn mirror_event(core: &Core, m: &Machine, p: Value) {
     let mut st = core.lock();
     let Some(name) = st.machines.iter().find(|current| current.id == m.id).map(|m| m.name.clone()) else { return };
-    let p = localize_in(core, &st, &name, &[], p);
-    let (kind, address, data) =
-        (p["type"].as_str().unwrap_or_default(), p["terminal"].as_str().unwrap_or_default(), p["data"].clone());
+    let kind = p["type"].as_str().unwrap_or_default();
     if kind == "doc" {
         // Only this machine, not docs it in turn watches on a third core.
         if p.get("machine").is_none() {
-            let doc = data["name"].as_str().unwrap_or_default().to_string();
-            core.doc_event(&mut st, &doc, data, Some(&name));
+            let doc = p["data"]["name"].as_str().unwrap_or_default();
+            core.doc_event(&mut st, doc, p["data"].clone(), Some(&name));
         }
         return;
     }
-    let mirror = st.mirrors.entry(m.id.clone()).or_default();
-    let (record, was) = match kind {
-        "created" | "restarted" => {
-            mirror.insert(address.into(), data.clone());
-            (data.clone(), None)
-        }
-        "removed" => match mirror.remove(address) {
-            Some(record) => (record.clone(), Some(record)),
-            None => return,
-        },
-        _ => {
-            let Some(record) = mirror.get_mut(address) else { return };
-            let was = record.clone();
-            apply(record, kind, &data);
-            (record.clone(), Some(was))
+    let Some(address) = own_address(&name, &p["terminal"]) else { return };
+    if matches!(kind, "created" | "restarted") && p["data"]["address"] != p["terminal"] {
+        return;
+    }
+    let was = st.mirrors.get(&m.id).and_then(|mirror| mirror.get(&address)).cloned();
+    let sent = match (kind, &was) {
+        ("created" | "restarted", _) => p["data"].clone(),
+        (_, None) => return,
+        (_, Some(was)) => {
+            let mut sent = was.sent.clone();
+            apply(&mut sent, kind, &p["data"]);
+            sent
         }
     };
-    core.deliver(&mut st, kind, address, data, &record, was.as_ref());
+    let Some((address, record)) = mirrored(core, &st, &name, sent) else { return };
+    let mirror = st.mirrors.entry(m.id.clone()).or_default();
+    if kind == "removed" {
+        mirror.remove(&address);
+    } else {
+        mirror.insert(address.clone(), record.clone());
+    }
+    let was = was.filter(|_| !matches!(kind, "created" | "restarted")).map(|was| was.shown);
+    let data = localize_in(core, &st, &name, &[], p["data"].clone());
+    core.deliver(&mut st, kind, &address, data, &record.shown, was.as_ref());
 }
 
 /// An event's change, applied to a terminal record (see schema/README.md).

@@ -121,7 +121,7 @@ pub fn localize(core: &Core, name: &str, aliases: &[&str], v: Value) -> Value {
     localize_in(core, &core.lock(), name, aliases, v)
 }
 
-pub(super) fn map_addresses(v: &mut Value, map: &dyn Fn(&str) -> String) {
+fn map_addresses(v: &mut Value, map: &dyn Fn(&str) -> String) {
     match v {
         Value::Object(o) => {
             for (k, v) in o.iter_mut() {

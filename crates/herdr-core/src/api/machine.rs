@@ -120,7 +120,7 @@ pub(super) async fn machine_rename(
     let id = st.machines[i].id.clone();
     st.machines[i].name = p.new_name.clone();
     if p.new_name != p.machine {
-        crate::remote::rename_mirror(core, &mut st, &id, &p.machine, &p.new_name);
+        crate::remote::rename_mirror(core, &mut st, &id);
         let entry = crate::remote::view(&st, &st.machines[i]);
         core.machine_event(&mut st, &entry);
     }

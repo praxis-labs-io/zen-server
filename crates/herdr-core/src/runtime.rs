@@ -129,7 +129,7 @@ pub struct State {
     pub disconnected: HashMap<String, PathBuf>,
     /// Each connected machine's terminals as seen from here, kept current by
     /// its events: machine id -> address (`rohan/t7`) -> record.
-    pub mirrors: HashMap<String, std::collections::BTreeMap<String, serde_json::Value>>,
+    pub mirrors: HashMap<String, crate::remote::Mirror>,
     /// Puts arriving in pieces from other cores, by transfer handle.
     pub puts: HashMap<String, crate::put::Transfer>,
 }

@@ -128,7 +128,7 @@ impl Core {
             return Vec::new();
         }
         let here = st.reg.terminals.values().map(|t| record(st, t));
-        let afar = st.mirrors.values().filter(|_| !filter.here_only).flat_map(|m| m.values().cloned());
+        let afar = st.mirrors.values().filter(|_| !filter.here_only).flat_map(|m| m.values().map(|r| r.shown.clone()));
         here.chain(afar).filter(|r| filter.matches(r)).collect()
     }
 
