@@ -72,6 +72,12 @@ pub fn prioritize_output_thread() {
 #[cfg(target_os = "linux")]
 mod linux_login;
 #[cfg(target_os = "linux")]
+mod linux_rename;
+#[cfg(target_os = "linux")]
+pub use linux_rename::rename_noreplace;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use linux_rename::tests::refusing;
+#[cfg(target_os = "linux")]
 pub mod systemd;
 
 /// Only a new SSH-started Linux core imports login settings; holders inherit the core.
