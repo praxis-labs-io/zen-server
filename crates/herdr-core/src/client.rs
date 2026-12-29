@@ -146,8 +146,10 @@ fn lock_file(paths: &Paths, name: &str) -> std::io::Result<File> {
     std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(paths.state.join(name))
 }
 
+/// After the clock is set back, how far ahead the lock's time is: a small step keeps a new claim new, and a large one
+/// can't keep a claim that hangs.
 fn age(lock: &File) -> std::io::Result<Duration> {
-    Ok(lock.metadata()?.modified()?.elapsed().unwrap_or(Duration::MAX))
+    Ok(lock.metadata()?.modified()?.elapsed().unwrap_or_else(|ahead| ahead.duration()))
 }
 
 impl StartClaim {
@@ -199,6 +201,11 @@ fn one_process_launches_and_one_more_once_its_claim_is_overdue() {
     lock_file(&paths, "start.lock").unwrap().set_modified(ago(LAUNCH_WAIT * 2)).unwrap();
     let Claim::Ours(StartClaim { held: hung, core }) = take() else { panic!("nobody else starts a core") };
     assert!(matches!(take(), Claim::Launching), "a new claim is not as old as the launch before it");
+
+    hung.set_modified(SystemTime::now() + LAUNCH_WAIT / 2).unwrap();
+    assert!(matches!(take(), Claim::Launching), "a clock set back a little does not make a new claim overdue");
+    hung.set_modified(SystemTime::now() + LAUNCH_WAIT * 2).unwrap();
+    assert!(matches!(take(), Claim::Running(_)), "a clock set back far does not keep a claim that hangs");
 
     hung.set_modified(ago(LAUNCH_WAIT * 2)).unwrap();
     core.set_modified(ago(START_WAIT * 2)).unwrap();
