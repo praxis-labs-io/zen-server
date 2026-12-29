@@ -113,6 +113,12 @@ impl Viewer {
                     self.conn.send(self.channel, wire::CREDIT, &(payload.len() as u32).to_le_bytes());
                 }
             }
+            wire::RESIZE => {
+                let grid = (u16::from_le_bytes([payload[0], payload[1]]), u16::from_le_bytes([payload[2], payload[3]]));
+                if self.screen.size() != grid {
+                    self.screen.resize(grid.0, grid.1);
+                }
+            }
             wire::SIZED_BY => self.sized_by = serde_json::from_slice(&payload).ok(),
             wire::CLOSE => self.closed = Some(serde_json::from_slice(&payload).unwrap_or(Value::Null)),
             _ => {}
