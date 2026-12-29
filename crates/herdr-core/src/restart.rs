@@ -62,7 +62,7 @@ fn replacement_environment(env: BTreeMap<String, String>) -> io::Result<Vec<(OsS
 pub(crate) fn prepare_start(paths: &Paths, environment: BTreeMap<String, String>) -> io::Result<()> {
     let vars = replacement_environment(environment)?;
     paths.create_dirs()?;
-    let Claim::Ours(_claim) = StartClaim::take(paths, false)? else {
+    let Claim::Ours(_claim) = StartClaim::take(paths)? else {
         return Err(io::Error::new(
             io::ErrorKind::WouldBlock,
             "the core is starting or restarting; retry --fresh once it is running",
@@ -187,7 +187,7 @@ pub(crate) fn discard(paths: &Paths) {
 
 /// A connect-only stop can race an active handoff; only an idle session is ours to clean.
 pub(crate) fn discard_if_stopped(paths: &Paths) {
-    match StartClaim::take(paths, false) {
+    match StartClaim::take(paths) {
         Ok(Claim::Ours(_claim)) => discard(paths),
         Ok(Claim::Launching | Claim::Running(_)) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}

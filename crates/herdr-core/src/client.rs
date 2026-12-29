@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 static EXE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
@@ -100,7 +100,7 @@ fn connect_starting(paths: &Paths, explicit: bool) -> Result<Stream, RpcError> {
     let start = Instant::now();
     loop {
         let waited = start.elapsed();
-        let late = match StartClaim::take(paths, waited > LAUNCH_WAIT).map_err(cannot_start)? {
+        let late = match StartClaim::take(paths).map_err(cannot_start)? {
             Claim::Ours(claim) => return claim.launch(paths),
             Claim::Launching => waited > 2 * LAUNCH_WAIT,
             Claim::Running(age) => waited.min(age) > START_WAIT,
@@ -135,8 +135,10 @@ pub(crate) enum Claim {
 }
 
 /// The right to launch this session's core, held by one process at a time. The OS ends it with that process.
+/// start.lock is the launcher's, and its age the launch's. claim.lock is held to decide who launches, and for the whole
+/// launch by a caller that passed over one older than LAUNCH_WAIT, so no one else decides meanwhile.
 pub(crate) struct StartClaim {
-    start: File,
+    held: File,
     core: File,
 }
 
@@ -144,29 +146,34 @@ fn lock_file(paths: &Paths, name: &str) -> std::io::Result<File> {
     std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(paths.state.join(name))
 }
 
+fn age(lock: &File) -> std::io::Result<Duration> {
+    Ok(lock.metadata()?.modified()?.elapsed().unwrap_or(Duration::MAX))
+}
+
 impl StartClaim {
-    /// Never waits. `overdue` is for a caller that waited LAUNCH_WAIT on a process that hangs with the claim: such
-    /// callers pass it over and share a second one.
-    pub(crate) fn take(paths: &Paths, overdue: bool) -> std::io::Result<Claim> {
-        let mut start = lock_file(paths, "start.lock")?;
-        let mut ours = platform::try_lock(&start);
-        if !ours && overdue {
-            start = lock_file(paths, "start-overdue.lock")?;
-            ours = platform::try_lock(&start);
+    /// Never waits.
+    pub(crate) fn take(paths: &Paths) -> std::io::Result<Claim> {
+        let (claim, start) = (lock_file(paths, "claim.lock")?, lock_file(paths, "start.lock")?);
+        if !platform::try_lock(&claim) {
+            return Ok(Claim::Launching);
         }
-        if !ours {
+        let first = platform::try_lock(&start);
+        if !first && age(&start)? <= LAUNCH_WAIT {
             return Ok(Claim::Launching);
         }
         let core = lock_file(paths, "core.lock")?;
         if !platform::try_lock(&core) || connect_existing(paths).is_some() {
-            return Ok(Claim::Running(core.metadata()?.modified()?.elapsed().unwrap_or(Duration::MAX)));
+            return Ok(Claim::Running(age(&core)?));
         }
-        Ok(Claim::Ours(StartClaim { start, core }))
+        if first {
+            start.set_modified(SystemTime::now())?;
+        }
+        Ok(Claim::Ours(StartClaim { held: if first { start } else { claim }, core }))
     }
 
     /// Starts a core with this process's environment. The claim lasts until that core answers or ends.
     pub(crate) fn launch(self, paths: &Paths) -> Result<Stream, RpcError> {
-        let StartClaim { start: _claimed, core } = self;
+        let StartClaim { held: _held, core } = self;
         core.set_len(0).map_err(cannot_start)?;
         drop(core);
         spawn_detached(paths, &["serve"], "core.log").map_err(cannot_start)?;
@@ -187,20 +194,26 @@ fn one_process_launches_and_one_more_once_its_claim_is_overdue() {
     let at = |name: &str| state.join(name);
     let paths = Paths { socket: at("s"), holder_socket: at("h"), config: at("c"), state: state.clone() };
     std::fs::create_dir_all(&state).unwrap();
-    let take = |overdue| StartClaim::take(&paths, overdue).unwrap();
-    let Claim::Ours(StartClaim { start, core }) = take(false) else { panic!("nobody else starts a core") };
-    assert!(matches!(take(false), Claim::Launching));
-    core.set_modified(std::time::SystemTime::now() - START_WAIT * 2).unwrap();
-    assert!(matches!(take(true), Claim::Running(age) if age > START_WAIT), "core.lock still admits one core");
-    core.set_modified(std::time::SystemTime::now()).unwrap();
-    assert!(matches!(take(true), Claim::Running(age) if age < START_WAIT), "a core that just started has time left");
+    let take = || StartClaim::take(&paths).unwrap();
+    let ago = |time| SystemTime::now() - time;
+    lock_file(&paths, "start.lock").unwrap().set_modified(ago(LAUNCH_WAIT * 2)).unwrap();
+    let Claim::Ours(StartClaim { held: hung, core }) = take() else { panic!("nobody else starts a core") };
+    assert!(matches!(take(), Claim::Launching), "a new claim is not as old as the launch before it");
+
+    hung.set_modified(ago(LAUNCH_WAIT * 2)).unwrap();
+    core.set_modified(ago(START_WAIT * 2)).unwrap();
+    assert!(matches!(take(), Claim::Running(age) if age > START_WAIT), "core.lock still admits one core");
+    core.set_modified(ago(Duration::ZERO)).unwrap();
+    assert!(matches!(take(), Claim::Running(age) if age < START_WAIT), "a core that just started has time left");
     drop(core);
-    assert!(matches!(take(false), Claim::Launching));
-    let second = take(true);
-    assert!(matches!(second, Claim::Ours(_)));
-    assert!(matches!(take(true), Claim::Launching), "callers past an overdue claim launch one core too");
-    drop((start, second));
-    assert!(matches!(take(false), Claim::Ours(_)));
+
+    let Claim::Ours(StartClaim { held: second, core }) = take() else { panic!("the first launch hangs") };
+    drop(core);
+    assert!(matches!(take(), Claim::Launching), "one caller at a time passes over a launch that hangs");
+    drop(hung);
+    assert!(matches!(take(), Claim::Launching), "also once the hung process ended");
+    drop(second);
+    assert!(matches!(take(), Claim::Ours(_)));
     std::fs::remove_dir_all(state).unwrap();
 }
 

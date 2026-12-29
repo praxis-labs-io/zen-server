@@ -520,7 +520,7 @@ impl Holder {
                 continue;
             }
             let ms = waited.as_millis();
-            let started = match self.paths.create_dirs().and_then(|()| StartClaim::take(&self.paths, false)) {
+            let started = match self.paths.create_dirs().and_then(|()| StartClaim::take(&self.paths)) {
                 Ok(Claim::Ours(claim)) => {
                     crate::log::line(format_args!("holder: no core for {ms} ms, starting one"));
                     claim.launch(&self.paths).map(drop).map_err(|e| e.message)

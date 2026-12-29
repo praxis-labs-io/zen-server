@@ -440,7 +440,8 @@ paths start at your current folder. Prefer explicit paths for remote work.
   standalone release.
 - When the app, commands and a holder find no core at once, one of them launches
   it with its own environment and the others use that core. If that launch fails,
-  the next one tries. A command waits at most 40 s for a launcher that hangs.
+  the next one tries. After 40 s a launch counts as hung and one other caller
+  launches instead. A command gives up once it has waited 80 s for others to launch.
 - On macOS, desktop starts use a one-shot launchd job so quitting the launching
   app doesn't end terminals. Startup explicitly requests that job once, including
   during login when automatic launches may be deferred. SSH starts stay direct.
