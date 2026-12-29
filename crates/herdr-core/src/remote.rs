@@ -50,6 +50,8 @@ use viewers::{RESIZE_LOST, negotiate_features, reattach};
 pub use viewers::{Relayed, attach, conn_gone, relay_in};
 
 #[cfg(test)]
+mod detach_tests;
+#[cfg(test)]
 mod tests;
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -61,7 +63,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub struct Line {
     frames: mpsc::UnboundedSender<Vec<u8>>,
     pending: Mutex<HashMap<u64, Waiting>>,
-    /// Stream channel there -> the viewer here.
+    /// Stream channel there -> the viewer here. The core lock is never taken while this one is held.
     streams: Mutex<HashMap<u32, Sink>>,
     next: AtomicU64,
     /// The events subscription that keeps this machine's mirror: its call id,
@@ -561,8 +563,9 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
                 }
             }
             (there, wire::CLOSE) => {
+                let mut st = core.lock();
                 if let Some((conn, here)) = lock(&line.streams).remove(&there) {
-                    core.lock().relayed.remove(&(conn_key(&conn), here));
+                    st.relayed.remove(&(conn_key(&conn), here));
                     conn.with(|out| out.finish(here, &payload));
                 }
             }
