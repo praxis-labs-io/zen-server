@@ -1,12 +1,15 @@
 //! Lost kept terminals stay live without a holder until recovery starts.
 use crate::holder_proto as proto;
-use crate::resume::{Launched, RAPID_LOSS_MS, launched};
+use crate::resume::{Launched, RAPID_LOSS_MS, Resume, launched, remove_launch};
 use crate::rpc::RpcError;
 use crate::runtime::{Core, now_ms};
 use crate::terminals::{KEEP_RETRY_MS, Terminal};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+
+/// A resume its shell has not started by then counts as gone, until the shell does start it.
+const RESUME_START_MS: u64 = 60_000;
 
 impl Terminal {
     pub(crate) fn schedule_restart(&mut self, now: u64) {
@@ -27,13 +30,23 @@ impl Terminal {
         self.program_started_ms = None;
     }
 
+    /// Only an agent its last resume started can go on as the one from before that.
+    fn take_resume(&mut self, state: &Path) -> Option<Resume> {
+        let resume = self.resume.take()?;
+        if !resume.resumes_its_own(state) {
+            (self.agent_since, self.resuming_since) = (self.program, None);
+        }
+        remove_launch(state, resume.launch.as_deref());
+        Some(resume)
+    }
+
     fn start_next_program(&mut self, resuming: bool) {
         self.resuming_since = resuming.then(|| self.resuming_since.unwrap_or(self.agent_since));
         self.program += 1;
         self.agent_since = self.program;
     }
 
-    fn still_runs(&self, state: &Path, program: u64) -> Option<bool> {
+    fn still_runs(&self, state: &Path, now: u64, program: u64) -> Option<bool> {
         if (self.agent_since..=self.program).contains(&program) {
             return Some(true);
         }
@@ -41,7 +54,10 @@ impl Terminal {
             return Some(false);
         }
         match self.resumed(state) {
-            Launched::Starting => None,
+            Launched::Starting => {
+                let late = self.program_started_ms.is_some_and(|at| now.saturating_sub(at) >= RESUME_START_MS);
+                late.then_some(false)
+            }
             Launched::Since(_) => Some(true),
             Launched::Ended => Some(false),
         }
@@ -50,11 +66,6 @@ impl Terminal {
     fn resumed(&self, state: &Path) -> Launched {
         let launch = self.resume.as_ref().and_then(|r| r.launch.as_deref());
         launch.map_or(Launched::Ended, |launch| launched(state, launch))
-    }
-
-    /// Whether a recovery has yet to start the agent it resumes.
-    pub(crate) fn resume_starting(&self, state: &Path) -> bool {
-        self.resuming_since.is_some() && self.resumed(state) == Launched::Starting
     }
 
     /// Decides whether a resume worked, once its program ended or ran for a while. True when it did decide.
@@ -71,8 +82,8 @@ impl Terminal {
 
     /// Fails unless the agent that ran as `program` runs now: `dropped` once it is gone, `unavailable` while its
     /// resume is starting.
-    pub(crate) fn check_agent(&self, state: &Path, program: u64) -> Result<(), RpcError> {
-        match self.still_runs(state, program) {
+    pub(crate) fn check_agent(&self, state: &Path, now: u64, program: u64) -> Result<(), RpcError> {
+        match self.still_runs(state, now, program) {
             Some(true) => Ok(()),
             Some(false) => Err(replaced(&self.address)),
             None => Err(RpcError::new(
@@ -101,7 +112,7 @@ impl Core {
     pub(crate) fn spawn_failed(&self, st: &mut crate::runtime::State, id: u32) {
         let t = st.reg.terminals.get_mut(&id).expect("failed spawn");
         if let Some(resume) = t.resume.take() {
-            crate::resume::remove_launch(&self.paths.state, resume.launch.as_deref());
+            remove_launch(&self.paths.state, resume.launch.as_deref());
         }
         t.holder = None;
         t.pid = None;
@@ -170,7 +181,7 @@ impl Core {
                     env.get("HOME").or_else(|| env.get("USERPROFILE")).cloned().unwrap_or_else(|| "/".into())
                 });
             let mut resume = crate::resume::Resume::new(&self.paths.state);
-            let attempt = t.resume.take().filter(|_| resume.is_some()).and_then(|old| {
+            let attempt = t.take_resume(&self.paths.state).filter(|_| resume.is_some()).and_then(|old| {
                 // The resume launcher takes only plain shell options, which a caller's restart shell may not be.
                 old.prepare(&self.paths.state, id, &shell, &cwd)
                     .or_else(|| old.prepare(&self.paths.state, id, &configured, &cwd))
@@ -262,19 +273,56 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_lost_again_before_its_resume_is_settled_is_still_the_same_one() {
-        let dir = crate::test_tmp().join(format!("hc-resume-{}", crate::platform::random_hex()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut reg = Registry::default();
-        let id = reg.create(NewTerminal { argv: vec!["sh".into()], keep: true, ..Default::default() }, 0).unwrap();
-        let t = reg.terminals.get_mut(&id).unwrap();
-        t.start_next_program(true);
-        t.start_next_program(true);
-        t.resume = Some(crate::resume::tests::starting("resume"));
-        crate::resume::tests::taken(&dir, "resume", 0, false);
-        assert!(t.check_agent(&dir, 0).is_ok(), "it runs again");
-        t.start_next_program(false);
-        assert!(t.check_agent(&dir, 0).is_err(), "a fresh shell");
-        std::fs::remove_dir_all(dir).unwrap();
+    fn a_resume_not_started_in_time_counts_as_gone_until_it_does_start() {
+        for (file, contents) in [("resume.json", ""), ("resume.claim", r#"{"argv":[]}"#)] {
+            let dir = crate::test_tmp().join(format!("hc-resume-{}", crate::platform::random_hex()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(file), contents).unwrap();
+            let mut reg = Registry::default();
+            let id = reg.create(NewTerminal { argv: vec!["sh".into()], keep: true, ..Default::default() }, 0).unwrap();
+            let t = reg.terminals.get_mut(&id).unwrap();
+            t.start_next_program(true);
+            t.program_started_ms = Some(0);
+            t.resume = Some(crate::resume::tests::starting("resume.json"));
+            for (now, kind) in [(59_999, "unavailable"), (60_000, "dropped")] {
+                assert_eq!(t.check_agent(&dir, now, 0).unwrap_err().kind, kind, "{file} after {now} ms");
+                assert!(t.check_agent(&dir, now, 1).is_ok(), "the next agent in its shell");
+                assert!(!t.settle_resume(&dir, now), "it may still start");
+            }
+            crate::resume::tests::taken(&dir, "resume.json", 70_000, false);
+            assert!(t.check_agent(&dir, 70_000, 0).is_ok(), "a slow shell started it");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_second_recovery_brings_back_the_first_agent_only_if_its_resume_ran_that_agent() {
+        let launch = format!("resume-1-{}.json", crate::platform::random_hex());
+        for (started, own, settled) in
+            [(true, true, false), (true, false, false), (false, false, false), (true, true, true), (true, false, true)]
+        {
+            let dir = crate::test_tmp().join(format!("hc-resume-{}", crate::platform::random_hex()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut reg = Registry::default();
+            let id = reg.create(NewTerminal { argv: vec!["sh".into()], keep: true, ..Default::default() }, 0).unwrap();
+            let t = reg.terminals.get_mut(&id).unwrap();
+            t.start_next_program(true);
+            if settled {
+                (t.agent_since, t.resuming_since) = (0, None);
+            }
+            t.resume = Some(crate::resume::tests::reported(&launch, own));
+            match started {
+                true => crate::resume::tests::taken(&dir, &launch, 0, false),
+                false => std::fs::write(dir.join(&launch), "").unwrap(),
+            }
+            assert!(t.take_resume(&dir).is_some());
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "its launch is removed");
+            t.start_next_program(true);
+            t.resume = Some(crate::resume::tests::starting(&launch));
+            crate::resume::tests::taken(&dir, &launch, 0, false);
+            assert_eq!(t.check_agent(&dir, 0, 0).is_ok(), own, "started {started}, settled {settled}");
+            assert!(t.check_agent(&dir, 0, 1).is_ok(), "the one that ran last is back");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 }

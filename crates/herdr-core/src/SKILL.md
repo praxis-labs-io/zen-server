@@ -413,9 +413,10 @@ paths start at your current folder. Prefer explicit paths for remote work.
   restarted event. Pending input/attach may be unavailable: retry after recovery.
   In a fresh shell, or one left by a resumed program that ended within 10 seconds, core stops typing what was meant for
   the lost program once it notices the loss (`dropped`); text already typed may reach the shell. Children it started on
-  other machines get `denied` when they call, and their notes are dropped. A child from before an update or on an older
-  core is let in again once a new program starts work on that machine. Local children are not detached: their notes and
-  calls still arrive. `hc wait --children` counts all of them, and they end with the terminal. A resumed program keeps all.
+  other machines get `denied` when they call, and their notes are dropped. While a shell may still start the resume, for
+  up to 60 seconds, they get `unavailable` and their notes wait. A child from before an update or on an older core is let
+  in again once a new program starts work on that machine. Local children are not detached: their notes and calls still
+  arrive. `hc wait --children` counts all of them, and they end with the terminal. A resumed program keeps all.
   A resume update or clear sent while the core was down for more than a minute is missed. The program's next report fixes it.
 - Once work is accepted: `hc kill <t>`, then `hc rm <t>`. Only clean up
   terminals you started; `hc ls` includes your user's other live work.

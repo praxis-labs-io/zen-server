@@ -596,6 +596,8 @@ impl Core {
                     let start = self.lock().note_tasks.insert(parent);
                     if start {
                         tokio::spawn(self.clone().deliver_notes(parent));
+                    } else {
+                        self.changed.notify_waiters();
                     }
                 }
                 Job::Settle(id, seq) => {
@@ -646,15 +648,20 @@ impl Core {
         crate::config::load(&self.paths.config).map(|c| c.notes.unwrap_or(true)).unwrap_or(true)
     }
 
-    fn ready_for_note(&self, t: &Terminal) -> bool {
-        can_take_note(t) && !t.resume_starting(&self.paths.state)
+    fn ready_for_note(&self, st: &State, t: &Terminal) -> bool {
+        let waits = |grant| t.check_grant(&self.paths.state, now_ms(), grant).is_err_and(|e| e.kind == "unavailable");
+        let all_wait = || {
+            st.afar_notes.get(&t.id()).is_some_and(|notes| notes.iter().all(|(grant, _)| waits(grant)))
+                && self.unseen(st, &t.address).is_empty()
+        };
+        can_take_note(t) && !all_wait()
     }
 
     async fn deliver_notes(self: Arc<Self>, parent: u32) {
         let enabled = self.notes_on();
         loop {
             let ready =
-                |st: &State| st.reg.terminals.get(&parent).is_none_or(|t| !t.is_live() || self.ready_for_note(t));
+                |st: &State| st.reg.terminals.get(&parent).is_none_or(|t| !t.is_live() || self.ready_for_note(st, t));
             while !self.wait_for(Duration::from_secs(60), ready).await {}
             let alive = self.lock().reg.terminals.get(&parent).is_some_and(|t| t.is_live());
             if !alive || !enabled {
@@ -680,17 +687,25 @@ impl Core {
         // Notes from other machines were decided there: type them as they are.
         let (program, afar) = {
             let mut st = self.lock();
-            let mut afar = st.afar_notes.remove(&parent).unwrap_or_default();
-            if let Some(t) = st.reg.terminals.get(&parent) {
-                let denied = |e: RpcError| e.kind == "denied";
-                afar.retain(|(grant, _)| !t.check_grant(&self.paths.state, grant).is_err_and(denied));
+            let (mut afar, mut waiting) = (Vec::new(), Vec::new());
+            let notes = st.afar_notes.remove(&parent).unwrap_or_default();
+            for note in notes {
+                let Some(t) = st.reg.terminals.get(&parent) else { break };
+                match t.check_grant(&self.paths.state, now_ms(), &note.0) {
+                    Ok(()) => afar.push(note),
+                    Err(e) if e.kind == "unavailable" => waiting.push(note),
+                    Err(_) => {}
+                }
+            }
+            if !waiting.is_empty() {
+                st.afar_notes.insert(parent, waiting);
             }
             (st.reg.program(parent), afar)
         };
         let grants: Vec<_> = afar.iter().map(|(grant, _)| grant).collect();
         let typed = self
             .type_in(parent, program, &grants, quiet, true, |st, t| {
-                if !self.ready_for_note(t) {
+                if !can_take_note(t) {
                     return Err(RpcError::new("busy", "the parent got busy", ""));
                 }
                 let kids = self.unseen(st, &crate::terminals::address(parent));

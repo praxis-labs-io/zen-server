@@ -433,6 +433,11 @@ fn lost_with_a_note_waiting(mode: &str, resumed: &str, direct: bool) -> (Session
     let rohan = Session::new();
     let mut f = Fixture::new(bash());
     let ssh = fake_ssh(&f.session, &[("rohan", &rohan)]);
+    if resumed == "never starts" {
+        for profile in [".bash_profile", ".bashrc"] {
+            fs::write(f.session.root.join(profile), "exec /bin/sh -i\n").unwrap();
+        }
+    }
     let env = [("HC_RECONNECT_MS", "200"), ("HC_QUIET_MS", "0"), ("RESUME_AGENT", resumed)];
     f.session.env.push(ssh);
     f.session.env.extend(env.map(|(k, v)| (k.into(), v.into())));
@@ -441,17 +446,11 @@ fn lost_with_a_note_waiting(mode: &str, resumed: &str, direct: bool) -> (Session
     let t = f.start(mode, direct);
     wait_until("saved command", || f.has_word(&t));
     wait_until("the agent reports", || get(s, &t)["status"]["state"] == "idle");
-    let start = |body: &str| {
-        let mut cmd = s.cmd();
-        cmd.env("HC_TERMINAL_ID", &t).args(["--json", "run", "--bg", "--on", "rohan", "sh", "-c", body]);
-        let started: Value = serde_json::from_slice(&cmd.output().unwrap().stdout).unwrap();
-        started["address"].as_str().unwrap().to_string()
-    };
-    let caller = start("sleep 100");
+    let caller = run_child(s, &t, true, "sleep 100");
     let mut person = framed::Viewer::attach(s, &t, 80, 24, serde_json::json!({}));
     person.typed(b"hey");
     wait_until("the draft", || text(s, &t).contains("hey"));
-    let ended = start("exit 3");
+    let ended = run_child(s, &t, true, "exit 3");
     let there = |t: &str| t.strip_prefix("rohan/").unwrap().to_string();
     wait_until("its exit was told", || {
         let state = fs::read(rohan.root.join("state/herdr-core/test/terminals.json")).unwrap();
@@ -464,6 +463,14 @@ fn lost_with_a_note_waiting(mode: &str, resumed: &str, direct: bool) -> (Session
     let mut person = framed::Viewer::attach(s, &t, 80, 24, serde_json::json!({}));
     person.typed(b"\x15");
     (rohan, f, t, there(&caller))
+}
+
+fn run_child(s: &Session, parent: &str, on_rohan: bool, body: &str) -> String {
+    let on: &[&str] = if on_rohan { &["--on", "rohan"] } else { &[] };
+    let mut cmd = s.cmd();
+    cmd.env("HC_TERMINAL_ID", parent).args(["--json", "run", "--bg"]).args(on).args(["sh", "-c", body]);
+    let started: Value = serde_json::from_slice(&cmd.output().unwrap().stdout).unwrap();
+    started["address"].as_str().unwrap().into()
 }
 
 fn call_parent(rohan: &Session, child: &str, message: &str) -> std::process::Output {
@@ -503,11 +510,43 @@ fn a_shell_left_by_a_failed_resume_hears_nothing_from_the_lost_agents_children()
         let next = executable(s, &format!("#!/bin/sh\n{}\n", script(s, "r state=idle; cat")));
         s.json(&["send", &t, &next]);
         wait_until("the next agent reports", || get(s, &t)["status"]["state"] == "idle");
-        let mut cmd = s.cmd();
-        cmd.env("HC_TERMINAL_ID", &t).args(["--json", "run", "--bg", "--on", "rohan", "sh", "-c", "exit 4"]);
-        assert!(cmd.output().unwrap().status.success());
+        run_child(s, &t, true, "exit 4");
         wait_until("a note for the next agent", || text(s, &t).contains("exited (exit 4)"));
         let shown = text(s, &t);
         assert!(!shown.contains("exit 3") && !shown.contains("to-the-shell"), "{mode} {resumed}: {shown}");
     }
+}
+
+#[test]
+fn an_agent_in_a_shell_that_never_started_the_resume_gets_its_own_notes_and_nothing_of_the_lost_one() {
+    if !can_resume() {
+        return;
+    }
+    let (rohan, f, t, old_child) = lost_with_a_note_waiting("normal", "never starts", true);
+    let s = &f.session;
+    let refusal = |child: &str| {
+        let out = call_parent(&rohan, child, "from-old-child");
+        serde_json::from_slice::<Value>(&out.stderr).unwrap()["error"]["kind"].clone()
+    };
+    wait_until("a shell at its prompt", || get(s, &t)["foreground"]["shell"] == true);
+    assert_eq!(refusal(&old_child), "unavailable", "its shell may still start the resume");
+    s.json(&["send", &t, &format!("'{}' normal", f.reporter.display())]);
+    wait_until("the next agent reports", || get(s, &t)["status"]["state"] == "idle");
+    for (restart, codes) in [(false, [4, 5]), (true, [6, 7])] {
+        if restart {
+            s.json(&["server", "restart"]);
+        }
+        for (on_rohan, code) in [true, false].into_iter().zip(codes) {
+            run_child(s, &t, on_rohan, &format!("exit {code}"));
+            wait_until("the next agent's note", || text(s, &t).contains(&format!("exited (exit {code})")));
+        }
+        assert_eq!(refusal(&old_child), "unavailable", "restart {restart}");
+    }
+    let shown = text(s, &t);
+    assert!(!shown.contains("exit 3") && !shown.contains("from-old-child"), "{shown}");
+    assert!(!s.root.join("resumed").exists(), "the resume never ran");
+    f.holder_loss(&t);
+    assert_eq!(refusal(&old_child), "denied", "a second recovery");
+    let mut files = fs::read_dir(f.state()).unwrap().map(|file| file.unwrap().file_name());
+    assert!(!files.any(|name| name.to_string_lossy().starts_with("resume-")), "the first launch is removed");
 }

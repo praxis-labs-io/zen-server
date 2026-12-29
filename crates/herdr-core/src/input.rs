@@ -511,8 +511,9 @@ impl Core {
         prepare: impl FnOnce(&State, &Terminal) -> Result<(T, Vec<Step>), RpcError>,
     ) -> Result<T, RpcError> {
         let may_go_on = |t: &Terminal| {
-            t.check_agent(&self.paths.state, program)?;
-            grants.iter().try_for_each(|grant| t.check_grant(&self.paths.state, grant))
+            let now = crate::runtime::now_ms();
+            t.check_agent(&self.paths.state, now, program)?;
+            grants.iter().try_for_each(|grant| t.check_grant(&self.paths.state, now, grant))
         };
         let draft = draft_timeout(&self.paths.config);
         let queue = self.lock().queues.entry(id).or_default().clone();
@@ -588,18 +589,16 @@ impl Core {
             }
         }
         let mut st = self.lock();
+        let same_program = st.reg.program(id) == typed_into;
         let gate = st.gates.entry(id).or_default();
         if sets_aside {
             gate.restored_until = Some(Instant::now() + held::restore_pause());
         }
         let held = gate.set_busy(false);
-        if let Some(e) = lost {
-            return Err(e);
-        }
-        if let Some(link) = st.link(id) {
+        if same_program && let Some(link) = st.link(id) {
             link.input(id, &held);
         }
-        Ok(out)
+        lost.map_or(Ok(out), Err)
     }
 
     fn take_step(

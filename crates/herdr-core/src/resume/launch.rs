@@ -82,6 +82,12 @@ pub(crate) fn remove_launch(state: &Path, name: Option<&str>) {
     }
 }
 
+/// The helper that took launch `name`, once it is on record.
+pub(super) fn taken_by(state: &Path, name: &str) -> Option<Identity> {
+    let claimed = std::fs::read(state.join(name).with_extension("claim")).ok()?;
+    serde_json::from_slice(&claimed).ok().map(|Claim { helper, .. }| helper)
+}
+
 /// How far launch `name` got. Its program is the process its helper became, or on Windows started.
 pub(crate) fn launched(state: &Path, name: &str) -> Launched {
     let path = state.join(name);
@@ -152,8 +158,9 @@ pub(crate) fn helper(path: &Path, first: bool) -> i32 {
     {
         return code;
     }
-    if launch.is_some() {
-        let _ = std::fs::remove_file(path.with_extension("claim"));
+    if launch_name(path) {
+        let left = if launch.is_some() { path.with_extension("claim") } else { path.into() };
+        let _ = std::fs::remove_file(left);
     }
     eprintln!("hc: could not resume the program");
     if !first {
@@ -189,7 +196,8 @@ mod tests {
         let before = crate::runtime::now_ms();
         assert_eq!(claim(&path).unwrap().argv, contents.argv);
         assert!(matches!(launched(&dir, name), Launched::Since(at) if at >= before), "this process took it");
-        assert!(claim(&path).is_err());
+        assert_eq!(helper(&path, false), 1, "another helper");
+        assert!(matches!(launched(&dir, name), Launched::Since(_)), "it leaves the first one's claim");
         let another = Claim { helper: Identity { pid: std::process::id(), start: 0 }, at_ms: before };
         std::fs::write(path.with_extension("claim"), serde_json::to_vec(&another).unwrap()).unwrap();
         assert_eq!(launched(&dir, name), Launched::Ended, "a later process with its PID");
@@ -212,6 +220,20 @@ mod tests {
         serde_json::to_writer(platform::private_file(&dir.join(&name)).unwrap(), &contents).unwrap();
         std::fs::set_permissions(dir.join(&name), std::fs::Permissions::from_mode(0o400)).unwrap();
         assert!(claim(&dir.join(&name)).is_ok(), "the program still resumes");
+        assert_eq!(launched(&dir, &name), Launched::Ended);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_launch_its_helper_cannot_take_has_ended() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("hc-resume-{}", platform::random_hex()));
+        platform::private_dir(&dir).unwrap();
+        let name = format!("resume-1-{}.json", platform::random_hex());
+        platform::private_file(&dir.join(&name)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o750)).unwrap();
+        assert_eq!(helper(&dir.join(&name), false), 1, "others can read its folder");
         assert_eq!(launched(&dir, &name), Launched::Ended);
         std::fs::remove_dir_all(dir).unwrap();
     }

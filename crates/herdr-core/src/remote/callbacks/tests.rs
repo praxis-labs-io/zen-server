@@ -83,6 +83,7 @@ async fn what_is_left_to_type_never_goes_to_the_next_program() {
         })
     };
     tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(core.lock().gates.get_mut(&id).unwrap().viewer(b"person", true).is_empty(), "held for now");
     replace(&core, id);
     assert_eq!(typing.await.unwrap().err().map(|e| e.kind), Some("dropped".into()));
     assert_eq!(frames.try_iter().collect::<Vec<_>>(), [proto::frame(proto::INPUT, id, b"a")]);
@@ -198,9 +199,11 @@ async fn a_message_stops_where_its_resumed_agent_ends_or_its_grant_is_taken_back
         } else {
             core.lock().reg.terminals.get_mut(&id).unwrap().afar.clear();
         }
+        assert!(core.lock().gates.get_mut(&id).unwrap().viewer(b"person", true).is_empty(), "held for now");
         let failed = typing.await.unwrap().err().map(|e| e.kind);
         let typed: Vec<_> = frames.try_iter().collect();
-        assert_eq!(typed.len(), 1, "only what came before it, ends {ends}, set aside {set_aside}: {typed:?}");
+        assert_eq!(typed.len(), 2, "only what came before it, ends {ends}, set aside {set_aside}: {typed:?}");
+        assert_eq!(typed[1], proto::frame(proto::INPUT, id, b"person"));
         assert_eq!(failed.as_deref(), Some(if ends { "dropped" } else { "denied" }));
         drop(core);
         remove_root(&root);
@@ -238,5 +241,50 @@ async fn a_note_stops_where_its_resumed_agent_ends() {
     delivering.abort();
     let _ = delivering.await;
     drop(core);
+    remove_root(&root);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_note_for_the_lost_agent_does_not_hold_up_the_next_ones() {
+    let (core, root) = test_core();
+    let (id, frames) = fake_terminal(&core);
+    let old = resumed_just_now(&core, id);
+    let state = core.paths.state.clone();
+    std::fs::remove_file(state.join("resume.claim")).unwrap();
+    std::fs::write(state.join("resume.json"), "").unwrap();
+    let next = Grant { program: 1, ..old.clone() };
+    let (jobs, queue) = mpsc::unbounded_channel();
+    let told = |grant: &Grant, text: &str| {
+        core.lock().afar_notes.entry(id).or_default().push((grant.clone(), text.into()));
+        jobs.send(crate::notes::Job::Notes(id)).ok().unwrap();
+    };
+    {
+        let mut st = core.lock();
+        let (state, id_of_root) = ("idle", String::new());
+        let (app, title, message) = (String::new(), String::new(), String::new());
+        let idle = ghostty_vt::StatusReport { state, kind: None, progress: None, id: id_of_root, app, title, message };
+        core.take_report(&mut st, id, &idle);
+        let t = st.reg.terminals.get_mut(&id).unwrap();
+        (t.pid, t.program_started_ms) = (Some(42), Some(now_ms()));
+        t.afar_programs.insert("away".into(), 1);
+    }
+    let delivering = tokio::spawn(core.clone().run_jobs(queue));
+    let typed = async || {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        String::from_utf8_lossy(&frames.try_iter().flatten().collect::<Vec<u8>>()).into_owned()
+    };
+    told(&old, "old");
+    assert!(!typed().await.contains("old"));
+    told(&next, "first");
+    let shown = typed().await;
+    assert!(shown.contains("first") && !shown.contains("old"), "{shown:?}");
+    core.lock().reg.terminals.get_mut(&id).unwrap().program_started_ms = Some(0);
+    told(&next, "second");
+    let shown = typed().await;
+    assert!(shown.contains("second") && !shown.contains("old"), "{shown:?}");
+    assert!(!core.lock().afar_notes.contains_key(&id), "the old one is given up");
+    delivering.abort();
+    let _ = delivering.await;
+    drop((core, jobs));
     remove_root(&root);
 }

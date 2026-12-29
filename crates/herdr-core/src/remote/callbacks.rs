@@ -31,13 +31,13 @@ impl Terminal {
     }
 
     /// Fails with `denied` unless `grant` still holds, or `unavailable` while a resume decides whether it does.
-    pub(crate) fn check_grant(&self, state: &Path, grant: &Grant) -> Result<(), RpcError> {
+    pub(crate) fn check_grant(&self, state: &Path, now: u64, grant: &Grant) -> Result<(), RpcError> {
         let denied =
             || RpcError::new("denied", format!("the program {} runs now did not start this work", self.address), "");
         if self.last_program_on(&grant.machine).is_none_or(|last| grant.program > last) {
             return Err(denied());
         }
-        self.check_agent(state, grant.program).map_err(|e| if e.kind == "dropped" { denied() } else { e })
+        self.check_agent(state, now, grant.program).map_err(|e| if e.kind == "dropped" { denied() } else { e })
     }
 }
 
@@ -108,7 +108,7 @@ async fn call_back(
     {
         let st = core.lock();
         let t = &st.reg.terminals[&st.reg.resolve(&address)?];
-        if let Err(e) = t.check_grant(&core.paths.state, &grant) {
+        if let Err(e) = t.check_grant(&core.paths.state, now_ms(), &grant) {
             let core_asks_if_it_runs = method == "terminal.get" && params["caller"].is_null();
             return if core_asks_if_it_runs { Ok(json!({"address": address, "state": t.state})) } else { Err(e) };
         }

@@ -199,6 +199,12 @@ impl Resume {
         launch::prepare(state, id, shell, cwd, record).ok()
     }
 
+    /// Whether the program it would start again is the one its own launch started.
+    pub(crate) fn resumes_its_own(&self, state: &std::path::Path) -> bool {
+        let helper = self.launch.as_deref().and_then(|name| launch::taken_by(state, name));
+        self.choice().zip(helper).is_some_and(|(r, helper)| r.owner == helper || r.ancestors.contains(&helper))
+    }
+
     fn owners(&self) -> impl Iterator<Item = Identity> + '_ {
         self.words.values().filter_map(|w| w.record.as_ref().map(|r| r.owner))
     }
@@ -306,6 +312,17 @@ pub(crate) mod tests {
         Resume { launch: Some(name.into()), ..state() }
     }
 
+    /// A resume from launch `name` that got a report: from this process, or another one.
+    pub(crate) fn reported(name: &str, own: bool) -> Resume {
+        let ProcessState::Alive(this) = platform::resume_process(std::process::id()) else { panic!("this one runs") };
+        let owner = Identity { start: if own { this.identity.start } else { 0 }, ..this.identity };
+        let (argv, ancestors) = (vec!["example".into()], Vec::new());
+        let record = Record { owner, ancestors, argv, reported_cwd: None, owner_cwd: None, gone_since: None };
+        let mut resume = starting(name);
+        resume.words.insert(owner.pid, Word { time: 0, offset: 0, record: Some(record) });
+        resume
+    }
+
     /// Launch `name` as its helper leaves it: taken at `at_ms` by this process, or by one gone since.
     pub(crate) fn taken(dir: &std::path::Path, name: &str, at_ms: u64, gone: bool) {
         let ProcessState::Alive(this) = platform::resume_process(std::process::id()) else { panic!("this one runs") };
@@ -328,13 +345,13 @@ pub(crate) mod tests {
             (t.program, t.agent_since, t.resuming_since) = (1, 1, Some(0));
             (t.program_started_ms, t.resume) = (Some(0), Some(starting("resume")));
             taken(&dir, "resume", shell_took, false);
-            assert!(t.check_agent(&dir, 0).is_ok(), "it runs");
+            assert!(t.check_agent(&dir, 0, 0).is_ok(), "it runs");
             t.settle_resume(&dir, shell_took + ran);
-            assert!(t.check_agent(&dir, 0).is_ok(), "it still runs");
+            assert!(t.check_agent(&dir, 0, 0).is_ok(), "it still runs");
             taken(&dir, "resume", shell_took, true);
             t.settle_resume(&dir, shell_took + ran + 500);
-            assert_eq!(t.check_agent(&dir, 0).is_ok(), stays, "the shell it left after {ran} ms");
-            assert!(t.check_agent(&dir, 1).is_ok(), "what is for the current program");
+            assert_eq!(t.check_agent(&dir, 0, 0).is_ok(), stays, "the shell it left after {ran} ms");
+            assert!(t.check_agent(&dir, 0, 1).is_ok(), "what is for the current program");
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
