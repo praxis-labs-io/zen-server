@@ -620,7 +620,7 @@ fn remote_misses_and_renames_keep_subscribers_on_the_current_machine() {
             Sink::Framed { conn: conn.clone(), channel: 1 },
         );
         st.machines[0].name = "renamed".into();
-        rename_mirror(&core, &mut st, &machine.id, "rohan", "renamed");
+        rename_mirror(&core, &mut st, &machine.id);
     }
     let mut bytes = Vec::new();
     conn.with(|out| {
@@ -643,7 +643,7 @@ fn remote_misses_and_renames_keep_subscribers_on_the_current_machine() {
     mirror_events(&core, &machine, &line, b"{\"method\":\"event\",\"params\":{\"type\":\"status\",\"terminal\":\"t1\",\"data\":{\"status\":{\"state\":\"blocked\"}}}}\n");
     let status: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
     assert_eq!(status["params"]["terminal"], "renamed/t1");
-    assert_eq!(core.lock().mirrors[&machine.id]["renamed/t1"]["status"]["state"], "blocked");
+    assert_eq!(core.lock().mirrors[&machine.id]["renamed/t1"].shown["status"]["state"], "blocked");
     core.lock().machines.clear();
     mirror_event(&core, &machine, json!({"type": "doc", "data": {"name": "app", "version": 1}}));
     assert!(rx.try_recv().is_err(), "removed machines must not emit doc events");

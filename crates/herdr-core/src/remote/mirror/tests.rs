@@ -14,6 +14,10 @@ struct Here {
     events: mpsc::Receiver<String>,
 }
 
+fn subscribe(core: &Core, filter: Filter, tx: mpsc::Sender<String>) {
+    core.subscribe(&mut core.lock(), filter, Sink::Plain { tx, behind: Arc::new(AtomicBool::new(false)) });
+}
+
 impl Here {
     fn new() -> Self {
         let root = crate::test_tmp().join(format!("hc-mirror-{}", crate::platform::random_hex()));
@@ -34,10 +38,8 @@ impl Here {
         let (rohan, desk) = (machine("rohan"), machine("desk"));
         let (tx, events) = mpsc::channel(64);
         {
-            let mut st = core.lock();
-            st.machines.extend([rohan.clone(), desk.clone()]);
-            let behind = Arc::new(AtomicBool::new(false));
-            core.subscribe(&mut st, Filter::default(), Sink::Plain { tx, behind });
+            core.lock().machines.extend([rohan.clone(), desk.clone()]);
+            subscribe(&core, Filter::default(), tx);
         }
         Self { core, root, rohan, desk, events }
     }
@@ -57,14 +59,14 @@ impl Here {
     }
 
     fn mirrored(&self, m: &Machine) -> Value {
-        json!(self.core.lock().mirrors.get(&m.id).cloned().unwrap_or_default())
+        let mirror = self.core.lock().mirrors.get(&m.id).cloned().unwrap_or_default();
+        json!(mirror.into_iter().map(|(address, record)| (address, record.shown)).collect::<BTreeMap<_, _>>())
     }
 
     fn rename(&self, m: &Machine, new: &str) {
         let mut st = self.core.lock();
-        let saved = st.machines.iter_mut().find(|saved| saved.id == m.id).unwrap();
-        let old = std::mem::replace(&mut saved.name, new.into());
-        rename_mirror(&self.core, &mut st, &m.id, &old, new);
+        st.machines.iter_mut().find(|saved| saved.id == m.id).unwrap().name = new.into();
+        rename_mirror(&self.core, &mut st, &m.id);
     }
 }
 
@@ -201,6 +203,42 @@ fn renaming_a_machine_renames_it_as_a_parent_on_other_machines_too() {
     );
     mirror_replace(&here.core, &here.desk, snapshot());
     assert_eq!(here.heard(), [], "a reconnect after the renames finds nothing new");
+}
+
+#[test]
+fn a_rename_leaves_a_parent_its_child_names_by_a_name_of_its_own() {
+    let mut here = Here::new();
+    let snapshot = || vec![json!({"address": "t1", "parent": "rohan/t1"})];
+    for m in [&here.rohan, &here.desk] {
+        mirror_replace(&here.core, m, snapshot());
+    }
+    here.rename(&here.rohan, "office");
+    assert_eq!(here.mirrored(&here.rohan)["office/t1"]["parent"], "rohan/t1");
+    assert_eq!(here.mirrored(&here.desk)["desk/t1"]["parent"], "rohan/t1");
+    here.heard();
+    for m in [&here.rohan, &here.desk] {
+        mirror_replace(&here.core, m, snapshot());
+    }
+    assert_eq!(here.heard(), [], "a reconnect after the rename finds nothing new");
+}
+
+#[test]
+fn a_children_subscriber_hears_a_child_leave_when_its_parent_is_shown_differently() {
+    let mut here = Here::new();
+    let child = |parent: &str| json!({"address": "t1", "parent": parent});
+    mirror_replace(&here.core, &here.desk, vec![child("rohan-id/t1")]);
+    let (tx, events) = mpsc::channel(64);
+    let filter = Filter { children_of: Some("rohan/t1".into()), ..Default::default() };
+    subscribe(&here.core, filter, tx);
+    here.events = events;
+    here.rename(&here.rohan, "office");
+    let left = json!({"address": "desk/t1", "parent": "office/t1"});
+    assert_eq!(here.heard(), [("created".into(), "desk/t1".into(), left)]);
+    here.rename(&here.rohan, "rohan");
+    here.heard();
+    mirror_replace(&here.core, &here.desk, vec![child("rohan-id/t2")]);
+    let left = json!({"address": "desk/t1", "parent": "rohan/t2"});
+    assert_eq!(here.heard(), [("created".into(), "desk/t1".into(), left)]);
 }
 
 #[test]

@@ -112,7 +112,7 @@ fn parent_of(st: &crate::runtime::State, address: &str) -> Option<String> {
         Some(id) => st.reg.terminals.get(&id).and_then(|t| t.parent.clone()),
         None => {
             let address = crate::remote::as_listed(st, address);
-            st.mirrors.values().find_map(|m| m.get(&address)).and_then(|r| r["parent"].as_str()).map(String::from)
+            st.mirrors.values().find_map(|m| m.get(&address)).and_then(|r| r.shown["parent"].as_str()).map(String::from)
         }
     }
 }
