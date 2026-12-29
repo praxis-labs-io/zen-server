@@ -71,8 +71,8 @@ layout or a workspace to return to, it does not belong here.
 
 ## Contributing
 
-Work on a branch and open a pull request to `main`. CI must pass and Can
-approves; merges are squashed. Commit messages: lowercase conventional
+Work on a branch and open a pull request to `main`. CI must pass. Merges
+are squashed. Commit messages: lowercase conventional
 commits, single line, no AI co-author lines. Only Can releases (a `v*` tag).
 CHANGELOG.md: every release gets a `## [x.y.z] - YYYY-MM-DD` section
 (`### New` / `### Fixed`), written at release time from the commits since the
