@@ -444,12 +444,13 @@ fn run_guarded_shell(s: &Session) -> (String, u64) {
 
 #[cfg(target_os = "linux")]
 fn report(s: &Session, t: &str, url: &str) {
-    s.json(&["send", t, &format!("printf '\\033]7;{url}\\007'")]);
+    s.json(&["send", t, &format!("printf '\\033]7;%s\\007' '{url}'")]);
 }
 
 #[cfg(target_os = "linux")]
-fn shows_cwd(s: &Session, t: &str, cwd: &str) {
-    wait_until(&format!("folder {cwd:?}"), || get(s, t)["foreground"]["cwd"] == cwd);
+fn shows_report(s: &Session, t: &str, path: Value) {
+    wait_until(&format!("reported folder {path}"), || get(s, t)["foreground"]["reported_cwd"] == path);
+    assert_eq!(get(s, t)["foreground"]["cwd"], "", "a report is never given as the OS's folder");
 }
 
 #[cfg(target_os = "linux")]
@@ -482,22 +483,22 @@ fn a_folder_report_fills_in_only_while_linux_denies_the_folder() {
     s.env.push(("HC_FOREGROUND_MS".into(), "50".into()));
     let (t, pid) = run_guarded_shell(&s);
     report(&s, &t, "file://localhost/reported%20folder");
-    shows_cwd(&s, &t, "/reported folder");
+    shows_report(&s, &t, json!("/reported folder"));
     report(&s, &t, "file://elsewhere.invalid/remote");
-    shows_cwd(&s, &t, "");
+    shows_report(&s, &t, Value::Null);
     report(&s, &t, "file:///reported");
-    shows_cwd(&s, &t, "/reported");
+    shows_report(&s, &t, json!("/reported"));
 
     let launched_in = std::fs::canonicalize(get(&s, &t)["cwd"].as_str().unwrap()).unwrap();
     let job = executable(&s, &format!("#!/bin/sh\n{}", script(&s, "w back")));
     s.json(&["send", &t, &job]);
-    shows_cwd(&s, &t, launched_in.to_str().unwrap());
+    wait_until("the OS folder", || get(&s, &t)["foreground"]["cwd"] == json!(launched_in));
     assert_ne!(get(&s, &t)["foreground"]["pid"], pid, "a job the OS lets us read is in front");
     touch(&s, "back");
     wait_until("the shell back in front", || get(&s, &t)["foreground"]["pid"] == pid);
-    assert_eq!(get(&s, &t)["foreground"]["cwd"], "", "the OS contradicted the report");
+    assert!(get(&s, &t)["foreground"]["reported_cwd"].is_null(), "the OS contradicted the report");
     report(&s, &t, "file:///reported");
-    shows_cwd(&s, &t, "/reported");
+    shows_report(&s, &t, json!("/reported"));
 }
 
 #[cfg(target_os = "linux")]
@@ -512,11 +513,11 @@ fn a_kept_terminal_restarts_in_the_last_folder_linux_gave_not_a_reported_one() {
     let (t, pid) = run_guarded_shell(&s);
     let job = executable(&s, &format!("#!/bin/sh\n{}", script(&s, "w back")));
     s.json(&["send", &t, &format!("cd {}; {job}", observed.display())]);
-    shows_cwd(&s, &t, observed.to_str().unwrap());
+    wait_until("the OS folder", || get(&s, &t)["foreground"]["cwd"] == json!(observed));
     touch(&s, "back");
     wait_until("the shell back in front", || get(&s, &t)["foreground"]["pid"] == pid);
     report(&s, &t, &format!("file://localhost{}", reported.display()));
-    shows_cwd(&s, &t, reported.to_str().unwrap());
+    shows_report(&s, &t, json!(reported));
 
     let holder = s.json(&["server", "status"])["holder"]["pid"].as_i64().unwrap();
     unsafe { libc::kill(holder as i32, libc::SIGKILL) };

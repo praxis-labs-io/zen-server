@@ -93,9 +93,10 @@ In human-readable output, `ls` shows the `where` label or the current folder;
 `get` shows the full current folder. Both fall back to the launch folder when
 it is unknown. JSON keeps `cwd` as the launch folder; `get` also includes the
 current folder in `foreground.cwd`. When Linux denies hc that folder (`sudo`,
-another user's program), it is the folder the terminal last reported with OSC 7,
-if that is on this machine and the OS has not contradicted it, else empty. A
-kept terminal never restarts in a reported folder. On Unix, `foreground.password_input` is
+another user's program), `foreground.cwd` is empty. `foreground.reported_cwd` is
+then the folder the terminal last reported with OSC 7, if that is on this machine
+and the OS has not contradicted it. Human-readable output shows it. Don't start
+work in it: the program's word is all there is. On Unix, `foreground.password_input` is
 true while the program reads with canonical input and echo off, as a password
 prompt does; Windows always reports false. `foreground.shell` is true while
 the terminal's own shell process is in front, not a job or a `-c` wrapper. That

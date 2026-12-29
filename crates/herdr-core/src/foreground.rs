@@ -16,9 +16,12 @@ pub struct Foreground {
     /// Its name as the OS has it (`node`, `vim`, `sh`).
     pub name: String,
     pub argv: Vec<String>,
-    /// Its working directory now, as the OS resolves it. When Linux denies that, the folder the terminal last
-    /// reported (OSC 7), if it is on this machine and the OS has not contradicted it. Empty when unknown.
+    /// Its working directory now, as the OS resolves it. Empty when Linux denies it.
     pub cwd: String,
+    /// Only when `cwd` is empty: the folder the terminal last reported (OSC 7), if it is on this machine and the OS
+    /// has not contradicted it. The program's own word: show it, never start anything in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_cwd: Option<String>,
     /// It reads a password: canonical input with echo off (Unix).
     #[serde(default)]
     pub password_input: bool,
@@ -34,7 +37,7 @@ pub fn about(pid: i32) -> Option<Foreground> {
     let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?.trim_end().to_string();
     let argv = cmdline_argv(&std::fs::read(format!("/proc/{pid}/cmdline")).ok()?);
     let cwd = observed_cwd(std::fs::read_link(format!("/proc/{pid}/cwd")), &argv)?;
-    Some(Foreground { pid, name, argv, cwd, password_input: false, shell: false })
+    Some(Foreground { pid, name, argv, cwd, reported_cwd: None, password_input: false, shell: false })
 }
 
 // Another user's exited process also denies its folder, but has no command line left.
@@ -113,7 +116,7 @@ pub fn about(pid: i32) -> Option<Foreground> {
         .into_iter()
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
-    Some(Foreground { pid, name, argv, cwd, password_input: false, shell: false })
+    Some(Foreground { pid, name, argv, cwd, reported_cwd: None, password_input: false, shell: false })
 }
 
 #[cfg(target_os = "macos")]
@@ -123,7 +126,7 @@ pub fn about(pid: i32) -> Option<Foreground> {
     let name = String::from_utf8_lossy(&name[..n.max(0) as usize]).into_owned();
     let cwd = process_cwd(pid)?;
     let (argv, _) = procargs(pid)?;
-    Some(Foreground { pid, name, argv, cwd, password_input: false, shell: false })
+    Some(Foreground { pid, name, argv, cwd, reported_cwd: None, password_input: false, shell: false })
 }
 
 #[cfg(target_os = "linux")]
@@ -234,13 +237,13 @@ fn reported_folder(report: &str, hostname: &str) -> Option<String> {
     absolute.then(|| if path.len() > 1 { path.trim_end_matches('/').to_string() } else { path })
 }
 
-// A report the OS contradicts turns `stale`, so it is not shown once the OS stops answering.
-fn shown_cwd(os: &str, reported: Option<String>, stale: &mut bool) -> String {
+// A report the OS contradicts turns `stale`, so it does not come back once the OS stops answering.
+fn usable_report(os: &str, reported: Option<String>, stale: &mut bool) -> Option<String> {
     if os.is_empty() {
-        return reported.filter(|_| !*stale).unwrap_or_default();
+        return reported.filter(|_| !*stale);
     }
     *stale = reported.is_some_and(|path| path != os);
-    os.to_string()
+    None
 }
 
 impl Core {
@@ -304,12 +307,9 @@ impl Core {
                 n.shell = at_shell;
                 if cfg!(target_os = "linux") {
                     let reported = report.and_then(|r| reported_folder(&r, &crate::platform::hostname()));
-                    let shown = shown_cwd(&n.cwd, reported, &mut t.stale_report);
-                    if !n.cwd.is_empty() {
-                        t.last_cwd = Some(n.cwd.clone());
-                    }
-                    n.cwd = shown;
-                } else {
+                    n.reported_cwd = usable_report(&n.cwd, reported, &mut t.stale_report);
+                }
+                if !cfg!(target_os = "linux") || !n.cwd.is_empty() {
                     t.last_cwd = Some(n.cwd.clone());
                 }
             }
@@ -362,6 +362,7 @@ mod tests {
                 name: shell.into(),
                 argv: vec![shell.into()],
                 cwd: "/".into(),
+                reported_cwd: None,
                 password_input: false,
                 shell: false,
             };
@@ -423,18 +424,18 @@ mod tests {
     fn a_report_fills_in_for_a_denied_folder_until_the_os_contradicts_it() {
         let mut stale = false;
         let (a, b) = (|| Some("/a".to_string()), || Some("/b".to_string()));
-        assert_eq!(shown_cwd("", None, &mut stale), "", "nothing reported");
-        assert_eq!(shown_cwd("", a(), &mut stale), "/a");
-        assert_eq!(shown_cwd("/os", a(), &mut stale), "/os", "the OS wins");
-        assert_eq!(shown_cwd("", a(), &mut stale), "", "the report was already wrong");
-        assert_eq!(shown_cwd("/b", b(), &mut stale), "/b");
-        assert_eq!(shown_cwd("", b(), &mut stale), "/b", "the OS agreed");
+        assert_eq!(usable_report("", None, &mut stale), None, "nothing reported");
+        assert_eq!(usable_report("", a(), &mut stale), a());
+        assert_eq!(usable_report("/os", a(), &mut stale), None, "the OS answers");
+        assert_eq!(usable_report("", a(), &mut stale), None, "the report was already wrong");
+        assert_eq!(usable_report("/b", b(), &mut stale), None);
+        assert_eq!(usable_report("", b(), &mut stale), b(), "the OS agreed");
     }
 
     fn root(argv: &[&str]) -> Foreground {
         let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
         let name = argv[0].rsplit('/').next().unwrap().into();
-        Foreground { pid: 1, name, argv, cwd: "/".into(), password_input: false, shell: false }
+        Foreground { pid: 1, name, argv, cwd: "/".into(), reported_cwd: None, password_input: false, shell: false }
     }
 
     #[test]

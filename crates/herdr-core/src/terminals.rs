@@ -677,7 +677,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lost_program_restarts_in_the_last_folder_the_os_gave_not_the_one_shown() {
+    fn a_lost_program_restarts_in_the_last_folder_the_os_gave_not_a_reported_one() {
         let mut reg = Registry::default();
         let id = reg.create(NewTerminal { argv: vec!["sh".into()], keep: true, ..Default::default() }, 0).unwrap();
         let t = reg.terminals.get_mut(&id).unwrap();
@@ -686,7 +686,8 @@ mod tests {
             pid: 1,
             name: "sh".into(),
             argv: vec!["sh".into()],
-            cwd: "/reported".into(),
+            cwd: String::new(),
+            reported_cwd: Some("/reported".into()),
             password_input: false,
             shell: true,
         });

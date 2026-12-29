@@ -169,9 +169,10 @@ Each event's `data`, and how to apply it to a snapshot:
 | `foreground` | `{pid, name, argv, cwd}`, or null: what runs in it now (the foreground process group's leader) and its folder; read about twice a second | set `foreground` |
 
 On Linux the core can be denied a process's folder, for example under `sudo`.
-`cwd` is then the terminal's latest OSC 7 report if it names an absolute path on
-that machine and the OS has not contradicted it, and empty otherwise. A report is
-a hint from the program. A kept terminal never restarts in a reported folder.
+`cwd` is then empty, and `reported_cwd` is present when the terminal's latest
+OSC 7 report names an absolute path on that machine and the OS has not
+contradicted it. It is the program's own word: show it, never start anything in
+it. A kept terminal never restarts in it.
 
 Terminals on machines this core added are in the same stream, addressed as
 seen from here (`rohan/t7`), in the same order and filters (`terminal`,
