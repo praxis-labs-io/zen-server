@@ -1,5 +1,6 @@
 //! Lost kept terminals stay live without a holder until recovery starts.
 use crate::holder_proto as proto;
+use crate::resume::{Launched, RAPID_LOSS_MS, launched};
 use crate::rpc::RpcError;
 use crate::runtime::{Core, now_ms};
 use crate::terminals::{KEEP_RETRY_MS, Terminal};
@@ -8,12 +9,9 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 impl Terminal {
-    fn program_is_stable(&self, now: u64) -> bool {
-        self.program_started_ms.is_some_and(|at| now.saturating_sub(at) >= 10_000)
-    }
-
     pub(crate) fn schedule_restart(&mut self, now: u64) {
-        self.restart_delay_ms = if self.program_is_stable(now) {
+        let stable = self.program_started_ms.is_some_and(|at| now.saturating_sub(at) >= 10_000);
+        self.restart_delay_ms = if stable {
             KEEP_RETRY_MS
         } else {
             match self.restart_delay_ms {
@@ -30,7 +28,7 @@ impl Terminal {
     }
 
     fn start_next_program(&mut self, resuming: bool) {
-        self.resuming_since = resuming.then_some(self.agent_since);
+        self.resuming_since = resuming.then(|| self.resuming_since.unwrap_or(self.agent_since));
         self.program += 1;
         self.agent_since = self.program;
     }
@@ -42,27 +40,29 @@ impl Terminal {
         if self.resuming_since.is_none_or(|since| !(since..self.program).contains(&program)) {
             return Some(false);
         }
-        self.resumed(state)
+        match self.resumed(state) {
+            Launched::Starting => None,
+            Launched::Since(_) => Some(true),
+            Launched::Ended => Some(false),
+        }
     }
 
-    fn resumed(&self, state: &Path) -> Option<bool> {
-        match self.resume.as_ref().and_then(|r| r.launch.as_deref()) {
-            Some(launch) => crate::resume::launched(state, launch),
-            None => Some(false),
-        }
+    fn resumed(&self, state: &Path) -> Launched {
+        let launch = self.resume.as_ref().and_then(|r| r.launch.as_deref());
+        launch.map_or(Launched::Ended, |launch| launched(state, launch))
     }
 
     /// Whether a recovery has yet to start the agent it resumes.
     pub(crate) fn resume_starting(&self, state: &Path) -> bool {
-        self.resuming_since.is_some() && self.resumed(state).is_none()
+        self.resuming_since.is_some() && self.resumed(state) == Launched::Starting
     }
 
     /// Decides whether a resume worked, once its program ended or ran for a while. True when it did decide.
     pub(crate) fn settle_resume(&mut self, state: &Path, now: u64) -> bool {
         let Some(since) = self.resuming_since else { return false };
         match self.resumed(state) {
-            Some(true) if self.program_is_stable(now) => self.agent_since = since,
-            Some(false) => {}
+            Launched::Since(at) if now.saturating_sub(at) >= RAPID_LOSS_MS => self.agent_since = since,
+            Launched::Ended => {}
             _ => return false,
         }
         self.resuming_since = None;
@@ -259,5 +259,22 @@ mod tests {
         t.schedule_restart(100_000);
         assert_eq!(t.restart_delay_ms, 3000);
         assert!(t.is_live());
+    }
+
+    #[test]
+    fn an_agent_lost_again_before_its_resume_is_settled_is_still_the_same_one() {
+        let dir = crate::test_tmp().join(format!("hc-resume-{}", crate::platform::random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut reg = Registry::default();
+        let id = reg.create(NewTerminal { argv: vec!["sh".into()], keep: true, ..Default::default() }, 0).unwrap();
+        let t = reg.terminals.get_mut(&id).unwrap();
+        t.start_next_program(true);
+        t.start_next_program(true);
+        t.resume = Some(crate::resume::tests::starting("resume"));
+        crate::resume::tests::taken(&dir, "resume", 0, false);
+        assert!(t.check_agent(&dir, 0).is_ok(), "it runs again");
+        t.start_next_program(false);
+        assert!(t.check_agent(&dir, 0).is_err(), "a fresh shell");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

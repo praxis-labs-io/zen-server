@@ -13,6 +13,23 @@ struct Launch {
     shell: Vec<String>,
 }
 
+/// What a launch's file holds once its helper took it.
+#[derive(Deserialize, Serialize)]
+struct Claim {
+    #[serde(flatten)]
+    helper: Identity,
+    at_ms: u64,
+}
+
+/// How far a launch got.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Launched {
+    Starting,
+    /// Its program runs, since this time in ms.
+    Since(u64),
+    Ended,
+}
+
 pub(super) fn prepare(
     state: &Path,
     id: u32,
@@ -65,18 +82,18 @@ pub(crate) fn remove_launch(state: &Path, name: Option<&str>) {
     }
 }
 
-/// Whether launch `name`'s program runs: the process its helper became, or on Windows started. `None` until then.
-pub(crate) fn launched(state: &Path, name: &str) -> Option<bool> {
+/// How far launch `name` got. Its program is the process its helper became, or on Windows started.
+pub(crate) fn launched(state: &Path, name: &str) -> Launched {
     let path = state.join(name);
     if path.exists() {
-        return None;
+        return Launched::Starting;
     }
-    let Ok(claimed) = std::fs::read(path.with_extension("claim")) else { return Some(false) };
-    let helper: Identity = serde_json::from_slice(&claimed).ok()?;
+    let Ok(claimed) = std::fs::read(path.with_extension("claim")) else { return Launched::Ended };
+    let Ok(Claim { helper, at_ms }) = serde_json::from_slice(&claimed) else { return Launched::Starting };
     match platform::resume_process(helper.pid) {
-        ProcessState::Alive(p) => Some(p.identity == helper),
-        ProcessState::Gone => Some(false),
-        ProcessState::Unknown => None,
+        ProcessState::Alive(p) if p.identity == helper => Launched::Since(at_ms),
+        ProcessState::Alive(_) | ProcessState::Gone => Launched::Ended,
+        ProcessState::Unknown => Launched::Starting,
     }
 }
 
@@ -116,7 +133,8 @@ fn claim(path: &Path) -> io::Result<Launch> {
         let ProcessState::Alive(helper) = platform::resume_process(std::process::id()) else {
             return Err(io::ErrorKind::NotFound.into());
         };
-        std::fs::write(&claimed, serde_json::to_vec(&helper.identity)?)
+        let claim = Claim { helper: helper.identity, at_ms: crate::runtime::now_ms() };
+        std::fs::write(&claimed, serde_json::to_vec(&claim)?)
     };
     let data = read();
     if data.is_err() || recorded().is_err() {
@@ -167,15 +185,16 @@ mod tests {
         let contents = Launch { argv: vec!["example".into()], cwd: String::new(), shell: Vec::new() };
         serde_json::to_writer(platform::private_file(&path).unwrap(), &contents).unwrap();
         let name = path.file_name().unwrap().to_str().unwrap();
-        assert_eq!(launched(&dir, name), None, "nothing took it yet");
+        assert_eq!(launched(&dir, name), Launched::Starting, "nothing took it yet");
+        let before = crate::runtime::now_ms();
         assert_eq!(claim(&path).unwrap().argv, contents.argv);
-        assert_eq!(launched(&dir, name), Some(true), "this process took it");
+        assert!(matches!(launched(&dir, name), Launched::Since(at) if at >= before), "this process took it");
         assert!(claim(&path).is_err());
-        let another = Identity { pid: std::process::id(), start: 0 };
+        let another = Claim { helper: Identity { pid: std::process::id(), start: 0 }, at_ms: before };
         std::fs::write(path.with_extension("claim"), serde_json::to_vec(&another).unwrap()).unwrap();
-        assert_eq!(launched(&dir, name), Some(false), "a later process with its PID");
+        assert_eq!(launched(&dir, name), Launched::Ended, "a later process with its PID");
         remove_launch(&dir, Some(name));
-        assert_eq!(launched(&dir, name), Some(false));
+        assert_eq!(launched(&dir, name), Launched::Ended);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -193,7 +212,7 @@ mod tests {
         serde_json::to_writer(platform::private_file(&dir.join(&name)).unwrap(), &contents).unwrap();
         std::fs::set_permissions(dir.join(&name), std::fs::Permissions::from_mode(0o400)).unwrap();
         assert!(claim(&dir.join(&name)).is_ok(), "the program still resumes");
-        assert_eq!(launched(&dir, &name), Some(false));
+        assert_eq!(launched(&dir, &name), Launched::Ended);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

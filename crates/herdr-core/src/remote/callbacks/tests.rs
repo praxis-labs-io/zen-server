@@ -79,14 +79,14 @@ async fn what_is_left_to_type_never_goes_to_the_next_program() {
         tokio::spawn(async move {
             let steps =
                 vec![Step::Write(b"a".to_vec()), Step::Pause(Duration::from_secs(5)), Step::Write(b"b".to_vec())];
-            core.type_in(id, 0, Duration::ZERO, false, |_, _| Ok(((), steps))).await
+            core.type_in(id, 0, &[], Duration::ZERO, false, |_, _| Ok(((), steps))).await
         })
     };
     tokio::time::sleep(Duration::from_secs(1)).await;
     replace(&core, id);
     assert_eq!(typing.await.unwrap().err().map(|e| e.kind), Some("dropped".into()));
     assert_eq!(frames.try_iter().collect::<Vec<_>>(), [proto::frame(proto::INPUT, id, b"a")]);
-    let next = core.type_in(id, 1, Duration::ZERO, false, |_, _| Ok(((), vec![Step::Write(b"c".to_vec())]))).await;
+    let next = core.type_in(id, 1, &[], Duration::ZERO, false, |_, _| Ok(((), vec![Step::Write(b"c".to_vec())]))).await;
     assert!(next.is_ok(), "the terminal takes input again");
     drop(core);
     remove_root(&root);
@@ -150,9 +150,91 @@ async fn a_note_waits_until_a_resume_has_started_the_agent_it_is_for() {
     let delivering = tokio::spawn(core.clone().run_jobs(queue));
     tokio::time::sleep(Duration::from_secs(90)).await;
     assert!(!typed().contains("a child exited"), "its shell reported before the agent started");
-    crate::resume::tests::taken(&state, "resume.json", false);
+    crate::resume::tests::taken(&state, "resume.json", now_ms(), false);
     tokio::time::sleep(Duration::from_secs(90)).await;
     assert!(typed().contains("a child exited"));
+    delivering.abort();
+    let _ = delivering.await;
+    drop(core);
+    remove_root(&root);
+}
+
+/// The terminal's first program was lost, and its resume runs but has yet to last.
+fn resumed_just_now(core: &Core, id: u32) -> Grant {
+    crate::resume::tests::taken(&core.paths.state, "resume.json", now_ms(), false);
+    let mut st = core.lock();
+    let t = st.reg.terminals.get_mut(&id).unwrap();
+    t.afar.insert("away".into());
+    (t.created_ms, t.program, t.agent_since, t.resuming_since) = (0, 1, 1, Some(0));
+    t.resume = Some(crate::resume::tests::starting("resume.json"));
+    Grant { machine: "away".into(), program: 0 }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_message_stops_where_its_resumed_agent_ends_or_its_grant_is_taken_back() {
+    for (ends, set_aside) in [(true, false), (true, true), (false, false)] {
+        let (core, root) = test_core();
+        let (id, frames) = fake_terminal(&core);
+        let grant = resumed_just_now(&core, id);
+        let typing = {
+            let core = core.clone();
+            tokio::spawn(async move {
+                if set_aside {
+                    let steps = vec![
+                        Step::SetAside(b"set aside".to_vec()),
+                        Step::Pause(Duration::from_millis(200)),
+                        Step::Write(b"text".to_vec()),
+                    ];
+                    return core.type_in(id, 0, &[], Duration::ZERO, true, |_, _| Ok(((), steps))).await;
+                }
+                let how =
+                    Typing { force: false, only_if: None, enter: true, caller: Some("away/t9"), grant: Some(&grant) };
+                core.send(id, "text", how).await.map(drop)
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if ends {
+            crate::resume::tests::taken(&core.paths.state, "resume.json", now_ms(), true);
+        } else {
+            core.lock().reg.terminals.get_mut(&id).unwrap().afar.clear();
+        }
+        let failed = typing.await.unwrap().err().map(|e| e.kind);
+        let typed: Vec<_> = frames.try_iter().collect();
+        assert_eq!(typed.len(), 1, "only what came before it, ends {ends}, set aside {set_aside}: {typed:?}");
+        assert_eq!(failed.as_deref(), Some(if ends { "dropped" } else { "denied" }));
+        drop(core);
+        remove_root(&root);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_note_stops_where_its_resumed_agent_ends() {
+    let (core, root) = test_core();
+    let (id, frames) = fake_terminal(&core);
+    let grant = resumed_just_now(&core, id);
+    {
+        let mut st = core.lock();
+        st.afar_notes.insert(id, vec![(grant, "a child exited".into())]);
+        let (state, id_of_root) = ("idle", String::new());
+        let (app, title, message) = (String::new(), String::new(), String::new());
+        let idle = ghostty_vt::StatusReport { state, kind: None, progress: None, id: id_of_root, app, title, message };
+        core.take_report(&mut st, id, &idle);
+        st.reg.terminals.get_mut(&id).unwrap().pid = Some(42);
+    }
+    let (jobs, queue) = mpsc::unbounded_channel();
+    jobs.send(crate::notes::Job::Notes(id)).ok().unwrap();
+    let delivering = tokio::spawn(core.clone().run_jobs(queue));
+    let input = || frames.try_iter().filter(|frame| frame[0] == proto::INPUT);
+    let mut typed = Vec::new();
+    while typed.is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        typed.extend(input());
+    }
+    crate::resume::tests::taken(&core.paths.state, "resume.json", now_ms(), true);
+    tokio::time::sleep(Duration::from_secs(90)).await;
+    typed.extend(input());
+    assert_eq!(typed.len(), 1, "the note's paste, without Enter: {typed:?}");
+    assert!(!core.lock().afar_notes.contains_key(&id), "it is dropped");
     delivering.abort();
     let _ = delivering.await;
     drop(core);

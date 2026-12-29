@@ -3,6 +3,7 @@
 //! never interleave with each other, and never with a person typing.
 
 use crate::holder_proto as proto;
+use crate::remote::Grant;
 use crate::rpc::RpcError;
 use crate::runtime::{Core, State};
 use crate::terminals::Terminal;
@@ -461,7 +462,7 @@ pub struct Typing<'a> {
     /// Who types (`t3`, or `machine/t3`): its parent may answer its question.
     pub caller: Option<&'a str>,
     /// What lets a caller on another machine type, checked again as it goes in.
-    pub(crate) grant: Option<&'a crate::remote::Grant>,
+    pub(crate) grant: Option<&'a Grant>,
 }
 
 /// Which message a paste is, for what it checks and records as it goes in.
@@ -496,18 +497,23 @@ pub enum Interrupted {
 }
 
 impl Core {
-    /// Types `steps` (built by `prepare` from the live state) into terminal `id`, while its agent that ran as
-    /// `program` still does.
+    /// Types `steps` (built by `prepare` from the live state) into terminal `id`, for as long as its agent that ran
+    /// as `program` does and `grants` hold.
     /// `quiet`: how long a person must have stopped typing first.
     /// `submits`: also wait for their unfinished draft, releasing immediately on send/clear.
-    pub async fn type_in<T>(
+    pub(crate) async fn type_in<T>(
         &self,
         id: u32,
         program: u64,
+        grants: &[&Grant],
         quiet: Duration,
         submits: bool,
         prepare: impl FnOnce(&State, &Terminal) -> Result<(T, Vec<Step>), RpcError>,
     ) -> Result<T, RpcError> {
+        let may_go_on = |t: &Terminal| {
+            t.check_agent(&self.paths.state, program)?;
+            grants.iter().try_for_each(|grant| t.check_grant(&self.paths.state, grant))
+        };
         let draft = draft_timeout(&self.paths.config);
         let queue = self.lock().queues.entry(id).or_default().clone();
         let sends = self.lock().sends.entry(id).or_default().clone();
@@ -539,7 +545,7 @@ impl Core {
                         )
                     })?;
                     t.check_program()?;
-                    t.check_agent(&self.paths.state, program)?;
+                    may_go_on(t)?;
                     let typed_into = t.program;
                     let left = st.gates.get(&id).map_or(Duration::ZERO, |g| g.wait(quiet, submits, draft));
                     if left.is_zero() {
@@ -576,7 +582,7 @@ impl Core {
         for step in steps {
             if let Step::Pause(d) = step {
                 tokio::time::sleep(d).await;
-            } else if let Err(e) = self.take_step(id, typed_into, step) {
+            } else if let Err(e) = self.take_step(id, typed_into, may_go_on, step) {
                 lost = Some(e);
                 break;
             }
@@ -596,11 +602,18 @@ impl Core {
         Ok(out)
     }
 
-    fn take_step(&self, id: u32, program: u64, step: Step) -> Result<(), RpcError> {
+    fn take_step(
+        &self,
+        id: u32,
+        program: u64,
+        may_go_on: impl Fn(&Terminal) -> Result<(), RpcError>,
+        step: Step,
+    ) -> Result<(), RpcError> {
         let mut st = self.lock();
         if st.reg.program(id) != program {
             return Err(crate::kept::replaced(&crate::terminals::address(id)));
         }
+        st.reg.terminals.get(&id).map_or(Ok(()), may_go_on)?;
         match step {
             Step::MarkTask => crate::task_marks::mark(&mut st, id),
             Step::FirstTask(bytes) => {
@@ -691,10 +704,7 @@ impl Core {
         let hold = if let Message::Held { hold, .. } = message { Some(hold) } else { None };
         let notes_on = matches!(message, Message::Plain { tag: true, .. }) && self.notes_on();
         let draft_wait = draft_timeout(&self.paths.config);
-        self.type_in(id, program, quiet(), true, |st, t| {
-            if let Some(grant) = grant {
-                t.check_grant(&self.paths.state, grant)?;
-            }
+        self.type_in(id, program, grant.as_slice(), quiet(), true, |st, t| {
             if let Message::Held { agent_gen, .. } = message
                 && (t.agent_gen != agent_gen
                     || (!t.reported && t.held.is_none() && t.foreground.as_ref().is_some_and(|f| f.shell)))
@@ -815,7 +825,7 @@ impl Core {
         caller: Option<&str>,
     ) -> Result<(Option<String>, u64), RpcError> {
         let program = self.lock().reg.program(id);
-        self.type_in(id, program, quiet(), false, |st, t| {
+        self.type_in(id, program, &[], quiet(), false, |st, t| {
             may_type(t, force, caller)?;
             let screen = st.screens.get(&id).expect("live terminal has a screen");
             let mut steps = Vec::new();
@@ -847,7 +857,7 @@ impl Core {
         };
         let before = if reported { -1 } else { self.foreground(id).await };
         let key = self
-            .type_in(id, program, Duration::ZERO, false, |st, t| {
+            .type_in(id, program, &[], Duration::ZERO, false, |st, t| {
                 let default = if reported { "esc" } else { "ctrl+c" };
                 let key = t.stop.clone().unwrap_or_else(|| default.into());
                 let screen = st.screens.get(&id).expect("live terminal has a screen");

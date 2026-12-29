@@ -680,16 +680,20 @@ impl Core {
         // Notes from other machines were decided there: type them as they are.
         let (program, afar) = {
             let mut st = self.lock();
-            (st.reg.program(parent), st.afar_notes.remove(&parent).unwrap_or_default())
+            let mut afar = st.afar_notes.remove(&parent).unwrap_or_default();
+            if let Some(t) = st.reg.terminals.get(&parent) {
+                let denied = |e: RpcError| e.kind == "denied";
+                afar.retain(|(grant, _)| !t.check_grant(&self.paths.state, grant).is_err_and(denied));
+            }
+            (st.reg.program(parent), afar)
         };
+        let grants: Vec<_> = afar.iter().map(|(grant, _)| grant).collect();
         let typed = self
-            .type_in(parent, program, quiet, true, |st, t| {
+            .type_in(parent, program, &grants, quiet, true, |st, t| {
                 if !self.ready_for_note(t) {
                     return Err(RpcError::new("busy", "the parent got busy", ""));
                 }
                 let kids = self.unseen(st, &crate::terminals::address(parent));
-                let afar: Vec<_> =
-                    afar.iter().filter(|(grant, _)| t.check_grant(&self.paths.state, grant).is_ok()).collect();
                 if kids.is_empty() && afar.is_empty() {
                     return Ok((Vec::new(), Vec::new()));
                 }
@@ -697,7 +701,7 @@ impl Core {
                     .iter()
                     .flat_map(|(id, news)| self.notes_for(st, *id, &st.reg.terminals[id].address, *news))
                     .collect();
-                text.extend(afar.into_iter().map(|(_, note)| note.clone()));
+                text.extend(afar.iter().map(|(_, note)| note.clone()));
                 let bracketed = st.screens.get(&parent).is_some_and(|s| s.dec_mode(2004));
                 let told = kids
                     .iter()

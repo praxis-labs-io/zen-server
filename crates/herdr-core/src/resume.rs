@@ -2,7 +2,7 @@
 mod launch;
 mod protocol;
 
-pub(crate) use launch::{helper, launched, remove_launch};
+pub(crate) use launch::{Launched, helper, launched, remove_launch};
 use protocol::Stream;
 
 use crate::platform::{self, ProcessState};
@@ -14,7 +14,7 @@ use std::io;
 
 pub(crate) const TOKEN: &str = "OSC7577_TOKEN";
 const EXIT_GRACE_MS: u64 = 2000;
-const RAPID_LOSS_MS: u64 = 10_000;
+pub(crate) const RAPID_LOSS_MS: u64 = 10_000;
 
 pub(crate) fn prepare_state(state: &std::path::Path, registry: &mut crate::terminals::Registry) {
     let unavailable = platform::secure_state_dir(state)
@@ -306,18 +306,20 @@ pub(crate) mod tests {
         Resume { launch: Some(name.into()), ..state() }
     }
 
-    /// Launch `name` as its helper leaves it: taken by this process, or by one gone since.
-    pub(crate) fn taken(dir: &std::path::Path, name: &str, gone: bool) {
+    /// Launch `name` as its helper leaves it: taken at `at_ms` by this process, or by one gone since.
+    pub(crate) fn taken(dir: &std::path::Path, name: &str, at_ms: u64, gone: bool) {
         let ProcessState::Alive(this) = platform::resume_process(std::process::id()) else { panic!("this one runs") };
-        let helper = Identity { start: if gone { 0 } else { this.identity.start }, ..this.identity };
+        let Identity { pid, start } = this.identity;
+        let claim = serde_json::json!({"pid": pid, "start": if gone { 0 } else { start }, "at_ms": at_ms});
         let _ = std::fs::remove_file(dir.join(name));
-        std::fs::write(dir.join(name).with_extension("claim"), serde_json::to_vec(&helper).unwrap()).unwrap();
+        std::fs::write(dir.join(name).with_extension("claim"), claim.to_string()).unwrap();
     }
 
     #[test]
     fn a_resumed_program_is_the_lost_agent_for_good_once_it_ran_as_long_as_a_stable_one() {
         let dir = crate::test_tmp().join(format!("hc-resume-{}", platform::random_hex()));
         std::fs::create_dir_all(&dir).unwrap();
+        let shell_took = 8_000;
         for (ran, stays) in [(9_999, false), (10_000, true)] {
             let mut reg = crate::terminals::Registry::default();
             let new = crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() };
@@ -325,12 +327,12 @@ pub(crate) mod tests {
             let t = reg.terminals.get_mut(&id).unwrap();
             (t.program, t.agent_since, t.resuming_since) = (1, 1, Some(0));
             (t.program_started_ms, t.resume) = (Some(0), Some(starting("resume")));
-            taken(&dir, "resume", false);
+            taken(&dir, "resume", shell_took, false);
             assert!(t.check_agent(&dir, 0).is_ok(), "it runs");
-            t.settle_resume(&dir, ran);
+            t.settle_resume(&dir, shell_took + ran);
             assert!(t.check_agent(&dir, 0).is_ok(), "it still runs");
-            taken(&dir, "resume", true);
-            t.settle_resume(&dir, ran + 500);
+            taken(&dir, "resume", shell_took, true);
+            t.settle_resume(&dir, shell_took + ran + 500);
             assert_eq!(t.check_agent(&dir, 0).is_ok(), stays, "the shell it left after {ran} ms");
             assert!(t.check_agent(&dir, 1).is_ok(), "what is for the current program");
         }
