@@ -30,7 +30,7 @@ async fn provisional_grants_survive_only_successful_or_ambiguous_launches() {
             .reg
             .create(crate::terminals::NewTerminal { argv: vec!["true".into()], ..Default::default() }, 0)
             .unwrap();
-        let params = json!({"caller": format!("here/{}", crate::terminals::address(parent))});
+        let params = json!({"caller": format!("here/{}", crate::terminals::address(parent)), "caller_program": 0});
         let a = RunGrant::start(&core, &machine, "terminal.run", &params).unwrap();
         let b = RunGrant::start(&core, &machine, "terminal.run", &params).unwrap();
         a.answered(&first.unwrap());
@@ -49,6 +49,45 @@ async fn provisional_grants_survive_only_successful_or_ambiguous_launches() {
     core.flush_saved().await.unwrap();
     drop(core);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn each_runs_outcome_counts_only_for_the_program_that_asked_for_it() {
+    let (core, root) = crate::runtime::tests::test_core();
+    let machine: Machine = serde_json::from_value(json!({
+        "name": "away", "target": "away", "id": "away", "host": "away", "version": "test"
+    }))
+    .unwrap();
+    let info = core.info.id.clone();
+    for (old_started, new_started, last) in
+        [(true, true, Some(1)), (true, false, Some(0)), (false, true, Some(1)), (false, false, None)]
+    {
+        for old_answers_first in [true, false] {
+            let new = crate::terminals::NewTerminal { argv: vec!["true".into()], ..Default::default() };
+            let parent = core.lock().reg.create(new, 0).unwrap();
+            let run = |program: u64| {
+                let caller = format!("{info}/{}", crate::terminals::address(parent));
+                let params = json!({"caller": caller, "caller_program": program});
+                RunGrant::start(&core, &machine, "terminal.run", &params).unwrap()
+            };
+            let answer = |started: bool| match started {
+                true => Ok(json!({})),
+                false => Err(RpcError::new("name_taken", "", "")),
+            };
+            let (old, new) = (run(0), run(1));
+            if old_answers_first {
+                old.answered(&answer(old_started));
+                new.answered(&answer(new_started));
+            } else {
+                new.answered(&answer(new_started));
+                old.answered(&answer(old_started));
+            }
+            let now = core.lock().reg.terminals[&parent].last_program_on("away");
+            assert_eq!(now, last, "old {old_started}, new {new_started}, old first {old_answers_first}");
+        }
+    }
+    drop(core);
+    crate::runtime::tests::remove_root(&root);
 }
 
 #[test]

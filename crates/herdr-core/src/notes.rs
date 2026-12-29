@@ -8,6 +8,7 @@ use crate::rpc::RpcError;
 use crate::runtime::{Core, State, now_ms};
 use crate::status::Status;
 use crate::terminals::{Terminal, UserEnd, parse_id};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -595,6 +596,8 @@ impl Core {
                     let start = self.lock().note_tasks.insert(parent);
                     if start {
                         tokio::spawn(self.clone().deliver_notes(parent));
+                    } else {
+                        self.changed.notify_waiters();
                     }
                 }
                 Job::Settle(id, seq) => {
@@ -610,12 +613,12 @@ impl Core {
                     if kids.is_empty() {
                         continue;
                     }
-                    let notes: Vec<String> = kids
-                        .iter()
-                        .flat_map(|(id, news)| {
-                            self.notes_for(&st, *id, &format!("{called}/{}", crate::terminals::address(*id)), *news)
-                        })
-                        .collect();
+                    let mut notes: BTreeMap<Option<u64>, Vec<String>> = BTreeMap::new();
+                    for (id, news) in &kids {
+                        let program = st.reg.terminals[id].origin.as_ref().map(|origin| origin.program);
+                        let address = format!("{called}/{}", crate::terminals::address(*id));
+                        notes.entry(program).or_default().extend(self.notes_for(&st, *id, &address, *news));
+                    }
                     for (id, news) in &kids {
                         let t = st.reg.terminals.get_mut(id).expect("listed");
                         t.task_news = false;
@@ -625,7 +628,9 @@ impl Core {
                         }
                     }
                     self.save(&st);
-                    crate::remote::tell_peer(&self, &mut st, &parent, &notes);
+                    for (program, notes) in notes {
+                        crate::remote::tell_peer(&self, &mut st, &parent, program, &notes);
+                    }
                 }
                 Job::Orphaned(parent) => {
                     let address = crate::terminals::address(parent);
@@ -643,10 +648,20 @@ impl Core {
         crate::config::load(&self.paths.config).map(|c| c.notes.unwrap_or(true)).unwrap_or(true)
     }
 
+    fn ready_for_note(&self, st: &State, t: &Terminal) -> bool {
+        let waits = |grant| t.check_grant(&self.paths.state, now_ms(), grant).is_err_and(|e| e.kind == "unavailable");
+        let all_wait = || {
+            st.afar_notes.get(&t.id()).is_some_and(|notes| notes.iter().all(|(grant, _)| waits(grant)))
+                && self.unseen(st, &t.address).is_empty()
+        };
+        can_take_note(t) && !all_wait()
+    }
+
     async fn deliver_notes(self: Arc<Self>, parent: u32) {
         let enabled = self.notes_on();
         loop {
-            let ready = |st: &State| st.reg.terminals.get(&parent).is_none_or(|t| !t.is_live() || can_take_note(t));
+            let ready =
+                |st: &State| st.reg.terminals.get(&parent).is_none_or(|t| !t.is_live() || self.ready_for_note(st, t));
             while !self.wait_for(Duration::from_secs(60), ready).await {}
             let alive = self.lock().reg.terminals.get(&parent).is_some_and(|t| t.is_live());
             if !alive || !enabled {
@@ -670,9 +685,26 @@ impl Core {
     async fn type_note(&self, parent: u32) -> Result<bool, RpcError> {
         let quiet = crate::config::delivery(&self.paths.config).notes_quiet.unwrap_or_else(crate::input::quiet);
         // Notes from other machines were decided there: type them as they are.
-        let afar = self.lock().afar_notes.remove(&parent).unwrap_or_default();
+        let (program, afar) = {
+            let mut st = self.lock();
+            let (mut afar, mut waiting) = (Vec::new(), Vec::new());
+            let notes = st.afar_notes.remove(&parent).unwrap_or_default();
+            for note in notes {
+                let Some(t) = st.reg.terminals.get(&parent) else { break };
+                match t.check_grant(&self.paths.state, now_ms(), &note.0) {
+                    Ok(()) => afar.push(note),
+                    Err(e) if e.kind == "unavailable" => waiting.push(note),
+                    Err(_) => {}
+                }
+            }
+            if !waiting.is_empty() {
+                st.afar_notes.insert(parent, waiting);
+            }
+            (st.reg.program(parent), afar)
+        };
+        let grants: Vec<_> = afar.iter().map(|(grant, _)| grant).collect();
         let typed = self
-            .type_in(parent, quiet, true, |st, t| {
+            .type_in(parent, program, &grants, quiet, true, |st, t| {
                 if !can_take_note(t) {
                     return Err(RpcError::new("busy", "the parent got busy", ""));
                 }
@@ -684,7 +716,7 @@ impl Core {
                     .iter()
                     .flat_map(|(id, news)| self.notes_for(st, *id, &st.reg.terminals[id].address, *news))
                     .collect();
-                text.extend(afar.iter().cloned());
+                text.extend(afar.iter().map(|(_, note)| note.clone()));
                 let bracketed = st.screens.get(&parent).is_some_and(|s| s.dec_mode(2004));
                 let told = kids
                     .iter()

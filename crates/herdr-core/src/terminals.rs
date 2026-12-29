@@ -3,6 +3,7 @@
 //! Pure state, no IO; the core persists `Registry` as JSON.
 
 use crate::platform::signal;
+use crate::remote::Origin;
 use crate::rpc::RpcError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -197,9 +198,27 @@ pub struct Terminal {
     /// What runs in it right now and where (null once it has finished).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub foreground: Option<crate::foreground::Foreground>,
-    /// Machines (core ids) it started work on: they may call back to it.
+    /// Machines (core ids) it started work on: its children there are waited for and end with it.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub afar: std::collections::BTreeSet<String>,
+    /// The latest of its programs to start work on each machine in `afar` (absent: 0): work there may call back to it
+    /// while the agent that started it runs (`Terminal::check_grant`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(skip)]
+    pub(crate) afar_programs: BTreeMap<String, u64>,
+    /// Which of its programs runs: 0, then one more for each recovery.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub program: u64,
+    /// The first of its programs that ran the agent it runs now: a resumed agent keeps it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub agent_since: u64,
+    /// The `agent_since` of the agent a recovery is resuming, until that is known to have worked or not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resuming_since: Option<u64>,
+    /// The program on another machine whose work it is part of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub(crate) origin: Option<Origin>,
     /// It holds this machine awake (`awake.on`) while live.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub awake: Option<Awake>,
@@ -361,6 +380,7 @@ pub struct Registry {
 pub struct NewTerminal {
     pub template: Option<crate::templates::Template>,
     pub parent: Option<String>,
+    pub(crate) origin: Option<Origin>,
     pub notify: bool,
     pub die_with_parent: bool,
     pub rm: bool,
@@ -466,6 +486,11 @@ impl Registry {
                 paste_gap_ms: new.template.as_ref().and_then(|t| t.paste_gap_ms),
                 foreground: None,
                 afar: Default::default(),
+                afar_programs: BTreeMap::new(),
+                program: 0,
+                agent_since: 0,
+                resuming_since: None,
+                origin: new.origin,
                 template: new.template.map(|t| t.name),
                 first_message: None,
                 holder: None,
@@ -473,6 +498,11 @@ impl Registry {
             },
         );
         Ok(id)
+    }
+
+    /// Which of its programs terminal `id` runs (0 for one not here).
+    pub(crate) fn program(&self, id: u32) -> u64 {
+        self.terminals.get(&id).map_or(0, |t| t.program)
     }
 
     fn live_named(&self, name: &str) -> Option<&Terminal> {
@@ -615,6 +645,11 @@ const PRIVATE: &[&str] = &[
     "full_screen",
     "win32_input",
     "afar",
+    "afar_programs",
+    "program",
+    "agent_since",
+    "resuming_since",
+    "origin",
     "last_cwd",
     "stale_report",
     "restart_env",

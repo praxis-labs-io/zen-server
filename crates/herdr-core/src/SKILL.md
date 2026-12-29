@@ -387,31 +387,29 @@ paths start at your current folder. Prefer explicit paths for remote work.
   A local `DISPLAY` or `WAYLAND_DISPLAY` is left out only when its socket is
   missing or refuses connections. Host displays (including SSH forwarding) stay as they are.
   A missing `XAUTHORITY` file does not remove a display.
-- `hc keep <t>` (or `run --keep`) brings back a lost terminal in place.
-  It uses the running program's OSC 7577 resume command when available,
-  and starts a shell otherwise: the API run's `restart_shell` argv if it gave
-  one, else the configured shell. A resume starts through that shell when its
-  only options are login and interactive, else through the configured shell.
-  Windows resume requires PowerShell.
-  Resume requires an unelevated core and a private state directory. On Windows the state directory must be inside the user profile.
-  Windows passes the resolved program path as `argv[0]`.
-  On Windows a program started as the terminal's first process comes back inside PowerShell from its second resume on.
-  `hc keep <t> --off` disables recovery. Signal death
-  without an exit code is loss too. When a signal ends the terminal's first process while its holder is healthy,
-  SIGHUP and SIGTERM keep that process's resume command. Other signals clear it.
-  After a grace delay, recovery runs on
-  every OS, including after a host shutdown. On macOS, shutdown warnings
-  preserve kept programs even if they catch a signal and exit with a code;
-  on Linux, systemd stops the core before its holders. Ordinary exits and
-  explicit kills remain final. Set `restore_screen = true` in
-  `~/.config/herdr-core/config.toml` (Windows: `%APPDATA%\herdr-core\config.toml`)
-  to show the lost program's last saved screen above its replacement, separated
-  by a divider. It defaults to false and applies at the next recovery. On Windows,
-  the old screen is in history. `hc read` includes restored text, so scripts
-  reading it can match old output. Saved screens are consumed or discarded once; a power cut
-  that saves nothing starts blank. Streams end on loss; reattach after the
-  restarted event. Pending input/attach may be unavailable: retry after recovery.
-  A resume update or clear sent while the core was down for more than a minute is missed. The program's next report fixes it.
+- `hc keep <t>` (or `run --keep`) brings back a lost terminal in place. It uses the running program's OSC 7577 resume
+  command when available, and starts a shell otherwise: the API run's `restart_shell` argv if it gave one, else the
+  configured shell. A resume starts through that shell when its only options are login and interactive, else through the
+  configured shell. Windows resume requires PowerShell. Resume requires an unelevated core and a private state directory. On
+  Windows the state directory must be inside the user profile. Windows passes the resolved program path as `argv[0]`. On
+  Windows a program started as the terminal's first process comes back inside PowerShell from its second resume on. `hc keep
+  <t> --off` disables recovery. Signal death without an exit code is loss too. When a signal ends the terminal's first
+  process while its holder is healthy, SIGHUP and SIGTERM keep that process's resume command. Other signals clear it. After
+  a grace delay, recovery runs on every OS, including after a host shutdown. On macOS, shutdown warnings preserve kept
+  programs even if they catch a signal and exit with a code; on Linux, systemd stops the core before its holders. Ordinary
+  exits and explicit kills remain final. Set `restore_screen = true` in `~/.config/herdr-core/config.toml` (Windows:
+  `%APPDATA%\herdr-core\config.toml`) to show the lost program's last saved screen above its replacement, separated by a
+  divider. It defaults to false and applies at the next recovery. On Windows, the old screen is in history. `hc read`
+  includes restored text, so scripts reading it can match old output. Saved screens are consumed or discarded once; a power
+  cut that saves nothing starts blank. Streams end on loss; reattach after the restarted event. Pending input/attach may be
+  unavailable: retry after recovery. In a fresh shell, or one left by a resumed program that ended within 10 seconds, core
+  stops typing what was meant for the lost program once it notices the loss (`dropped`); text already typed may reach the
+  shell. Children it started on other machines get `denied` when they call, and their notes are dropped. While a shell may
+  still start the resume, for up to 60 seconds, they get `unavailable` and their notes wait. A child from before an update
+  or on an older core is let in again once a new program starts work on that machine. Local children are not detached: their
+  notes and calls still arrive. `hc wait --children` counts all of them, and they end with the terminal. A resumed program
+  keeps all. A resume update or clear sent while the core was down for more than a minute is missed. The program's next
+  report fixes it.
 - Once work is accepted: `hc kill <t>`, then `hc rm <t>`. Only clean up
   terminals you started; `hc ls` includes your user's other live work.
 - `hc update` also restarts an older running core when the installed binary

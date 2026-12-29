@@ -201,7 +201,7 @@ async fn a_set_aside_key_is_pressed_only_over_a_draft_still_there_as_the_send_go
     let (core, root) = crate::runtime::tests::test_core();
     let (id, frames) = crate::runtime::tests::fake_terminal(&core);
     core.lock().reg.terminals.get_mut(&id).unwrap().created_ms = 0;
-    let how = Typing { force: false, only_if: None, enter: true, caller: None };
+    let how = Typing { force: false, only_if: None, enter: true, caller: None, grant: None };
     let set_aside = proto::frame(proto::INPUT, id, b"\x13");
     let hold = Hold { set_aside: Some("ctrl+s"), waits_out_block: false };
     for draft in [0, 3] {
@@ -221,7 +221,7 @@ async fn a_held_send_goes_back_to_waiting_when_a_draft_appears_before_it_types()
     let (id, frames) = crate::runtime::tests::fake_terminal(&core);
     core.lock().reg.terminals.get_mut(&id).unwrap().created_ms = 0;
     std::fs::write(&core.paths.config, "draft_wait = 0\n").unwrap();
-    let how = Typing { force: false, only_if: None, enter: true, caller: None };
+    let how = Typing { force: false, only_if: None, enter: true, caller: None, grant: None };
     {
         let mut st = core.lock();
         let gate = st.gates.entry(id).or_default();

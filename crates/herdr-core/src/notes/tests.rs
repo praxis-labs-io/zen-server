@@ -779,7 +779,7 @@ async fn a_rest_during_the_send_that_answered_the_block_is_still_news() {
         (t.reported, t.pid, t.parent, t.notify) = (true, Some(42), Some("t9".into()), true);
     }
     reports(&core, child, "blocked", Some("question"));
-    let how = crate::input::Typing { force: false, only_if: None, enter: true, caller: Some("t9") };
+    let how = crate::input::Typing { force: false, only_if: None, enter: true, caller: Some("t9"), grant: None };
     let rests = async {
         tokio::time::sleep(Duration::from_millis(1500)).await;
         assert!(!core.unseen(&core.lock(), "t9").contains(&(child, true)), "answered");

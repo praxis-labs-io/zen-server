@@ -2,7 +2,7 @@
 mod launch;
 mod protocol;
 
-pub(crate) use launch::{helper, remove_launch};
+pub(crate) use launch::{Launched, helper, launched, remove_launch};
 use protocol::Stream;
 
 use crate::platform::{self, ProcessState};
@@ -14,7 +14,7 @@ use std::io;
 
 pub(crate) const TOKEN: &str = "OSC7577_TOKEN";
 const EXIT_GRACE_MS: u64 = 2000;
-const RAPID_LOSS_MS: u64 = 10_000;
+pub(crate) const RAPID_LOSS_MS: u64 = 10_000;
 
 pub(crate) fn prepare_state(state: &std::path::Path, registry: &mut crate::terminals::Registry) {
     let unavailable = platform::secure_state_dir(state)
@@ -199,6 +199,12 @@ impl Resume {
         launch::prepare(state, id, shell, cwd, record).ok()
     }
 
+    /// Whether the program it would start again is the one its own launch started.
+    pub(crate) fn resumes_its_own(&self, state: &std::path::Path) -> bool {
+        let helper = self.launch.as_deref().and_then(|name| launch::taken_by(state, name));
+        self.choice().zip(helper).is_some_and(|(r, helper)| r.owner == helper || r.ancestors.contains(&helper))
+    }
+
     fn owners(&self) -> impl Iterator<Item = Identity> + '_ {
         self.words.values().filter_map(|w| w.record.as_ref().map(|r| r.owner))
     }
@@ -249,8 +255,19 @@ impl Core {
                 && !platform::host_shutdown_in_progress()
         };
         let (scope, owners) = {
-            let st = self.lock();
-            let Some(t) = st.reg.terminals.get(&id).filter(|_| healthy(&st)) else { return };
+            let mut st = self.lock();
+            if !healthy(&st) {
+                return;
+            }
+            if st
+                .reg
+                .terminals
+                .get_mut(&id)
+                .is_some_and(|t| t.settle_resume(&self.paths.state, crate::runtime::now_ms()))
+            {
+                self.save(&st);
+            }
+            let Some(t) = st.reg.terminals.get(&id) else { return };
             let Some(resume) = &t.resume else { return };
             (t.scope.clone(), resume.owners().collect::<Vec<_>>())
         };
@@ -286,9 +303,78 @@ impl Core {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use protocol::{Action, Report};
+
+    /// A resume from launch `name`, which its helper has yet to take.
+    pub(crate) fn starting(name: &str) -> Resume {
+        Resume { launch: Some(name.into()), ..state() }
+    }
+
+    /// A resume from launch `name` that got a report: from this process, or from one gone since.
+    pub(crate) fn reported(name: &str, gone: bool) -> Resume {
+        let ProcessState::Alive(this) = platform::resume_process(std::process::id()) else { panic!("this one runs") };
+        let owner = Identity { start: if gone { 0 } else { this.identity.start }, ..this.identity };
+        let (argv, ancestors) = (vec!["example".into()], Vec::new());
+        let record = Record { owner, ancestors, argv, reported_cwd: None, owner_cwd: None, gone_since: None };
+        let mut resume = starting(name);
+        resume.words.insert(owner.pid, Word { time: 0, offset: 0, record: Some(record) });
+        resume
+    }
+
+    /// Launch `name` as its helper leaves it: taken at `at_ms` by this process, or by one gone since.
+    pub(crate) fn taken(dir: &std::path::Path, name: &str, at_ms: u64, gone: bool) {
+        let ProcessState::Alive(this) = platform::resume_process(std::process::id()) else { panic!("this one runs") };
+        let Identity { pid, start } = this.identity;
+        let claim = serde_json::json!({"pid": pid, "start": if gone { 0 } else { start }, "at_ms": at_ms});
+        let _ = std::fs::remove_file(dir.join(name));
+        std::fs::write(dir.join(name).with_extension("claim"), claim.to_string()).unwrap();
+    }
+
+    #[test]
+    fn a_resumed_program_is_the_lost_agent_for_good_once_it_ran_as_long_as_a_stable_one() {
+        let dir = crate::test_tmp().join(format!("hc-resume-{}", platform::random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shell_took = 8_000;
+        for (ran, stays) in [(9_999, false), (10_000, true)] {
+            let mut reg = crate::terminals::Registry::default();
+            let new = crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() };
+            let id = reg.create(new, 0).unwrap();
+            let t = reg.terminals.get_mut(&id).unwrap();
+            (t.program, t.agent_since, t.resuming_since) = (1, 1, Some(0));
+            (t.program_started_ms, t.resume) = (Some(0), Some(starting("resume")));
+            taken(&dir, "resume", shell_took, false);
+            assert!(t.check_agent(&dir, 0, 0).is_ok(), "it runs");
+            t.settle_resume(&dir, shell_took + ran);
+            assert!(t.check_agent(&dir, 0, 0).is_ok(), "it still runs");
+            taken(&dir, "resume", shell_took, true);
+            t.settle_resume(&dir, shell_took + ran + 500);
+            assert_eq!(t.check_agent(&dir, 0, 0).is_ok(), stays, "the shell it left after {ran} ms");
+            assert!(t.check_agent(&dir, 0, 1).is_ok(), "what is for the current program");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_resume_whose_program_ended_is_undecided_until_that_program_would_not_be_started_again() {
+        let dir = crate::test_tmp().join(format!("hc-resume-{}", platform::random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut reg = crate::terminals::Registry::default();
+        let new = crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() };
+        let id = reg.create(new, 0).unwrap();
+        let t = reg.terminals.get_mut(&id).unwrap();
+        (t.program, t.agent_since, t.resuming_since) = (1, 1, Some(0));
+        t.resume = Some(reported("resume", true));
+        taken(&dir, "resume", 0, true);
+        let owner = t.resume.as_ref().unwrap().owners().next().unwrap();
+        for (now, decided) in [(4_000, false), (5_999, false), (6_000, true)] {
+            t.resume.as_mut().unwrap().check_exit(owner, true, now);
+            assert_eq!(t.settle_resume(&dir, now), decided, "after {now} ms");
+            assert!(t.check_agent(&dir, now, 0).is_err(), "nothing for it reaches the shell it left");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn state() -> Resume {
         Resume {

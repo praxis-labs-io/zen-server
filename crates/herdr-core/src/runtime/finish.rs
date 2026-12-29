@@ -29,9 +29,10 @@ impl Core {
         } else {
             reason
         };
-        let mut kept_task = false;
+        let (mut kept_task, mut same_agent) = (false, false);
         if let Some(t) = st.reg.terminals.get_mut(&id) {
             if let Some(resume) = &mut t.resume {
+                same_agent = resume.resumes_its_own(&self.paths.state);
                 crate::resume::remove_launch(&self.paths.state, resume.launch.take().as_deref());
             }
             t.first_task_turn = None;
@@ -63,6 +64,9 @@ impl Core {
         self.emit(st, if pending { "lost" } else { "finished" }, id, end.clone());
         if pending {
             let t = st.reg.terminals.get_mut(&id).expect("lost");
+            if !same_agent {
+                (t.agent_since, t.resuming_since) = (t.program, None);
+            }
             t.news += 1;
             t.heard_resume();
             t.resting = None;

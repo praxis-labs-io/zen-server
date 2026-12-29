@@ -74,6 +74,11 @@ impl Terminal {
         got_ready
     }
 
+    /// Whether the program it was started with, the one its first task is for, still runs.
+    pub(crate) fn runs_its_first_program(&self) -> bool {
+        self.is_live() && self.program == 0 && self.holder.is_some()
+    }
+
     /// Its kept task went in. False when it had none.
     pub(crate) fn kept_task_sent(&mut self) -> bool {
         let kept = self.kept_task.take().is_some();
@@ -132,7 +137,7 @@ impl Core {
         let mut st = self.lock();
         let lines = crate::notes::last_lines(&self.screen_text(&st, id).unwrap_or_default());
         if let Some(t) = st.reg.terminals.get_mut(&id) {
-            if first.kept && !t.is_live() {
+            if first.kept && !t.runs_its_first_program() {
                 first = FirstMessage::unsent(Some(Held::NotReady), Some("it exited before it was ready".into()));
             }
             t.first_message = Some(first.clone());
@@ -322,6 +327,53 @@ mod tests {
         {
             t.status = Some(status(state));
             assert_eq!(t.kept_task_got_ready(), got_ready, "{state}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_first_task_never_goes_to_the_program_that_replaced_the_one_it_was_for() {
+        use crate::holder_proto as proto;
+        use crate::runtime::tests::{fake_terminal, remove_root, reports_idle, test_core};
+        for (quiet, cut_off) in [(true, false), (false, false), (false, true)] {
+            let (core, root) = test_core();
+            let (id, frames) = fake_terminal(&core);
+            let input = || frames.try_iter().filter(|frame| frame[0] == proto::INPUT).count();
+            let runs = |program: u64, ready: bool| {
+                let mut st = core.lock();
+                st.last_output.insert(id, Instant::now().checked_sub(Duration::from_secs(10)).unwrap());
+                st.screens.insert(id, ghostty_vt::Terminal::new(80, 24, 1 << 20));
+                let t = st.reg.terminals.get_mut(&id).unwrap();
+                (t.keep, t.created_ms, t.program, t.agent_since) = (true, 0, program, program);
+                (t.holder, t.reason) = (Some("fake".into()), None);
+                if ready {
+                    reports_idle(&core, &mut st, id);
+                }
+            };
+            runs(0, cut_off);
+            if !cut_off {
+                core.lock().last_output.insert(id, Instant::now() + Duration::from_secs(60));
+            }
+            let handing = {
+                let core = core.clone();
+                tokio::spawn(async move { core.first_task(id, quiet, "the task", None, None).await })
+            };
+            if cut_off {
+                while input() == 0 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            } else {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            core.record_finish(&mut core.lock(), id, proto::Exit { code: None, signal: None }, "holder_lost");
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            runs(1, true);
+            core.changed.notify_waiters();
+            let first = handing.await.unwrap();
+            tokio::time::sleep(Duration::from_secs(90)).await;
+            assert_eq!(input(), 0, "quiet {quiet}, cut off {cut_off}: typed into the next program");
+            assert!(!first.sent && !first.kept, "quiet {quiet}, cut off {cut_off}: {:?}", first.reason);
+            drop(core);
+            remove_root(&root);
         }
     }
 }

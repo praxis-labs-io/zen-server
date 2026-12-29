@@ -3,6 +3,7 @@
 //! never interleave with each other, and never with a person typing.
 
 use crate::holder_proto as proto;
+use crate::remote::Grant;
 use crate::rpc::RpcError;
 use crate::runtime::{Core, State};
 use crate::terminals::Terminal;
@@ -460,6 +461,8 @@ pub struct Typing<'a> {
     pub enter: bool,
     /// Who types (`t3`, or `machine/t3`): its parent may answer its question.
     pub caller: Option<&'a str>,
+    /// What lets a caller on another machine type, checked again as it goes in.
+    pub(crate) grant: Option<&'a Grant>,
 }
 
 /// Which message a paste is, for what it checks and records as it goes in.
@@ -494,21 +497,30 @@ pub enum Interrupted {
 }
 
 impl Core {
-    /// Types `steps` (built by `prepare` from the live state) into terminal `id`.
+    /// Types `steps` (built by `prepare` from the live state) into terminal `id`, for as long as its agent that ran
+    /// as `program` does and `grants` hold. It fails with `unavailable` only when nothing was typed.
     /// `quiet`: how long a person must have stopped typing first.
     /// `submits`: also wait for their unfinished draft, releasing immediately on send/clear.
-    pub async fn type_in<T>(
+    pub(crate) async fn type_in<T>(
         &self,
         id: u32,
+        program: u64,
+        grants: &[&Grant],
         quiet: Duration,
         submits: bool,
         prepare: impl FnOnce(&State, &Terminal) -> Result<(T, Vec<Step>), RpcError>,
     ) -> Result<T, RpcError> {
+        let may_go_on = |t: &Terminal| {
+            t.check_program()?;
+            let now = crate::runtime::now_ms();
+            t.check_agent(&self.paths.state, now, program)?;
+            grants.iter().try_for_each(|grant| t.check_grant(&self.paths.state, now, grant))
+        };
         let draft = draft_timeout(&self.paths.config);
         let queue = self.lock().queues.entry(id).or_default().clone();
         let sends = self.lock().sends.entry(id).or_default().clone();
         let _send_turn = if submits { Some(sends.lock().await) } else { None };
-        let (out, steps, _turn) = 'waiting: loop {
+        let (out, steps, typed_into, _turn) = 'waiting: loop {
             if submits {
                 loop {
                     crate::server::check_cancelled()?;
@@ -534,7 +546,8 @@ impl Core {
                             crate::hints::Hint::Read(&crate::terminals::address(id)).say(),
                         )
                     })?;
-                    t.check_program()?;
+                    may_go_on(t)?;
+                    let typed_into = t.program;
                     let left = st.gates.get(&id).map_or(Duration::ZERO, |g| g.wait(quiet, submits, draft));
                     if left.is_zero() {
                         let prepared = prepare(&st, t)?;
@@ -554,7 +567,7 @@ impl Core {
                         if ends_draft {
                             gate.draft_ended = true;
                         }
-                        break 'waiting (prepared.0, prepared.1, turn);
+                        break 'waiting (prepared.0, prepared.1, typed_into, turn);
                     }
                     left
                 };
@@ -566,55 +579,78 @@ impl Core {
             }
         };
         let sets_aside = steps.iter().any(|step| matches!(step, Step::SetAside(_)));
+        let mut lost = None;
         for step in steps {
-            match step {
-                Step::MarkTask => crate::task_marks::mark(&mut self.lock(), id),
-                Step::FirstTask(bytes) => {
-                    let mut st = self.lock();
-                    if st.link(id).is_some() {
-                        if let Some(t) = st.reg.terminals.get_mut(&id) {
-                            t.first_task_turn = Some(t.turn);
-                        }
-                        st.link(id).expect("delivery link").input(id, &bytes);
-                        self.save(&st);
-                        self.changed.notify_waiters();
-                    }
-                }
-                Step::KeptTaskSent => {
-                    let mut st = self.lock();
-                    if st.link(id).is_some()
-                        && let Some(t) = st.reg.terminals.get_mut(&id)
-                        && t.kept_task_sent()
-                    {
-                        self.wake_parent(t);
-                        self.save(&st);
-                    }
-                }
-                Step::ParentInterrupt(bytes) => {
-                    let mut st = self.lock();
-                    if st.link(id).is_some() {
-                        st.interrupted_by_parent.insert(id, std::time::Instant::now());
-                        st.link(id).expect("delivery link").input(id, &bytes);
-                    }
-                }
-                Step::Write(bytes) | Step::EndDraft(bytes) | Step::SetAside(bytes) => {
-                    if let Some(link) = self.lock().link(id) {
-                        link.input(id, &bytes);
-                    }
-                }
-                Step::Pause(d) => tokio::time::sleep(d).await,
+            if let Step::Pause(d) = step {
+                tokio::time::sleep(d).await;
+            } else if let Err(e) = self.take_step(id, typed_into, may_go_on, step) {
+                lost = Some(e);
+                break;
             }
         }
         let mut st = self.lock();
+        let same_program = st.reg.program(id) == typed_into;
         let gate = st.gates.entry(id).or_default();
         if sets_aside {
             gate.restored_until = Some(Instant::now() + held::restore_pause());
         }
         let held = gate.set_busy(false);
-        if let Some(link) = st.link(id) {
+        if same_program && let Some(link) = st.link(id) {
             link.input(id, &held);
         }
-        Ok(out)
+        lost.map_or(Ok(out), Err)
+    }
+
+    fn take_step(
+        &self,
+        id: u32,
+        program: u64,
+        may_go_on: impl Fn(&Terminal) -> Result<(), RpcError>,
+        step: Step,
+    ) -> Result<(), RpcError> {
+        let mut st = self.lock();
+        if st.reg.program(id) != program {
+            return Err(crate::kept::replaced(&crate::terminals::address(id)));
+        }
+        st.reg.terminals.get(&id).map_or(Ok(()), may_go_on).map_err(|e| match e.kind.as_str() {
+            "unavailable" => RpcError { kind: "dropped".into(), ..e },
+            _ => e,
+        })?;
+        match step {
+            Step::MarkTask => crate::task_marks::mark(&mut st, id),
+            Step::FirstTask(bytes) => {
+                if st.link(id).is_some() {
+                    if let Some(t) = st.reg.terminals.get_mut(&id) {
+                        t.first_task_turn = Some(t.turn);
+                    }
+                    st.link(id).expect("delivery link").input(id, &bytes);
+                    self.save(&st);
+                    self.changed.notify_waiters();
+                }
+            }
+            Step::KeptTaskSent => {
+                if st.link(id).is_some()
+                    && let Some(t) = st.reg.terminals.get_mut(&id)
+                    && t.kept_task_sent()
+                {
+                    self.wake_parent(t);
+                    self.save(&st);
+                }
+            }
+            Step::ParentInterrupt(bytes) => {
+                if st.link(id).is_some() {
+                    st.interrupted_by_parent.insert(id, std::time::Instant::now());
+                    st.link(id).expect("delivery link").input(id, &bytes);
+                }
+            }
+            Step::Write(bytes) | Step::EndDraft(bytes) | Step::SetAside(bytes) => {
+                if let Some(link) = st.link(id) {
+                    link.input(id, &bytes);
+                }
+            }
+            Step::Pause(_) => {}
+        }
+        Ok(())
     }
 
     /// Paste, then Enter unless `how.enter` is false, after a person has paused
@@ -635,12 +671,12 @@ impl Core {
     }
 
     pub(crate) async fn send_first_task(&self, id: u32, text: &str) -> Result<Sent, RpcError> {
-        let how = Typing { force: false, only_if: None, enter: true, caller: None };
+        let how = Typing { force: false, only_if: None, enter: true, caller: None, grant: None };
         self.send_message(id, text, how, Message::FirstTask).await
     }
 
     pub(crate) async fn send_kept_task(&self, id: u32, text: &str, ready: Instant) -> Result<Sent, RpcError> {
-        let how = Typing { force: false, only_if: None, enter: true, caller: None };
+        let how = Typing { force: false, only_if: None, enter: true, caller: None, grant: None };
         self.send_message(id, text, how, Message::KeptTask(ready)).await
     }
 
@@ -656,17 +692,21 @@ impl Core {
         &self,
         id: u32,
         text: &str,
-        Typing { force, only_if, enter, caller }: Typing<'_>,
+        Typing { force, only_if, enter, caller, grant }: Typing<'_>,
         message: Message<'_>,
     ) -> Result<(Option<String>, u64, bool), RpcError> {
-        if let Some(t) = self.lock().reg.terminals.get(&id) {
-            t.check_program()?;
-        }
+        let program = {
+            let st = self.lock();
+            if let Some(t) = st.reg.terminals.get(&id) {
+                t.check_program()?;
+            }
+            grant.map_or_else(|| st.reg.program(id), |grant| grant.program)
+        };
         self.settle(id).await?;
         let hold = if let Message::Held { hold, .. } = message { Some(hold) } else { None };
         let notes_on = matches!(message, Message::Plain { tag: true, .. }) && self.notes_on();
         let draft_wait = draft_timeout(&self.paths.config);
-        self.type_in(id, quiet(), true, |st, t| {
+        self.type_in(id, program, grant.as_slice(), quiet(), true, |st, t| {
             if let Message::Held { agent_gen, .. } = message
                 && (t.agent_gen != agent_gen
                     || (!t.reported && t.held.is_none() && t.foreground.as_ref().is_some_and(|f| f.shell)))
@@ -786,7 +826,8 @@ impl Core {
         force: bool,
         caller: Option<&str>,
     ) -> Result<(Option<String>, u64), RpcError> {
-        self.type_in(id, quiet(), false, |st, t| {
+        let program = self.lock().reg.program(id);
+        self.type_in(id, program, &[], quiet(), false, |st, t| {
             may_type(t, force, caller)?;
             let screen = st.screens.get(&id).expect("live terminal has a screen");
             let mut steps = Vec::new();
@@ -810,15 +851,15 @@ impl Core {
         caller: Option<&str>,
     ) -> Result<(Interrupted, String), RpcError> {
         self.check_agent_foreground(id).await;
-        let (reported, pid) = {
+        let (program, reported, pid) = {
             let st = self.lock();
             let t = st.reg.terminals.get(&id).ok_or_else(|| RpcError::new("not_found", "terminal removed", ""))?;
             t.check_program()?;
-            (t.reported, t.pid.unwrap_or(0) as i32)
+            (t.program, t.reported, t.pid.unwrap_or(0) as i32)
         };
         let before = if reported { -1 } else { self.foreground(id).await };
         let key = self
-            .type_in(id, Duration::ZERO, false, |st, t| {
+            .type_in(id, program, &[], Duration::ZERO, false, |st, t| {
                 let default = if reported { "esc" } else { "ctrl+c" };
                 let key = t.stop.clone().unwrap_or_else(|| default.into());
                 let screen = st.screens.get(&id).expect("live terminal has a screen");

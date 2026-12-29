@@ -93,13 +93,14 @@ pub fn reply_in(core: &Core, conn: &Arc<Conn>, reply: Value) -> bool {
     line.map(|l| l.take_reply(reply)).is_some()
 }
 
-/// Notes for a parent on a peer: over its line now, else kept until it is back.
-pub fn tell_peer(core: &Core, st: &mut State, parent: &str, notes: &[String]) {
+/// Notes for a parent on a peer, from work its `program` started: over its line now, else kept until it is back.
+pub fn tell_peer(core: &Core, st: &mut State, parent: &str, program: Option<u64>, notes: &[String]) {
     let Some((prefix, local)) = parent.split_once('/') else { return };
     let Some(id) = st.peers.iter().find(|(id, p)| *id == prefix || p.name == prefix).map(|(id, _)| id.clone()) else {
         return;
     };
-    let message = json!({"jsonrpc": "2.0", "method": "notes", "params": {"parent": local, "text": notes.join("\n")}});
+    let params = json!({"parent": local, "program": program, "text": notes.join("\n")});
+    let message = json!({"jsonrpc": "2.0", "method": "notes", "params": params});
     match st.peer_lines.get(&id) {
         Some((_, line)) => line.message(&message),
         None => {

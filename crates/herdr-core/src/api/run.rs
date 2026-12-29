@@ -164,10 +164,15 @@ pub(super) async fn start(
             })?
             .instance
             .clone();
+        let origin = parent.as_ref().and_then(|parent| match crate::terminals::parse_id(parent) {
+            Some(id) => st.reg.terminals.get(&id)?.origin.clone(),
+            None => Some(crate::remote::Origin { parent: parent.clone(), program: p.caller_program? }),
+        });
         let new = NewTerminal {
             template,
             die_with_parent: parent.is_some() && !p.outlive_parent,
             parent,
+            origin,
             notify: !p.no_notify,
             rm: p.rm,
             keep: p.keep,
