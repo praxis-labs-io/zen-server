@@ -58,10 +58,15 @@ fn rows_say_where_a_terminal_lives_else_its_folder_and_no_other_labels() {
 
 #[test]
 fn human_folders_follow_the_foreground_but_json_keeps_the_launch_folder() {
-    for foreground in [json!({"cwd": "/current/work"}), json!({"cwd": null}), Value::Null] {
+    for (foreground, cwd) in [
+        (json!({"cwd": "/current/work"}), "/current/work"),
+        (json!({"cwd": "", "reported_cwd": "/reported/work"}), "/reported/work"),
+        (json!({"cwd": ""}), "/launch/start"),
+        (json!({"cwd": null}), "/launch/start"),
+        (Value::Null, "/launch/start"),
+    ] {
         let t = json!({"address": "t1", "argv": ["bash"], "cwd": "/launch/start", "foreground": foreground});
         let original = t.clone();
-        let cwd = if foreground["cwd"].is_string() { "/current/work" } else { "/launch/start" };
         assert_eq!(folder(&t), cwd.rsplit('/').next().unwrap());
         assert!(picker::plain(&items(std::slice::from_ref(&t), false)[0].rest).contains(&folder(&t)));
         assert!(describe(&t).contains(&format!("  cwd: {cwd}\n")));

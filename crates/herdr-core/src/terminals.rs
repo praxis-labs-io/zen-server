@@ -25,6 +25,9 @@ pub struct Terminal {
     pub keep: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_cwd: Option<String>,
+    /// The OS contradicted the latest folder report, or it is from before a restart: not shown.
+    #[serde(default)]
+    pub stale_report: bool,
     /// Only caller overrides, never the inherited core environment.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub restart_env: BTreeMap<String, String>,
@@ -404,6 +407,7 @@ impl Registry {
                 cwd: new.cwd,
                 keep: new.keep,
                 last_cwd: None,
+                stale_report: false,
                 restart_env: BTreeMap::new(),
                 restart_shell: None,
                 restart_after_ms: 0,
@@ -503,9 +507,6 @@ impl Registry {
                     "holder_lost" | "stopped_by_restart" | "server_stop" | "host_shutdown" | "signaled"
                 );
             t.state = if pending { "live" } else { "finished" }.into();
-            if let Some(f) = &t.foreground {
-                t.last_cwd = Some(f.cwd.clone());
-            }
             if pending {
                 if let Some(resume) = &mut t.resume {
                     let drop_root = reason == "signaled"
@@ -615,6 +616,7 @@ const PRIVATE: &[&str] = &[
     "win32_input",
     "afar",
     "last_cwd",
+    "stale_report",
     "restart_env",
     "restart_shell",
     "restart_after_ms",
@@ -695,6 +697,25 @@ mod tests {
             assert_eq!(end(UserEnd::Quit, ms(0), unseen), None, "{unseen}: no exit was observed");
             assert_eq!(end(UserEnd::Close, ms(0), unseen), None, "{unseen}");
         }
+    }
+
+    #[test]
+    fn a_lost_program_restarts_in_the_last_folder_the_os_gave_not_a_reported_one() {
+        let mut reg = Registry::default();
+        let id = reg.create(NewTerminal { argv: vec!["sh".into()], keep: true, ..Default::default() }, 0).unwrap();
+        let t = reg.terminals.get_mut(&id).unwrap();
+        t.last_cwd = Some("/observed".into());
+        t.foreground = Some(crate::foreground::Foreground {
+            pid: 1,
+            name: "sh".into(),
+            argv: vec!["sh".into()],
+            cwd: String::new(),
+            reported_cwd: Some("/reported".into()),
+            password_input: false,
+            shell: true,
+        });
+        reg.finish(id, None, None, "holder_lost", 0);
+        assert_eq!(reg.terminals[&id].last_cwd.as_deref(), Some("/observed"));
     }
 
     #[test]

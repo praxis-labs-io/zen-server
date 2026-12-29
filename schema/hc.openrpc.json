@@ -401,7 +401,7 @@
             "type": "array"
           },
           "cwd": {
-            "description": "Its working directory now (resolved by the OS).",
+            "description": "Its working directory now, as the OS resolves it. Empty when Linux denies it.",
             "type": "string"
           },
           "name": {
@@ -417,6 +417,13 @@
             "description": "The foreground process group's leader.",
             "format": "int32",
             "type": "integer"
+          },
+          "reported_cwd": {
+            "description": "Only when `cwd` is empty: the folder the terminal last reported (OSC 7), if it is on this machine and the OS\nhas not contradicted it. The program's own word: show it, never start anything in it.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "shell": {
             "default": false,

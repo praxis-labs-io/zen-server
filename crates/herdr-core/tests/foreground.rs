@@ -419,3 +419,108 @@ fn a_note_arriving_right_after_an_agent_returns_to_its_shell_before_a_foreground
     assert!(!text(&s, &p).contains(&format!("{h} exited")), "note typed into shell before foreground poll");
     assert_eq!(get(&s, &p)["reported"], false);
 }
+
+/// A bash the core can't read, so Linux denies the core its folder, as it does for another user's program.
+#[cfg(target_os = "linux")]
+fn guarded_shell(s: &Session) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let copy = s.root.join("guarded-shell");
+    std::fs::copy(bash(s), &copy).unwrap();
+    std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o111)).unwrap();
+    copy.display().to_string()
+}
+
+#[cfg(target_os = "linux")]
+fn run_guarded_shell(s: &Session) -> (String, u64) {
+    let shell = guarded_shell(s);
+    let argv = [shell.as_str(), "--norc", "--noprofile", "-i"];
+    let t = run_with_shell(s, &argv, &argv);
+    wait_until("the shell at its prompt", || get(s, &t)["foreground"]["shell"] == true);
+    let pid = get(s, &t)["pid"].as_u64().unwrap();
+    let denied = std::fs::read_link(format!("/proc/{pid}/cwd")).expect_err("run this test without root");
+    assert_eq!(denied.kind(), std::io::ErrorKind::PermissionDenied);
+    (t, pid)
+}
+
+#[cfg(target_os = "linux")]
+fn report(s: &Session, t: &str, url: &str) {
+    s.json(&["send", t, &format!("printf '\\033]7;%s\\007' '{url}'")]);
+}
+
+#[cfg(target_os = "linux")]
+fn shows_report(s: &Session, t: &str, path: Value) {
+    wait_until(&format!("reported folder {path}"), || get(s, t)["foreground"]["reported_cwd"] == path);
+    assert_eq!(get(s, t)["foreground"]["cwd"], "", "a report is never given as the OS's folder");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_whose_folder_linux_denies_keeps_its_other_facts() {
+    let mut s = Session::new();
+    s.env.push(("HC_FOREGROUND_MS".into(), "50".into()));
+    let (t, pid) = run_guarded_shell(&s);
+    let foreground = get(&s, &t)["foreground"].clone();
+    assert_eq!(foreground["pid"], pid);
+    assert_eq!(foreground["name"], "guarded-shell");
+    assert_eq!(foreground["argv"][1], "--norc");
+    assert_eq!(foreground["cwd"], "", "nothing reported a folder");
+    assert_eq!(foreground["password_input"], false);
+
+    s.json(&["send", &t, "read -s secret"]);
+    wait_until("a password prompt", || get(&s, &t)["foreground"]["password_input"] == true);
+    s.json(&["keys", &t, "enter"]);
+    wait_until("the prompt back", || get(&s, &t)["foreground"]["password_input"] == false);
+
+    s.json(&["send", &t, "exit"]);
+    wait_until("exit", || get(&s, &t)["state"] == "finished");
+    assert!(get(&s, &t)["foreground"].is_null());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_report_fills_in_only_while_linux_denies_the_folder() {
+    let mut s = Session::new();
+    s.env.push(("HC_FOREGROUND_MS".into(), "50".into()));
+    let (t, pid) = run_guarded_shell(&s);
+    report(&s, &t, "file://localhost/reported%20folder");
+    shows_report(&s, &t, json!("/reported folder"));
+    report(&s, &t, "file://elsewhere.invalid/remote");
+    shows_report(&s, &t, Value::Null);
+    report(&s, &t, "file:///reported");
+    shows_report(&s, &t, json!("/reported"));
+
+    let launched_in = std::fs::canonicalize(get(&s, &t)["cwd"].as_str().unwrap()).unwrap();
+    let job = executable(&s, &format!("#!/bin/sh\n{}", script(&s, "w back")));
+    s.json(&["send", &t, &job]);
+    wait_until("the OS folder", || get(&s, &t)["foreground"]["cwd"] == json!(launched_in));
+    assert_ne!(get(&s, &t)["foreground"]["pid"], pid, "a job the OS lets us read is in front");
+    touch(&s, "back");
+    wait_until("the shell back in front", || get(&s, &t)["foreground"]["pid"] == pid);
+    assert!(get(&s, &t)["foreground"]["reported_cwd"].is_null(), "the OS contradicted the report");
+    report(&s, &t, "file:///reported");
+    shows_report(&s, &t, json!("/reported"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_kept_terminal_restarts_in_the_last_folder_linux_gave_not_a_reported_one() {
+    let mut s = Session::new();
+    s.env.push(("HC_FOREGROUND_MS".into(), "50".into()));
+    let root = std::fs::canonicalize(&s.root).unwrap();
+    let (observed, reported) = (root.join("observed"), root.join("reported"));
+    std::fs::create_dir(&observed).unwrap();
+    std::fs::create_dir(&reported).unwrap();
+    let (t, pid) = run_guarded_shell(&s);
+    let job = executable(&s, &format!("#!/bin/sh\n{}", script(&s, "w back")));
+    s.json(&["send", &t, &format!("cd {}; {job}", observed.display())]);
+    wait_until("the OS folder", || get(&s, &t)["foreground"]["cwd"] == json!(observed));
+    touch(&s, "back");
+    wait_until("the shell back in front", || get(&s, &t)["foreground"]["pid"] == pid);
+    report(&s, &t, &format!("file://localhost{}", reported.display()));
+    shows_report(&s, &t, json!(reported));
+
+    let holder = s.json(&["server", "status"])["holder"]["pid"].as_i64().unwrap();
+    unsafe { libc::kill(holder as i32, libc::SIGKILL) };
+    wait_until("a new shell", || get(&s, &t)["pid"].as_u64().is_some_and(|now| now != pid));
+    assert_eq!(get(&s, &t)["cwd"], observed.to_str().unwrap());
+}

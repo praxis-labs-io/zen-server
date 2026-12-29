@@ -29,9 +29,13 @@ pub(super) fn agent(t: &Value) -> String {
     t["status"]["app"].as_str().unwrap_or_else(|| program.rsplit('/').next().unwrap_or_default()).into()
 }
 
-/// The current folder, falling back to where the terminal started.
+/// The current folder to show: the OS's, else the one reported, else where the terminal started.
 fn cwd(t: &Value) -> Option<&str> {
-    t["foreground"]["cwd"].as_str().or_else(|| t["cwd"].as_str())
+    let foreground = &t["foreground"];
+    [&foreground["cwd"], &foreground["reported_cwd"], &t["cwd"]]
+        .into_iter()
+        .filter_map(Value::as_str)
+        .find(|cwd| !cwd.is_empty())
 }
 
 /// The last folder of a terminal's current cwd, `~` for home.

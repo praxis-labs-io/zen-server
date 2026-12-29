@@ -476,7 +476,7 @@ pub(crate) fn ask<'a>(head: &'a str, token: &str, ports: impl IntoIterator<Item 
     Ask::File { segments, path, head }
 }
 
-fn decoded(part: &str) -> Option<String> {
+pub(crate) fn decoded(part: &str) -> Option<String> {
     let bytes = part.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

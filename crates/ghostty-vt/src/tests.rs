@@ -752,3 +752,20 @@ fn a_mark_reads_from_its_row_and_says_when_it_scrolled_out_or_sits_on_the_other_
     let (text, truncated) = small.text_from(MarkAt::Gone);
     assert!(truncated && text.starts_with("line") && !text.contains('>'), "from the oldest row kept: {text}");
 }
+
+#[test]
+fn the_latest_folder_report_is_kept_as_the_program_sent_it() {
+    let mut t = Terminal::new(30, 4, 1 << 20);
+    assert_eq!(t.reported_pwd(), None);
+    assert!(!t.take_pwd_reported());
+    for _ in 0..2 {
+        t.write(b"\x1b]7;file://host/a%20b\x07");
+        assert!(t.take_pwd_reported(), "the same folder again is a new report");
+        assert!(!t.take_pwd_reported());
+    }
+    assert_eq!(t.reported_pwd().as_deref(), Some("file://host/a%20b"));
+    t.write(b"\x1b]7;file://host/c\x1b\\");
+    assert_eq!(t.reported_pwd().as_deref(), Some("file://host/c"));
+    t.write(b"\x1b]7;\x07");
+    assert_eq!(t.reported_pwd(), None, "an empty report clears it");
+}
