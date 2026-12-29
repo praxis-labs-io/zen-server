@@ -1,6 +1,9 @@
 // Modified by Praxis Labs.
 use super::*;
 
+#[path = "../patch.rs"]
+mod patch;
+
 #[test]
 fn a_paste_is_encoded_as_ghostty_pastes_it() {
     assert_eq!(paste("hi", true), b"\x1b[200~hi\x1b[201~");
@@ -590,14 +593,32 @@ fn a_reflow_paint_keeps_every_row_and_rejoins_every_wrap_it_can() {
 
 unsafe extern "C" {
     fn ghostty_kitty_graphics_get(graphics: *mut c_void, data: i32, out: *mut c_void) -> i32;
+    fn ghostty_kitty_graphics_image(graphics: *mut c_void, id: u32) -> *const c_void;
+    fn ghostty_kitty_graphics_image_get(image: *const c_void, data: i32, out: *mut c_void) -> i32;
     fn ghostty_kitty_graphics_placement_iterator_new(alloc: *const c_void, out: *mut *mut c_void) -> i32;
     fn ghostty_kitty_graphics_placement_iterator_free(iterator: *mut c_void);
     fn ghostty_kitty_graphics_placement_next(iterator: *mut c_void) -> bool;
 }
 
-fn placements(t: &Terminal) -> usize {
+fn graphics(t: &Terminal) -> *mut c_void {
     let mut graphics = ptr::null_mut::<c_void>();
     assert_eq!(unsafe { ffi::ghostty_terminal_get(t.raw, 30, (&raw mut graphics).cast()) }, ffi::SUCCESS);
+    graphics
+}
+
+fn pixels(t: &Terminal, id: u32) -> Option<Vec<u8>> {
+    let image = unsafe { ghostty_kitty_graphics_image(graphics(t), id) };
+    if image.is_null() {
+        return None;
+    }
+    let (mut data, mut len) = (ptr::null::<u8>(), 0usize);
+    assert_eq!(unsafe { ghostty_kitty_graphics_image_get(image, 7, (&raw mut data).cast()) }, ffi::SUCCESS);
+    assert_eq!(unsafe { ghostty_kitty_graphics_image_get(image, 8, (&raw mut len).cast()) }, ffi::SUCCESS);
+    Some(unsafe { std::slice::from_raw_parts(data, len) }.to_vec())
+}
+
+fn placements(t: &Terminal) -> usize {
+    let graphics = graphics(t);
     let mut iterator = ptr::null_mut::<c_void>();
     assert_eq!(unsafe { ghostty_kitty_graphics_placement_iterator_new(ptr::null(), &mut iterator) }, ffi::SUCCESS);
     assert_eq!(unsafe { ghostty_kitty_graphics_get(graphics, 1, (&raw mut iterator).cast()) }, ffi::SUCCESS);
@@ -617,6 +638,88 @@ fn a_repaint_leaves_no_image_the_viewer_placed_before_it() {
     assert_eq!(placements(&viewer), 1, "the image was not placed");
     viewer.write(&live.paint(0));
     assert_eq!(placements(&viewer), 0);
+}
+
+fn terminal_with_image_budget(bytes: u64) -> Terminal {
+    let t = Terminal::new(40, 6, 0);
+    assert_eq!(unsafe { ffi::ghostty_terminal_set(t.raw, 15, (&raw const bytes).cast()) }, ffi::SUCCESS);
+    t
+}
+
+fn reply(t: &mut Terminal, input: &str) -> String {
+    t.write(input.as_bytes());
+    String::from_utf8(t.take_responses()).unwrap()
+}
+
+#[test]
+fn our_ghostty_patch_applies_once_and_keeps_the_other_changes_of_the_tree() {
+    let file = "src/terminal/kitty/graphics_exec.zig";
+    let vendored = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/ghostty").join(file);
+    let tree = std::path::Path::new(env!("OUT_DIR")).join("patch-test");
+    let copied = tree.join(file);
+    std::fs::create_dir_all(copied.parent().unwrap()).unwrap();
+    let source = std::fs::read_to_string(vendored).unwrap() + "// another patch\n";
+    std::fs::write(&copied, source).unwrap();
+
+    let ours = include_str!("../kitty-upload.patch");
+    patch::apply(&tree, ours);
+    let once = std::fs::read_to_string(&copied).unwrap();
+    assert_eq!(once.matches("fn checkLoadLimit(").count(), 1);
+    assert!(once.ends_with("// another patch\n"));
+    patch::apply(&tree, ours);
+    assert_eq!(std::fs::read_to_string(&copied).unwrap(), once);
+    std::fs::remove_dir_all(tree).unwrap();
+}
+
+#[test]
+fn an_unfinished_image_past_the_storage_budget_is_dropped_before_its_final_chunk() {
+    for chunks in [&["AAAA", "AAAA", "AAAA"][..], &["AAAAAAAAAAAA"]] {
+        let mut t = terminal_with_image_budget(8);
+        let (last, within) = chunks.split_last().unwrap();
+        let mut start = "a=T,i=7,f=24,s=1,v=3,";
+        for chunk in within {
+            assert_eq!(reply(&mut t, &format!("\x1b_G{start}m=1;{chunk}\x1b\\")), "");
+            start = "";
+        }
+        assert_eq!(
+            reply(&mut t, &format!("\x1b_G{start}m=1;{last}\x1b\\")),
+            "\x1b_Gi=7;ENOMEM: out of memory\x1b\\",
+            "{chunks:?}"
+        );
+        assert_eq!(reply(&mut t, "\x1b_Gm=1;AAAA\x1b\\\x1b_Gm=0;AAAA\x1b\\"), "", "the rest of the dropped upload");
+        assert_eq!((pixels(&t, 7), placements(&t)), (None, 0));
+
+        assert_eq!(reply(&mut t, "\x1b_Ga=T,i=8,f=24,s=1,v=2,m=1;/wAA\x1b\\"), "");
+        assert_eq!(reply(&mut t, "\x1b_Gm=0;AAD/\x1b\\"), "\x1b_Gi=8;OK\x1b\\");
+        assert_eq!((pixels(&t, 8), placements(&t)), (Some(vec![255, 0, 0, 0, 0, 255]), 1));
+    }
+}
+
+#[test]
+fn an_unfinished_frame_past_the_storage_budget_keeps_the_frames_before_it() {
+    for chunks in [&["AAAA", "AAAA", "AAAA", "AAAA"][..], &["AAAAAAAAAAAAAAAA"]] {
+        let mut t = terminal_with_image_budget(11);
+        assert_eq!(reply(&mut t, "\x1b_Ga=T,i=7,f=24,s=1,v=1;/wAA\x1b\\"), "\x1b_Gi=7;OK\x1b\\");
+        let (last, within) = chunks.split_last().unwrap();
+        let mut start = "i=7,f=24,s=1,v=1,";
+        for chunk in within {
+            assert_eq!(reply(&mut t, &format!("\x1b_Ga=f,{start}m=1;{chunk}\x1b\\")), "");
+            start = "";
+        }
+        assert_eq!(
+            reply(&mut t, &format!("\x1b_Ga=f,{start}m=1;{last}\x1b\\")),
+            "\x1b_Gi=7;ENOMEM: out of memory\x1b\\",
+            "{chunks:?}"
+        );
+        t.write(b"\x1b_Ga=f,m=1;AAAA\x1b\\\x1b_Ga=f,m=0;AAAA\x1b\\");
+        t.take_responses();
+        assert_eq!((pixels(&t, 7), placements(&t)), (Some(vec![255, 0, 0]), 1));
+
+        assert_eq!(reply(&mut t, "\x1b_Ga=f,i=7,f=24,s=1,v=1,m=1;AAD/\x1b\\"), "");
+        assert_eq!(reply(&mut t, "\x1b_Ga=f,m=0;\x1b\\"), "\x1b_Gi=7,r=2;OK\x1b\\");
+        reply(&mut t, "\x1b_Ga=a,i=7,c=2\x1b\\");
+        assert_eq!((pixels(&t, 7), placements(&t)), (Some(vec![0, 0, 255, 255]), 1));
+    }
 }
 
 #[test]
