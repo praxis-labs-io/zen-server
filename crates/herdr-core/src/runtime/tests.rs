@@ -566,7 +566,7 @@ fn a_new_holder_of_another_build_reports_both_identities() {
 
 /// A frame no core can read: the reader of a link that gets it fails.
 #[cfg(unix)]
-const GARBAGE: [u8; 9] = [proto::OUTPUT, 1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff];
+pub(crate) const GARBAGE: [u8; 9] = [proto::OUTPUT, 1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff];
 
 /// A fake holder's reports: connection number, then "hello", "no hello" or "closed".
 /// With a "held" answer, `release` lets it answer, and the relink's watchdog waits
