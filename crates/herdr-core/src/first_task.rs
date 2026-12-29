@@ -54,10 +54,11 @@ impl KeptTask {
 }
 
 impl Terminal {
-    /// Whether its launch task is still to finish: sent and running, or kept while the program is not stuck.
+    /// Whether its launch task is still to finish: sent and running, or kept, while the program is not stuck.
+    /// A sent one is over once the root is stuck after it, so only a child's block pauses it.
     pub fn awaits_first_task(&self) -> bool {
-        let stuck = self.status.as_ref().is_some_and(|s| matches!(s.state.as_str(), "blocked" | "error"));
-        self.first_task_turn.is_some() || (self.kept_task.is_some() && !stuck)
+        let stuck = matches!(crate::status::current_word(self), Some("blocked" | "error"));
+        (self.first_task_turn.is_some() && (self.status.is_some() || !stuck)) || (self.kept_task.is_some() && !stuck)
     }
 
     /// Follows a root report for its kept task. True when its program just got ready: a person's keys until now
@@ -285,6 +286,20 @@ mod tests {
         (t.turn, t.status) = (1, Some(status("idle")));
         t.held = Some(HeldBlock { seq: 1, status: status("blocked") });
         assert_eq!(kept.next(t, 1000), Next::Wait, "a dialog may be up");
+    }
+
+    #[test]
+    fn a_child_block_without_a_root_pauses_a_pending_launch_task_and_does_not_finish_it() {
+        let mut r = Registry::default();
+        let id = r.create(NewTerminal { argv: vec!["x".into()], ..Default::default() }, 0).unwrap();
+        let t = r.terminals.get_mut(&id).unwrap();
+        t.first_task_turn = Some(0);
+        t.records.insert("sub".into(), status("working"));
+        assert!(t.awaits_first_task());
+        t.records.insert("trust".into(), status("blocked"));
+        assert!(!t.awaits_first_task(), "a person has to answer first");
+        t.status = Some(status("idle"));
+        assert!(t.awaits_first_task(), "its startup idle is not the task's end");
     }
 
     #[test]

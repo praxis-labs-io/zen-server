@@ -20,6 +20,7 @@ pub(super) async fn terminal_wait(core: Ctx<'_>, p: WaitParams) -> Result<WaitRe
     }
     let terminal = p.terminal.as_deref().ok_or_else(|| RpcError::invalid_params("give a terminal, or children"))?;
     let id = resolve(core, terminal)?;
+    core.lock().reg.terminals.get(&id).map_or(Ok(()), Terminal::check_reach)?;
     let bare = p.output.is_none();
     // The turn the caller's last send started: kept through timeouts (a retry
     // still waits for it), dropped once a wait ends unless a newer send replaced it.
@@ -132,7 +133,7 @@ pub(super) fn as_is(t: &Terminal, ended: bool) -> WaitResult {
         terminal: t.address.clone(),
         ended,
         reason: reason.into(),
-        status: t.status.as_ref().map(|s| s.state.clone()),
+        status: crate::status::current_word(t).map(String::from),
         turn: t.turn,
         exit_code: t.exit_code,
         signal: t.signal,
@@ -172,6 +173,11 @@ pub(super) async fn wait_children_everywhere(
 ) -> Result<WaitResult, RpcError> {
     let begun = std::time::Instant::now();
     let (parent, address) = children_of(core, p)?;
+    if mode == "all" {
+        let st = core.lock();
+        let mut kids = st.reg.terminals.values().filter(|t| t.parent.as_deref() == Some(address.as_str()));
+        kids.try_for_each(Terminal::check_reach)?;
+    }
     let afar: Vec<crate::machines::Machine> = {
         let st = core.lock();
         let ids = parent.and_then(|id| st.reg.terminals.get(&id)).map(|t| t.afar.clone()).unwrap_or_default();
@@ -503,6 +509,27 @@ mod tests {
             let left = core.lock().messages.get_mut(&1).unwrap().take_any(earlier);
             assert_eq!(left.is_some(), from.is_none(), "taken once, and only by a wait open when it arrived");
         }
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn a_wait_refused_for_an_unreachable_child_leaves_the_message_for_the_next() {
+        let (core, root) = crate::runtime::tests::test_core();
+        for parent in [None, Some("t1".to_string())] {
+            let new = NewTerminal { argv: vec!["x".into()], parent, ..Default::default() };
+            core.lock().reg.create(new, now_ms()).unwrap();
+        }
+        let reach = |lost: bool| core.lock().reg.terminals.get_mut(&2).unwrap().unreachable = lost;
+        let call = Call { core: &core, conn: None, plain: None };
+        let all = || dispatch(&call, "terminal.wait", json!({"children": "all", "caller": "t1", "timeout": 0}));
+        core.lock().messages.entry(1).or_default().arrive(Some("t3".into()), std::time::Instant::now(), false);
+        reach(true);
+        assert_eq!(all().await.unwrap_err().kind, "unavailable");
+        reach(false);
+        let r = all().await.unwrap();
+        assert_eq!((&r["reason"], &r["from"]), (&json!("message"), &json!("t3")), "{r}");
+        assert_eq!(all().await.unwrap()["reason"], "timeout", "the message answered one wait");
         drop(core);
         let _ = std::fs::remove_dir_all(root);
     }

@@ -426,7 +426,7 @@ fn working(t: &Terminal) -> bool {
 }
 
 fn state_word(t: &Terminal) -> Option<String> {
-    t.status.as_ref().map(|s| s.state.clone())
+    crate::status::current_word(t).map(String::from)
 }
 
 /// Typing into a blocked program would answer its dialog, which is not the
@@ -865,9 +865,9 @@ impl Core {
         let (tx, rx) = tokio::sync::oneshot::channel();
         {
             let mut st = self.lock();
-            st.foreground.entry(id).or_default().push(tx);
             let Some(link) = st.link(id) else { return (-1, false) };
             link.send(&proto::frame(proto::FOREGROUND, id, &[]));
+            st.foreground.entry(id).or_default().push(tx);
         }
         tokio::time::timeout(Duration::from_secs(1), rx).await.ok().and_then(Result::ok).unwrap_or((-1, false))
     }

@@ -453,3 +453,18 @@ fn an_observer_resized_is_painted_at_its_own_width() {
     drop(core);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_repaint_keeps_a_child_block_on_its_own_record() {
+    let (core, id, root) = core_with_terminal();
+    let mut st = core.lock();
+    let block = serde_json::from_value(serde_json::json!({"state": "blocked"})).unwrap();
+    st.reg.terminals.get_mut(&id).unwrap().records.insert("trust".into(), block);
+    let mut viewer = ghostty_vt::Terminal::new(80, 24, 1 << 20);
+    viewer.write(&first_paint(&st, id, 0, false));
+    let ids: Vec<String> = viewer.take_status_reports().into_iter().map(|r| r.id).collect();
+    assert_eq!(ids, ["trust"]);
+    drop(st);
+    drop(core);
+    let _ = std::fs::remove_dir_all(root);
+}

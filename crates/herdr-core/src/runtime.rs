@@ -19,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{Notify, oneshot};
 
 mod finish;
+mod holders;
 mod persistence;
 mod screens;
 use persistence::RegistryWriter;
@@ -123,7 +124,8 @@ pub struct State {
     /// The next relink's deadline, and where its watchdog reports whether it cut the link.
     #[cfg(test)]
     pub relink_watch: Option<(Duration, mpsc::Sender<bool>)>,
-    /// Failed relinks still own programs; explicit stop must tell them to exit.
+    /// Holders out of reach may still own programs; explicit stop must tell them to exit.
+    /// By instance after a failed relink, by socket name when none answered at startup.
     pub disconnected: HashMap<String, PathBuf>,
     /// Each connected machine's terminals as seen from here, kept current by
     /// its events: machine id -> address (`rohan/t7`) -> record.
@@ -157,7 +159,16 @@ impl State {
             .map(crate::terminals::Terminal::id)
             .collect();
         self.killing.extend(&kids);
+        if let Some(parent) = crate::terminals::parse_id(parent)
+            && kids.iter().any(|id| self.out_of_reach(*id))
+        {
+            self.reg.orphaning.insert(parent);
+        }
         kids
+    }
+
+    fn out_of_reach(&self, id: u32) -> bool {
+        self.reg.terminals.get(&id).is_some_and(|t| t.unreachable)
     }
 
     /// The holder that runs terminal `id`.
@@ -249,7 +260,7 @@ impl Core {
                 core.save(&st);
             }
         }
-        core.attach_all()?;
+        core.attach_all();
         Ok(core)
     }
 
@@ -346,68 +357,6 @@ impl Core {
         self.take_over(stream, true, socket.as_ref(), None).map(drop)
     }
 
-    /// Holder sockets are `<session>.holder.<id>.sock`, next to `<session>.holder.sock`
-    /// (older holders: a 32-hex id).
-    fn holder_prefix(&self) -> String {
-        let base = self.paths.holder_socket.display().to_string();
-        format!("{}.", base.strip_suffix(".sock").unwrap_or(&base))
-    }
-
-    /// At startup: adopt from every holder still running. Live records no holder
-    /// runs any more ended with it (a reboot, a killed holder).
-    fn attach_all(self: &Arc<Self>) -> io::Result<()> {
-        let prefix = self.holder_prefix();
-        let dir = self.paths.holder_socket.parent().expect("socket has a dir");
-        let mut sockets: Vec<PathBuf> = std::fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                let p = p.display().to_string();
-                p == self.paths.holder_socket.display().to_string() || (p.starts_with(&prefix) && p.ends_with(".sock"))
-            })
-            .collect();
-        sockets.sort();
-        let mut adopted = HashSet::new();
-        for socket in sockets {
-            match platform::connect(&socket) {
-                Ok(stream) => adopted.extend(self.take_over(stream, false, &socket, None)?),
-                Err(_) => {
-                    platform::remove_endpoint(&socket); // its holder is gone
-                }
-            }
-        }
-        let mut st = self.lock();
-        // Kept records already waiting for a shell retain why they stopped.
-        // A normal stop must not turn into crash cleanup on the next start.
-        // A replacement still claimed by a holder (holder set, no pid yet) is
-        // not waiting: if that holder is gone, it was lost like any other.
-        let lost: Vec<u32> = st
-            .reg
-            .terminals
-            .values()
-            .filter(|t| t.is_live() && !(t.program_lost() && t.holder.is_none()) && !adopted.contains(&t.id()))
-            .map(|t| t.id())
-            .collect();
-        for id in lost {
-            self.record_finish(&mut st, id, Exit { code: None, signal: None }, "stopped_by_restart");
-        }
-        // Whatever lost holders left running, even if a crash cut an earlier
-        // cleanup short: sweeping again is harmless.
-        let leftovers = st
-            .reg
-            .terminals
-            .values()
-            .filter(|t| matches!(t.reason.as_deref(), Some("holder_lost" | "stopped_by_restart")));
-        self.sweep_in_background(leftovers.filter_map(|t| t.scope.clone()).collect());
-        crate::exec::sweep_leftovers(&self.paths.state);
-        crate::put::sweep(&self.paths.state);
-        self.prune(&mut st);
-        self.save(&st);
-        Ok(())
-    }
-
     /// Takes over one holder and adopts what it runs; returns the adopted ids.
     /// `answered` is dropped once the holder's welcome and tails are in.
     fn take_over(
@@ -473,6 +422,7 @@ impl Core {
         let (adopted, nudge) = {
             let mut st = self.lock();
             st.disconnected.remove(&welcome.instance);
+            st.reg.holder_sockets.insert(welcome.instance.clone(), holders::file_name(path));
             st.holders.push(link);
             let adopted = self.adopt(&mut st, &welcome, tails);
             self.save(&st);
@@ -586,7 +536,7 @@ impl Core {
                 drop(self.jobs.send(crate::notes::Job::Settle(id, held.seq)));
             }
             rec.replaying = true;
-            let block = rec.block.clone();
+            let block = rec.block.clone().filter(|_| crate::status::current_word(rec) == Some("blocked"));
             if exact {
                 // Every handover report is fresh, including endpoints followed by idle.
                 for r in &reports {
@@ -629,7 +579,7 @@ impl Core {
                 rec.turn = turn + (was.as_deref() == Some("working") && now.as_deref() != Some("working")) as u64;
                 if now == was {
                     rec.status_ms = since;
-                    if now.as_deref() == Some("blocked") {
+                    if block.is_some() && crate::status::current_word(rec) == Some("blocked") {
                         rec.block = block;
                     }
                 }
@@ -697,10 +647,13 @@ impl Core {
             // writing to us only lets go when our end is gone, not just shut down.
             drop(link);
             drop(stream);
-            if let Ok(stream) = platform::connect(&socket) {
-                return self.relink(stream, &instance, &socket);
+            match platform::connect(&socket) {
+                Ok(stream) => return self.relink(stream, &instance, &socket),
+                Err(e) if !platform::nobody_listens(&socket, &e) => {
+                    return self.leave_for_next_start(&instance, &socket);
+                }
+                Err(_) => st = self.lock(),
             }
-            st = self.lock();
         }
         // The holder is gone (drained, or died), and with it every program it ran.
         let theirs: Vec<u32> = st
@@ -766,14 +719,22 @@ impl Core {
             crate::log::line(format_args!("core: lost the link to holder {instance}, reconnected"));
             return;
         }
-        crate::log::line(format_args!(
-            "core: lost the link to holder {instance} for good; its terminals wait for the next core start"
-        ));
         // Closed, so the holder sees us leave instead of waiting on a link nobody reads.
         if let Ok(ours) = ours {
             let _ = ours.shutdown(std::net::Shutdown::Both);
         }
+        self.leave_for_next_start(instance, socket);
+    }
+
+    /// Gives up the link to a holder that may still run its programs.
+    fn leave_for_next_start(&self, instance: &str, socket: &std::path::Path) {
+        crate::log::line(format_args!(
+            "core: lost the link to holder {instance} for good; its terminals wait for the next core start"
+        ));
         let mut st = self.lock();
+        for t in st.reg.terminals.values_mut() {
+            t.unreachable |= t.is_live() && t.holder.as_deref() == Some(instance);
+        }
         st.holders.retain(|l| l.instance != instance);
         st.disconnected.insert(instance.into(), socket.to_path_buf());
     }
@@ -881,14 +842,19 @@ impl Core {
         }
     }
 
-    /// Hang up, then escalate. Returns once the program ended or KILL timed out.
+    /// Hang up, then escalate. Returns once the program ended or KILL timed out. One whose holder is out of reach
+    /// is left as it is.
     pub async fn kill(&self, ids: &[u32]) {
+        let ids: Vec<u32> = {
+            let st = self.lock();
+            ids.iter().copied().filter(|id| !st.out_of_reach(*id)).collect()
+        };
         let all_done = |st: &State| {
             ids.iter().all(|id| !st.reg.terminals.get(id).is_some_and(|t| t.is_live() && t.holder.is_some()))
         };
         {
             let mut st = self.lock();
-            for &id in ids {
+            for &id in &ids {
                 if st.killing.contains(&id)
                     && let Some(resume) = st.reg.terminals.get_mut(&id).and_then(|t| t.resume.take())
                 {
@@ -913,7 +879,7 @@ impl Core {
         for (signal, wait) in crate::terminals::KILL_STEPS {
             {
                 let st = self.lock();
-                for &id in ids {
+                for &id in &ids {
                     self.signal(&st, id, signal);
                 }
             }
@@ -939,7 +905,11 @@ impl Core {
         if mode == Goodbye::Shutdown {
             let sockets: Vec<_> = self.lock().disconnected.drain().map(|(_, path)| path).collect();
             for path in sockets {
-                if let Ok(mut stream) = platform::connect(&path) {
+                let connected = platform::connect(&path);
+                if connected.as_ref().is_err_and(|e| platform::nobody_listens(&path, e)) {
+                    self.lock().settled(&path);
+                }
+                if let Ok(mut stream) = connected {
                     let Ok(watch) = stream.try_clone() else { continue };
                     let (done, waiting) = mpsc::channel::<()>();
                     std::thread::spawn(move || {
@@ -957,7 +927,11 @@ impl Core {
                     if io::Write::write_all(&mut stream, &hello).is_ok()
                         && io::Write::write_all(&mut stream, &proto::json_frame(proto::GOODBYE, 0, &mode)).is_ok()
                     {
+                        let ended = holders::said_goodbye(&mut stream);
                         let _ = io::copy(&mut stream, &mut io::sink());
+                        if ended || platform::connect(&path).is_err_and(|e| platform::nobody_listens(&path, &e)) {
+                            self.lock().settled(&path);
+                        }
                     }
                     drop(done);
                 }
@@ -998,9 +972,13 @@ impl Core {
         {
             let mut st = self.lock();
             st.holders.clear();
+            let Registry { terminals, replies, drafts, .. } = &mut st.reg;
+            let out_of_reach = |id: &u32| terminals.get(id).is_some_and(|t| t.unreachable);
+            replies.retain(|id, _| out_of_reach(id));
+            drafts.retain(|id, _| out_of_reach(id));
             // Goodbye has consumed all output before the holder's cutoff. Carry
             // replies taken out of the screen, including those from that last output.
-            st.reg.replies = st
+            let replies: Vec<_> = st
                 .relays
                 .iter_mut()
                 .filter_map(|(id, relay)| {
@@ -1008,12 +986,14 @@ impl Core {
                     (!replies.is_empty()).then_some((*id, replies))
                 })
                 .collect();
-            st.reg.drafts = st
+            st.reg.replies.extend(replies);
+            let drafts: Vec<_> = st
                 .gates
                 .iter()
                 .filter(|(id, _)| st.reg.terminals.get(*id).is_some_and(|t| t.is_live()))
                 .filter_map(|(id, gate)| Some((*id, gate.snapshot()?)))
                 .collect();
+            st.reg.drafts.extend(drafts);
             let State { screens, relays, .. } = &mut *st;
             for (id, screen) in screens.iter_mut() {
                 if let Some(relay) = relays.get_mut(id) {
@@ -1028,7 +1008,8 @@ impl Core {
         self.registry_writer.flush().await
     }
 
-    /// Server stop: end every program, then let the holder exit.
+    /// Server stop: end every program, then let the holder exit. Programs of a holder that could not be told stay
+    /// live for the next start: no end was observed.
     pub async fn shutdown(&self) -> Result<(), crate::rpc::RpcError> {
         let live: Vec<u32> = {
             let mut st = self.lock();
@@ -1044,6 +1025,13 @@ impl Core {
         {
             let mut st = self.lock();
             for id in live {
+                if st.out_of_reach(id) {
+                    crate::log::line(format_args!(
+                        "core: {} may still run: its holder could not be told to stop",
+                        crate::terminals::address(id)
+                    ));
+                    continue;
+                }
                 self.record_finish(&mut st, id, Exit { code: None, signal: None }, "server_stop");
             }
             self.save(&st);
@@ -1052,5 +1040,7 @@ impl Core {
     }
 }
 
+#[cfg(all(test, unix))]
+mod holder_tests;
 #[cfg(test)]
 pub(crate) mod tests;

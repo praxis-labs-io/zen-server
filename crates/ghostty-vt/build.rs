@@ -1,8 +1,11 @@
 // Modified by Praxis Labs.
 //! Builds libghostty-vt from the pinned Ghostty submodule with Zig.
 
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+mod patch;
 
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
@@ -11,10 +14,8 @@ fn main() {
         .canonicalize()
         .expect("vendor/ghostty missing: run `git submodule update --init --depth 1`");
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
-    for path in ["src", "build.zig", "build.zig.zon", "include"] {
-        println!("cargo:rerun-if-changed={}", src.join(path).display());
-    }
-    let zon = std::fs::read_to_string(src.join("build.zig.zon")).expect("cannot read vendor/ghostty/build.zig.zon");
+    let patched = patched_source(&src, &out);
+    let zon = fs::read_to_string(src.join("build.zig.zon")).expect("cannot read vendor/ghostty/build.zig.zon");
     let version = zon
         .lines()
         .find_map(|line| {
@@ -44,7 +45,8 @@ fn main() {
     let mut build = Command::new(&zig);
     // Baseline CPU, never this machine's: hc is copied to other machines
     // (releases, `hc machine add`), whose CPUs may lack this one's features.
-    build.current_dir(&src).args(["build", "-Demit-lib-vt", "-Doptimize=ReleaseFast", "-Dcpu=baseline"]);
+    build.current_dir(&patched).args(["build", "-Demit-lib-vt", "-Doptimize=ReleaseFast", "-Dcpu=baseline"]);
+    build.arg(format!("-Dversion-string={version}"));
     if let Some(path) = clean_path {
         build.env("PATH", path);
     }
@@ -71,11 +73,43 @@ fn main() {
     // Keep only the static archive in the search path so the linker can't pick
     // the shared one. On Windows (MSVC) the static one has its own name.
     let lib = out.join("lib");
-    std::fs::create_dir_all(&lib).unwrap();
+    fs::create_dir_all(&lib).unwrap();
     let name = if windows { "ghostty-vt-static.lib" } else { "libghostty-vt.a" };
-    std::fs::copy(out.join("zig-out/lib").join(name), lib.join(name)).unwrap();
+    fs::copy(out.join("zig-out/lib").join(name), lib.join(name)).unwrap();
+    fs::remove_dir_all(patched).unwrap();
     println!("cargo:rustc-link-search=native={}", lib.display());
     println!("cargo:rustc-link-lib=static={}", if windows { "ghostty-vt-static" } else { "ghostty-vt" });
+}
+
+/// Patches a copy because zen-term patches the checkout itself, and reverses only its own patches after.
+fn patched_source(src: &Path, out: &Path) -> PathBuf {
+    let tree = out.join("ghostty");
+    if tree.exists() {
+        fs::remove_dir_all(&tree).unwrap();
+    }
+    fs::create_dir_all(&tree).unwrap();
+    for name in ["src", "build.zig", "build.zig.zon", "include", "pkg", "vendor"] {
+        let path = src.join(name);
+        println!("cargo:rerun-if-changed={}", path.display());
+        copy(&path, &tree.join(name));
+    }
+    for file in ["build.rs", "patch.rs", "kitty-upload.patch"] {
+        println!("cargo:rerun-if-changed={file}");
+    }
+    patch::apply(&tree, include_str!("kitty-upload.patch"));
+    tree
+}
+
+fn copy(from: &Path, to: &Path) {
+    if !from.is_dir() {
+        fs::copy(from, to).unwrap();
+        return;
+    }
+    fs::create_dir(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        copy(&entry.path(), &to.join(entry.file_name()));
+    }
 }
 
 /// Cargo's target triple as Zig names it: `x86_64-unknown-linux-musl` ->

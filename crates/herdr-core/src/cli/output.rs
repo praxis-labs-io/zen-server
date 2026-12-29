@@ -13,7 +13,7 @@ pub(super) fn status(t: &Value) -> (String, &'static str) {
         };
         return (word, HOLLOW);
     }
-    let Some(word) = t["status"]["state"].as_str() else { return ("running".into(), HOLLOW) };
+    let Some(word) = crate::status::current_word_in(t) else { return ("running".into(), HOLLOW) };
     let dot = match word {
         "working" => "\x1b[33m\u{25cf}\x1b[39m",
         "blocked" | "error" => "\x1b[31m\u{25cf}\x1b[39m",
@@ -148,7 +148,7 @@ pub(super) fn short(t: &Value) -> Value {
     let keep = ["address", "name", "template", "parent", "state", "turn", "exit_code", "signal", "reason", "cwd"];
     let mut out: serde_json::Map<String, Value> =
         keep.iter().filter_map(|k| t.get(*k).filter(|v| !v.is_null()).map(|v| (k.to_string(), v.clone()))).collect();
-    if let Some(word) = t["status"]["state"].as_str() {
+    if let Some(word) = crate::status::current_word_in(t) {
         out.insert("status".into(), word.into());
     }
     // What and where, as a person's ls shows them: agents find each other this way.
@@ -193,7 +193,7 @@ pub(super) fn describe_wait(r: &Value, on_children: bool) -> String {
 
 pub(super) fn summary(t: &Value) -> String {
     match t["state"].as_str() {
-        Some("live") => match t["status"]["state"].as_str() {
+        Some("live") => match crate::status::current_word_in(t) {
             Some(word) => format!("live, {word} (turn {})", t["turn"]),
             None => "live".into(),
         },

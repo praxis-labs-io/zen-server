@@ -131,7 +131,8 @@ children finish:
 - A child with a sent launch task counts as working until its turn advances
   past delivery, its root reports done, blocked, error after delivery, or it
   exits. Startup words and child records do not complete that task in either
-  children mode, and `hc wait <t>` on that child waits for it the same way.
+  children mode, and `hc wait <t>` on that child waits for it the same way. A
+  blocked child record without a root status ends the wait as `blocked`, and the task stays pending.
   Without a launch task, startup idle still counts as stopped.
   After a core crash, an unchanged final root word/turn cannot prove completion:
   a repeated done, or done followed by idle while core was absent, may leave
@@ -351,6 +352,10 @@ paths start at your current folder. Prefer explicit paths for remote work.
   A `blocked` report from rest (idle, done or no status yet) takes effect after a
   second, and not at all if another report arrives first, since some agents
   report one for a few milliseconds while they start. One from `working` takes effect at once.
+  Before the root reports, or after it clears, a `blocked` child record counts the same
+  at once: a startup trust prompt ends waits as `blocked` and refuses `send` and `keys`.
+  `hc get` still shows it only under `records`.
+- Notes go in only while your root status is set. After a clear they wait for the next one.
 - A new Linux core started over SSH loads the account shell's non-interactive
   login environment once, so remote terminals and commands can find programs
   from login PATH settings. Local Linux starts, macOS and Windows are unchanged.
@@ -439,6 +444,10 @@ paths start at your current folder. Prefer explicit paths for remote work.
   each start and stop with its reason, holders linked and lost, each terminal's
   end, and viewers attaching and leaving. On Linux and macOS a log past 2 MiB
   moves to `core.log.1` or `holder.log.1`, replacing the one there.
+- When a starting core cannot tell whether a holder still runs, after three tries,
+  its terminals stay `live` and nothing is ended or started again. Typing, attaching,
+  waiting and `hc kill` answer `unavailable`, and a read is never `complete`. `core.log` names the socket and each terminal.
+  `hc server restart` tries again.
 - On macOS, reopening Herdr after logout/login refreshes an older GUI core's
   login context while keeping surviving terminals. New terminals use the new
   login; existing programs retain their original OS context. An explicit
