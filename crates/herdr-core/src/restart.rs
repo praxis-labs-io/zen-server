@@ -189,7 +189,7 @@ pub(crate) fn discard(paths: &Paths) {
 pub(crate) fn discard_if_stopped(paths: &Paths) {
     match StartClaim::take(paths, false) {
         Ok(Claim::Ours(_claim)) => discard(paths),
-        Ok(Claim::Launching | Claim::Running) => {}
+        Ok(Claim::Launching | Claim::Running(_)) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => {
             crate::log::line(format_args!("core: cannot lock restart environment for cleanup: {error}"));

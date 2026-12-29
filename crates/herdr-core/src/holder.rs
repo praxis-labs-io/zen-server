@@ -529,7 +529,7 @@ impl Holder {
                     crate::log::line(format_args!("holder: no core for {ms} ms, but another process is launching one"));
                     Ok(())
                 }
-                Ok(Claim::Running) => {
+                Ok(Claim::Running(_)) => {
                     crate::log::line(format_args!("holder: no core for {ms} ms, but one still runs or is stopping"));
                     Ok(())
                 }
