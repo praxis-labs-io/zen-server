@@ -144,18 +144,21 @@ pub fn serves_from_app(session: Option<&str>) -> Option<String> {
 fn serves_from_app_in(lookup: &str, item: &str, usr: &str, linux_dir: Option<&str>, name: &str) -> String {
     let linux_check = match linux_dir {
         Some(dir) => {
-            let mut patterns = vec![format!("\"{usr}/bin/{name}\"")];
+            let mut candidates = vec![format!("\"{usr}/bin/{name}\"")];
             if usr == "/usr" {
-                patterns.push(format!("\"/bin/{name}\""));
+                candidates.push(format!("\"/bin/{name}\""));
             }
-            patterns.push(format!("\"{usr}/lib/{dir}/{name}\""));
-            patterns.push(format!("\"${{XDG_DATA_HOME:-$HOME/.local/share}}/{dir}/{name}\""));
-            patterns.push(format!("\"$HOME/.local/share/{dir}/{name}\""));
-            let joined = patterns.join("|");
+            candidates.push(format!("\"{usr}/lib/{dir}/{name}\""));
+            candidates.push(format!("\"${{XDG_DATA_HOME:-$HOME/.local/share}}/{dir}/{name}\""));
+            candidates.push(format!("\"$HOME/.local/share/{dir}/{name}\""));
+            let joined = candidates.join(" ");
             format!(
-                "if [ \"$(uname -s)\" = Linux ]; then \
+                "if [ \"$(uname -s)\" = Linux ] && [ -x \"$p\" ]; then \
                  r=$(readlink -f \"$p\" 2>/dev/null || printf \"%s\" \"$p\"); \
-                 for q in \"$p\" \"$r\"; do case \"$q\" in {joined}) echo \"$q\"; exit 0;; esac; done; \
+                 for c in {joined}; do \
+                 rc=$(readlink -f \"$c\" 2>/dev/null || printf \"%s\" \"$c\"); \
+                 if [ \"$p\" = \"$c\" ] || [ \"$r\" = \"$c\" ] || [ \"$r\" = \"$rc\" ]; then echo \"$p\"; exit 0; fi; \
+                 done; \
                  fi; "
             )
         }
