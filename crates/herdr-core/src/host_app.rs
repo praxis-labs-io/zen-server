@@ -97,20 +97,30 @@ fn apps(app: &str, session: Option<&str>) -> Vec<String> {
 
 fn in_apps(applications: &str, apps: &[String], usr: &str, linux_dir: Option<&str>, name: &str) -> String {
     let item = login_item();
-    let mut places: Vec<String> = apps
+    let mac_places: Vec<String> = apps
         .iter()
         .flat_map(|app| [format!("\"{applications}/{app}/{item}\""), format!("\"$HOME/Applications/{app}/{item}\"")])
         .collect();
+    let mut script = String::new();
+    if !mac_places.is_empty() {
+        script.push_str(&format!(
+            "[ -x \"$p\" ] || for a in {}; do [ -x \"$a\" ] && p=$a && break; done; ",
+            mac_places.join(" ")
+        ));
+    }
     if let Some(dir) = linux_dir {
-        places.push(format!("\"{usr}/bin/{name}\""));
-        places.push(format!("\"{usr}/lib/{dir}/{name}\""));
-        places.push(format!("\"${{XDG_DATA_HOME:-$HOME/.local/share}}/{dir}/{name}\""));
-        places.push(format!("\"$HOME/.local/share/{dir}/{name}\""));
+        let linux_places = [
+            format!("\"{usr}/bin/{name}\""),
+            format!("\"{usr}/lib/{dir}/{name}\""),
+            format!("\"${{XDG_DATA_HOME:-$HOME/.local/share}}/{dir}/{name}\""),
+            format!("\"$HOME/.local/share/{dir}/{name}\""),
+        ];
+        script.push_str(&format!(
+            "[ -x \"$p\" ] || {{ [ \"$(uname -s)\" = Linux ] && for a in {}; do [ -x \"$a\" ] && p=$a && break; done; }}; ",
+            linux_places.join(" ")
+        ));
     }
-    if places.is_empty() {
-        return String::new();
-    }
-    format!("[ -x \"$p\" ] || for a in {}; do [ -x \"$a\" ] && p=$a && break; done; ", places.join(" "))
+    script
 }
 
 /// Apart from the exits of ssh (255), sh (1, 2, 126, 127) and signals (128 and up).
@@ -132,17 +142,26 @@ pub fn serves_from_app(session: Option<&str>) -> Option<String> {
 }
 
 fn serves_from_app_in(lookup: &str, item: &str, usr: &str, linux_dir: Option<&str>, name: &str) -> String {
-    let mut patterns = vec![format!("*/\"{item}\"")];
-    if let Some(dir) = linux_dir {
-        patterns.push(format!("\"{usr}/bin/{name}\""));
-        if usr == "/usr" {
-            patterns.push(format!("\"/bin/{name}\""));
+    let linux_check = match linux_dir {
+        Some(dir) => {
+            let mut patterns = vec![format!("\"{usr}/bin/{name}\"")];
+            if usr == "/usr" {
+                patterns.push(format!("\"/bin/{name}\""));
+            }
+            patterns.push(format!("\"{usr}/lib/{dir}/{name}\""));
+            patterns.push(format!("\"${{XDG_DATA_HOME:-$HOME/.local/share}}/{dir}/{name}\""));
+            patterns.push(format!("\"$HOME/.local/share/{dir}/{name}\""));
+            let joined = patterns.join("|");
+            format!(
+                "if [ \"$(uname -s)\" = Linux ]; then \
+                 r=$(readlink -f \"$p\" 2>/dev/null || printf \"%s\" \"$p\"); \
+                 for q in \"$p\" \"$r\"; do case \"$q\" in {joined}) echo \"$q\"; exit 0;; esac; done; \
+                 fi; "
+            )
         }
-        patterns.push(format!("\"{usr}/lib/{dir}/{name}\""));
-        patterns.push(format!("\"${{XDG_DATA_HOME:-$HOME/.local/share}}/{dir}/{name}\""));
-        patterns.push(format!("\"$HOME/.local/share/{dir}/{name}\""));
-    }
-    format!("sh -c '{lookup}case \"$p\" in {}) echo \"$p\"; exit 0;; esac; exit {NOT_APP}'", patterns.join("|"))
+        None => String::new(),
+    };
+    format!("sh -c '{lookup}case \"$p\" in */\"{item}\") echo \"$p\"; exit 0;; esac; {linux_check}exit {NOT_APP}'")
 }
 
 /// Ok when `exit`, from `serves_from_app()` on `target`, says its server is in no app.
@@ -230,6 +249,7 @@ mod tests {
         assert_eq!(linux_app_dir("ZenTerm.app", ""), None);
 
         let found = in_apps("/Applications", &apps("ZenTerm.app", None), "/usr", Some("zen-term"), "zenterm-server");
+        assert!(found.contains("[ \"$(uname -s)\" = Linux ]"), "{found}");
         for expected in [
             "\"/usr/bin/zenterm-server\"",
             "\"/usr/lib/zen-term/zenterm-server\"",
@@ -241,6 +261,8 @@ mod tests {
 
         let check =
             serves_from_app_in("p=/usr/bin/zenterm-server; ", "item", "/usr", Some("zen-term"), "zenterm-server");
+        assert!(check.contains("readlink -f \"$p\""), "{check}");
+        assert!(check.contains("[ \"$(uname -s)\" = Linux ]"), "{check}");
         for expected in [
             "\"/usr/bin/zenterm-server\"",
             "\"/bin/zenterm-server\"",

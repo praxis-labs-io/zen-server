@@ -928,7 +928,14 @@ fn a_linux_desktop_whose_server_is_app_managed_is_reached_there_and_never_replac
         let fakebin = host.root.join("fakebin");
         std::fs::create_dir_all(&fakebin).unwrap();
         let uname = fakebin.join("uname");
-        std::fs::write(&uname, format!("#!/bin/sh\necho \"Linux {}\"\n", std::env::consts::ARCH)).unwrap();
+        std::fs::write(
+            &uname,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = -s ]; then echo Linux; else echo \"Linux {}\"; fi\n",
+                std::env::consts::ARCH
+            ),
+        )
+        .unwrap();
         std::fs::set_permissions(&uname, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     };
 
@@ -984,9 +991,32 @@ fn a_linux_desktop_whose_server_is_app_managed_is_reached_there_and_never_replac
         assert!(std::fs::read_dir(host.root.join(".local/bin")).is_err(), "{label}: update wrote nothing");
     }
 
+    let local_dir = share_host.root.join(".local/bin");
+    let local = local_dir.join(EXECUTABLE);
+    std::fs::create_dir_all(&local_dir).unwrap();
+    std::os::unix::fs::symlink(&share_exe, &local).unwrap();
+    let (_, refused) = s.err(&["--json", "machine", "update", "linux-share"]);
+    assert_eq!(refused["error"]["kind"], "app_managed", "symlink to app-managed install: {refused}");
+    assert!(std::fs::symlink_metadata(&local).unwrap().file_type().is_symlink(), "symlink stays intact");
+    std::fs::remove_file(&local).unwrap();
+
+    let mut mac_shared_home = Session::new();
+    mac_shared_home.bin = mac_shared_home.root.join("bin/herdr-core");
+    let mac_fakebin = mac_shared_home.root.join("fakebin");
+    std::fs::create_dir_all(&mac_fakebin).unwrap();
+    let mac_uname = mac_fakebin.join("uname");
+    std::fs::write(&mac_uname, "#!/bin/sh\nif [ \"$1\" = -s ]; then echo Darwin; else echo 'Darwin arm64'; fi\n")
+        .unwrap();
+    std::fs::set_permissions(&mac_uname, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mac_linux_share = mac_shared_home.root.join(".local/share").join(linux_dir).join(EXECUTABLE);
+    std::fs::create_dir_all(mac_linux_share.parent().unwrap()).unwrap();
+    std::fs::copy(BIN, &mac_linux_share).unwrap();
+    let mut mac_client = Session::new();
+    mac_client.env.push(fake_ssh(&mac_client, &[("mac-shared", &mac_shared_home)]));
+    let (_, missing) = mac_client.err(&["--json", "machine", "add", "mac-shared"]);
+    assert_eq!(missing["error"]["kind"], "hc_missing", "macOS ignores Linux desktop paths: {missing}");
+
     if cfg!(target_os = "linux") {
-        let local = share_host.root.join(".local/bin").join(EXECUTABLE);
-        std::fs::create_dir_all(local.parent().unwrap()).unwrap();
         std::fs::copy(BIN, &local).unwrap();
         s.json(&["machine", "update", "linux-share"]);
     }
