@@ -212,7 +212,7 @@ pub struct Terminal {
     /// The first of its programs that ran the agent it runs now: a resumed agent keeps it.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub agent_since: u64,
-    /// The `agent_since` of the agent a recovery is resuming, until its program reports.
+    /// The `agent_since` of the agent a recovery is resuming, until that is known to have worked or not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resuming_since: Option<u64>,
     /// The program on another machine whose work it is part of.

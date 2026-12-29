@@ -110,14 +110,16 @@ fn claim(path: &Path) -> io::Result<Launch> {
         if bytes.len() as u64 > MAX_FILE {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        let launch = serde_json::from_slice(&bytes)?;
-        if let ProcessState::Alive(helper) = platform::resume_process(std::process::id()) {
-            let _ = std::fs::write(&claimed, serde_json::to_vec(&helper.identity)?);
-        }
-        Ok(launch)
+        Ok(serde_json::from_slice(&bytes)?)
+    };
+    let recorded = || -> io::Result<()> {
+        let ProcessState::Alive(helper) = platform::resume_process(std::process::id()) else {
+            return Err(io::ErrorKind::NotFound.into());
+        };
+        std::fs::write(&claimed, serde_json::to_vec(&helper.identity)?)
     };
     let data = read();
-    if data.is_err() {
+    if data.is_err() || recorded().is_err() {
         std::fs::remove_file(claimed)?;
     }
     data
@@ -174,6 +176,24 @@ mod tests {
         assert_eq!(launched(&dir, name), Some(false), "a later process with its PID");
         remove_launch(&dir, Some(name));
         assert_eq!(launched(&dir, name), Some(false));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_launch_whose_helper_cannot_be_recorded_does_not_stay_undecided() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("hc-resume-{}", platform::random_hex()));
+        platform::private_dir(&dir).unwrap();
+        let name = format!("resume-1-{}.json", platform::random_hex());
+        let contents = Launch { argv: vec!["example".into()], cwd: String::new(), shell: Vec::new() };
+        serde_json::to_writer(platform::private_file(&dir.join(&name)).unwrap(), &contents).unwrap();
+        std::fs::set_permissions(dir.join(&name), std::fs::Permissions::from_mode(0o400)).unwrap();
+        assert!(claim(&dir.join(&name)).is_ok(), "the program still resumes");
+        assert_eq!(launched(&dir, &name), Some(false));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

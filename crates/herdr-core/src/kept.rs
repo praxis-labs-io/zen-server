@@ -8,9 +8,12 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 impl Terminal {
+    fn program_is_stable(&self, now: u64) -> bool {
+        self.program_started_ms.is_some_and(|at| now.saturating_sub(at) >= 10_000)
+    }
+
     pub(crate) fn schedule_restart(&mut self, now: u64) {
-        let stable = self.program_started_ms.is_some_and(|at| now.saturating_sub(at) >= 10_000);
-        self.restart_delay_ms = if stable {
+        self.restart_delay_ms = if self.program_is_stable(now) {
             KEEP_RETRY_MS
         } else {
             match self.restart_delay_ms {
@@ -49,15 +52,21 @@ impl Terminal {
         }
     }
 
-    /// Its program reported, which decides whether a recovery resumed the lost agent.
-    pub(crate) fn settle_resume(&mut self, state: &Path) {
-        if self.resuming_since.is_none() {
-            return;
+    /// Whether a recovery has yet to start the agent it resumes.
+    pub(crate) fn resume_starting(&self, state: &Path) -> bool {
+        self.resuming_since.is_some() && self.resumed(state).is_none()
+    }
+
+    /// Decides whether a resume worked, once its program ended or ran for a while. True when it did decide.
+    pub(crate) fn settle_resume(&mut self, state: &Path, now: u64) -> bool {
+        let Some(since) = self.resuming_since else { return false };
+        match self.resumed(state) {
+            Some(true) if self.program_is_stable(now) => self.agent_since = since,
+            Some(false) => {}
+            _ => return false,
         }
-        let Some(resumed) = self.resumed(state) else { return };
-        if let Some(since) = self.resuming_since.take().filter(|_| resumed) {
-            self.agent_since = since;
-        }
+        self.resuming_since = None;
+        true
     }
 
     /// Fails unless the agent that ran as `program` runs now: `dropped` once it is gone, `unavailable` while its

@@ -124,3 +124,37 @@ async fn notes_for_a_parent_on_a_peer_say_which_program_started_each_child() {
     drop(core);
     remove_root(&root);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_note_waits_until_a_resume_has_started_the_agent_it_is_for() {
+    let (core, root) = test_core();
+    let (id, frames) = fake_terminal(&core);
+    let state = core.paths.state.clone();
+    let grant = Grant { machine: "away".into(), program: 0 };
+    std::fs::write(state.join("resume.json"), "").unwrap();
+    {
+        let mut st = core.lock();
+        st.afar_notes.insert(id, vec![(grant, "a child exited".into())]);
+        let t = st.reg.terminals.get_mut(&id).unwrap();
+        t.afar.insert("away".into());
+        (t.program, t.agent_since, t.resuming_since) = (1, 1, Some(0));
+        (t.pid, t.resume) = (Some(42), Some(crate::resume::tests::starting("resume.json")));
+        let (state, id_of_root) = ("idle", String::new());
+        let (app, title, message) = (String::new(), String::new(), String::new());
+        let idle = ghostty_vt::StatusReport { state, kind: None, progress: None, id: id_of_root, app, title, message };
+        core.take_report(&mut st, id, &idle);
+    }
+    let typed = || String::from_utf8_lossy(&frames.try_iter().flatten().collect::<Vec<u8>>()).into_owned();
+    let (jobs, queue) = mpsc::unbounded_channel();
+    jobs.send(crate::notes::Job::Notes(id)).ok().unwrap();
+    let delivering = tokio::spawn(core.clone().run_jobs(queue));
+    tokio::time::sleep(Duration::from_secs(90)).await;
+    assert!(!typed().contains("a child exited"), "its shell reported before the agent started");
+    crate::resume::tests::taken(&state, "resume.json", false);
+    tokio::time::sleep(Duration::from_secs(90)).await;
+    assert!(typed().contains("a child exited"));
+    delivering.abort();
+    let _ = delivering.await;
+    drop(core);
+    remove_root(&root);
+}

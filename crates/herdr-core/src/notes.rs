@@ -646,10 +646,15 @@ impl Core {
         crate::config::load(&self.paths.config).map(|c| c.notes.unwrap_or(true)).unwrap_or(true)
     }
 
+    fn ready_for_note(&self, t: &Terminal) -> bool {
+        can_take_note(t) && !t.resume_starting(&self.paths.state)
+    }
+
     async fn deliver_notes(self: Arc<Self>, parent: u32) {
         let enabled = self.notes_on();
         loop {
-            let ready = |st: &State| st.reg.terminals.get(&parent).is_none_or(|t| !t.is_live() || can_take_note(t));
+            let ready =
+                |st: &State| st.reg.terminals.get(&parent).is_none_or(|t| !t.is_live() || self.ready_for_note(t));
             while !self.wait_for(Duration::from_secs(60), ready).await {}
             let alive = self.lock().reg.terminals.get(&parent).is_some_and(|t| t.is_live());
             if !alive || !enabled {
@@ -679,7 +684,7 @@ impl Core {
         };
         let typed = self
             .type_in(parent, program, quiet, true, |st, t| {
-                if !can_take_note(t) {
+                if !self.ready_for_note(t) {
                     return Err(RpcError::new("busy", "the parent got busy", ""));
                 }
                 let kids = self.unseen(st, &crate::terminals::address(parent));

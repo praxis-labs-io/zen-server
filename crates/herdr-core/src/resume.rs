@@ -236,7 +236,6 @@ impl Core {
             }
         }
         if changed {
-            t.settle_resume(&self.paths.state);
             self.save(st);
         }
     }
@@ -250,8 +249,19 @@ impl Core {
                 && !platform::host_shutdown_in_progress()
         };
         let (scope, owners) = {
-            let st = self.lock();
-            let Some(t) = st.reg.terminals.get(&id).filter(|_| healthy(&st)) else { return };
+            let mut st = self.lock();
+            if !healthy(&st) {
+                return;
+            }
+            if st
+                .reg
+                .terminals
+                .get_mut(&id)
+                .is_some_and(|t| t.settle_resume(&self.paths.state, crate::runtime::now_ms()))
+            {
+                self.save(&st);
+            }
+            let Some(t) = st.reg.terminals.get(&id) else { return };
             let Some(resume) = &t.resume else { return };
             (t.scope.clone(), resume.owners().collect::<Vec<_>>())
         };
@@ -287,9 +297,45 @@ impl Core {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use protocol::{Action, Report};
+
+    /// A resume from launch `name`, which its helper has yet to take.
+    pub(crate) fn starting(name: &str) -> Resume {
+        Resume { launch: Some(name.into()), ..state() }
+    }
+
+    /// Launch `name` as its helper leaves it: taken by this process, or by one gone since.
+    pub(crate) fn taken(dir: &std::path::Path, name: &str, gone: bool) {
+        let ProcessState::Alive(this) = platform::resume_process(std::process::id()) else { panic!("this one runs") };
+        let helper = Identity { start: if gone { 0 } else { this.identity.start }, ..this.identity };
+        let _ = std::fs::remove_file(dir.join(name));
+        std::fs::write(dir.join(name).with_extension("claim"), serde_json::to_vec(&helper).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_resumed_program_is_the_lost_agent_for_good_once_it_ran_as_long_as_a_stable_one() {
+        let dir = crate::test_tmp().join(format!("hc-resume-{}", platform::random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (ran, stays) in [(9_999, false), (10_000, true)] {
+            let mut reg = crate::terminals::Registry::default();
+            let new = crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() };
+            let id = reg.create(new, 0).unwrap();
+            let t = reg.terminals.get_mut(&id).unwrap();
+            (t.program, t.agent_since, t.resuming_since) = (1, 1, Some(0));
+            (t.program_started_ms, t.resume) = (Some(0), Some(starting("resume")));
+            taken(&dir, "resume", false);
+            assert!(t.check_agent(&dir, 0).is_ok(), "it runs");
+            t.settle_resume(&dir, ran);
+            assert!(t.check_agent(&dir, 0).is_ok(), "it still runs");
+            taken(&dir, "resume", true);
+            t.settle_resume(&dir, ran + 500);
+            assert_eq!(t.check_agent(&dir, 0).is_ok(), stays, "the shell it left after {ran} ms");
+            assert!(t.check_agent(&dir, 1).is_ok(), "what is for the current program");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn state() -> Resume {
         Resume {
