@@ -173,6 +173,8 @@ seen from here (`rohan/t7`), in the same order and filters (`terminal`,
 `children_of`, labels). When a machine's line comes back, its terminals that
 changed meanwhile arrive as `created` again (replace the record) and those
 that went as `removed`; forgetting the machine removes its terminals.
+Renaming it sends each as `removed`, then `created` under the new name;
+terminals on other machines whose `parent` is on it arrive as `created` again.
 
 The machines themselves reach only a subscriber that selected nothing (no
 terminal, parent, label or document): its snapshot and every `missed` carry

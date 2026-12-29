@@ -755,3 +755,46 @@ fn a_run_there_waiting_on_output_sees_a_line_printed_while_the_line_was_down() {
     let r: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
     assert_eq!(r["wait"]["reason"], "output", "{r} / {}", String::from_utf8_lossy(&out.stderr));
 }
+
+#[test]
+fn one_id_on_two_machines_stays_apart_across_a_rename_and_a_dropped_line() {
+    let (rohan, desk) = (Session::new(), Session::new());
+    let mut s = Session::new();
+    s.env.push(fake_ssh(&s, &[("rohan", &rohan), ("desk", &desk)]));
+    s.env.push(("HC_RECONNECT_MS".into(), "200".into()));
+    for (machine, core) in [("rohan", &rohan), ("desk", &desk)] {
+        s.json(&["machine", "add", machine]);
+        assert_eq!(run(core, &["--name", machine, "sleep", "100"]), "t1");
+    }
+    let listed = || {
+        let mut c = s.connect();
+        let snapshot = c.call(1, "events.subscribe", json!({}));
+        let mut all: Vec<(String, String)> = snapshot["result"]["terminals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| (t["address"].as_str().unwrap().into(), t["name"].as_str().unwrap().into()))
+            .collect();
+        all.sort();
+        all
+    };
+    let pairs = |all: &[(&str, &str)]| -> Vec<(String, String)> {
+        all.iter().map(|(address, name)| ((*address).into(), (*name).into())).collect()
+    };
+    wait_until("both mirrored", || listed() == pairs(&[("desk/t1", "desk"), ("rohan/t1", "rohan")]));
+    s.json(&["machine", "rename", "rohan", "office"]);
+    s.json(&["machine", "rename", "desk", "rohan"]);
+    assert_eq!(listed(), pairs(&[("office/t1", "rohan"), ("rohan/t1", "desk")]));
+
+    let mut events = s.connect();
+    events.call(1, "events.subscribe", json!({}));
+    rohan.hc(&["server", "restart"]);
+    desk.json(&["kill", "t1"]);
+    next_params(&mut events, |e| e["type"] == "finished" && e["terminal"] == "rohan/t1");
+    wait_until("connected again", || {
+        s.json(&["machine", "ls"])["machines"].as_array().unwrap().iter().all(|m| m["state"] == "connected")
+    });
+    assert_eq!(run(&rohan, &["--name", "later", "sleep", "100"]), "t2");
+    next_params(&mut events, |e| e["type"] == "created" && e["terminal"] == "office/t2");
+    assert_eq!(listed(), pairs(&[("office/t1", "rohan"), ("office/t2", "later"), ("rohan/t1", "desk")]));
+}
