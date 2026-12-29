@@ -353,7 +353,7 @@ impl Core {
         let socket =
             format!("{}{}.sock", self.holder_prefix(), &crate::platform::random_hex()[..crate::paths::HOLDER_ID]);
         crate::client::spawn_detached(&self.paths, &["hold", "--socket", &socket], "holder.log")?;
-        let stream = crate::client::wait_for_socket(socket.as_ref(), "holder").map_err(io::Error::other)?;
+        let stream = crate::client::wait_for_socket(socket.as_ref(), "holder", || false).map_err(io::Error::other)?;
         self.take_over(stream, true, socket.as_ref(), None).map(drop)
     }
 

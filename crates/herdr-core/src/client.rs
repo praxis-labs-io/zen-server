@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::process::Command;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 static EXE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
@@ -96,27 +96,43 @@ fn connect_starting(paths: &Paths, explicit: bool) -> Result<Stream, RpcError> {
         return Err(err);
     }
     platform::may_autostart(explicit)?;
-    paths.create_dirs().map_err(|e| unavailable(format!("cannot start core: {e}")))?;
+    paths.create_dirs().map_err(cannot_start)?;
     let start = Instant::now();
     loop {
-        if let Some(claim) = StartClaim::take(paths).map_err(|e| unavailable(format!("cannot start core: {e}")))? {
-            return claim.launch(paths);
-        }
+        let waited = start.elapsed();
+        let running = match StartClaim::take(paths, waited > LAUNCH_WAIT).map_err(cannot_start)? {
+            Claim::Ours(claim) => return claim.launch(paths),
+            Claim::Launching => false,
+            Claim::Running => true,
+        };
         if let Ok(stream) = platform::connect(&paths.socket) {
             return Ok(stream);
         }
         if let Some(err) = listening_elsewhere(paths) {
             return Err(err);
         }
-        if start.elapsed() > START_WAIT {
+        if running && waited > START_WAIT {
             return Err(unavailable(format!("core did not stop or start within {} s", START_WAIT.as_secs())));
         }
         std::thread::sleep(Duration::from_millis(10));
     }
 }
 
-/// Longer than any launch takes, so a claim this old belongs to a process that hangs. core.lock still admits one core.
-const CLAIM_LIFE: Duration = Duration::from_secs(60);
+fn cannot_start(error: std::io::Error) -> RpcError {
+    unavailable(format!("cannot start core: {error}"))
+}
+
+/// Longer than any launch: launchd has 10 s to start the job and 10 s to hand over, then the core has START_WAIT.
+const LAUNCH_WAIT: Duration = Duration::from_secs(40);
+
+/// Who may launch this session's core.
+pub(crate) enum Claim {
+    Ours(StartClaim),
+    /// Another process has the claim.
+    Launching,
+    /// A core answers, or one runs or is still stopping.
+    Running,
+}
 
 /// The right to launch this session's core, held by one process at a time. The OS ends it with that process.
 pub(crate) struct StartClaim {
@@ -124,33 +140,58 @@ pub(crate) struct StartClaim {
     core: File,
 }
 
+fn lock_file(paths: &Paths, name: &str) -> std::io::Result<File> {
+    std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(paths.state.join(name))
+}
+
 impl StartClaim {
-    /// None while a core answers, runs or is still stopping, or another process is starting one. Never waits.
-    /// The claim is checked again under core.lock, which a starter keeps until it has renewed the claim's age.
-    pub(crate) fn take(paths: &Paths) -> std::io::Result<Option<StartClaim>> {
-        let open =
-            |name| std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(paths.state.join(name));
-        let (start, core) = (open("start.lock")?, open("core.lock")?);
-        let mut ours = false;
-        let mut free = || -> std::io::Result<bool> {
-            ours = ours || platform::try_lock(&start);
-            let claimed = start.metadata()?.modified()?;
-            Ok(ours || !SystemTime::now().duration_since(claimed).is_ok_and(|age| age <= CLAIM_LIFE))
-        };
-        if !free()? || !platform::try_lock(&core) || !free()? || connect_existing(paths).is_some() {
-            return Ok(None);
+    /// Never waits. `overdue` passes over another process's claim, for a caller that waited LAUNCH_WAIT on one that
+    /// hangs. core.lock still admits one core.
+    pub(crate) fn take(paths: &Paths, overdue: bool) -> std::io::Result<Claim> {
+        let start = lock_file(paths, "start.lock")?;
+        if !platform::try_lock(&start) && !overdue {
+            return Ok(Claim::Launching);
         }
-        start.set_modified(SystemTime::now())?;
-        Ok(Some(StartClaim { start, core }))
+        let core = lock_file(paths, "core.lock")?;
+        if !platform::try_lock(&core) || connect_existing(paths).is_some() {
+            return Ok(Claim::Running);
+        }
+        Ok(Claim::Ours(StartClaim { start, core }))
     }
 
-    /// Starts a core with this process's environment and keeps the claim until it answers.
+    /// Starts a core with this process's environment. The claim lasts until that core answers or ends.
     pub(crate) fn launch(self, paths: &Paths) -> Result<Stream, RpcError> {
         let StartClaim { start: _claimed, core } = self;
+        core.set_len(0).map_err(cannot_start)?;
         drop(core);
-        spawn_detached(paths, &["serve"], "core.log").map_err(|e| unavailable(format!("cannot start core: {e}")))?;
-        wait_for_socket(&paths.socket, "core").map_err(unavailable)
+        spawn_detached(paths, &["serve"], "core.log").map_err(cannot_start)?;
+        wait_for_socket(&paths.socket, "core", || core_ended(paths)).map_err(unavailable)
     }
+}
+
+/// serve writes its socket's path into core.lock once it holds it, so a path in a free lock is from a core that ended.
+fn core_ended(paths: &Paths) -> bool {
+    lock_file(paths, "core.lock")
+        .is_ok_and(|core| core.metadata().is_ok_and(|m| m.len() > 0) && platform::try_lock(&core))
+}
+
+#[cfg(test)]
+#[test]
+fn one_process_launches_unless_its_claim_is_overdue() {
+    let state = crate::test_tmp().join(format!("hc-claim-{}", platform::random_hex()));
+    let at = |name: &str| state.join(name);
+    let paths = Paths { socket: at("s"), holder_socket: at("h"), config: at("c"), state: state.clone() };
+    std::fs::create_dir_all(&state).unwrap();
+    let take = |overdue| StartClaim::take(&paths, overdue).unwrap();
+    let Claim::Ours(StartClaim { start, core }) = take(false) else { panic!("nobody else starts a core") };
+    assert!(matches!(take(false), Claim::Launching));
+    assert!(matches!(take(true), Claim::Running), "core.lock admits one core even past an overdue claim");
+    drop(core);
+    assert!(matches!(take(false), Claim::Launching));
+    assert!(matches!(take(true), Claim::Ours(_)));
+    drop(start);
+    assert!(matches!(take(false), Claim::Ours(_)));
+    std::fs::remove_dir_all(state).unwrap();
 }
 
 pub fn require_existing(paths: &Paths) -> Result<Stream, RpcError> {
@@ -252,11 +293,14 @@ pub fn spawn_detached(paths: &Paths, args: &[&str], log: &str) -> std::io::Resul
 /// a failure while the program is still coming up.
 const START_WAIT: Duration = Duration::from_secs(15);
 
-pub fn wait_for_socket(path: &std::path::Path, what: &str) -> Result<Stream, String> {
+pub fn wait_for_socket(path: &std::path::Path, what: &str, ended: impl Fn() -> bool) -> Result<Stream, String> {
     let start = Instant::now();
     loop {
         if let Ok(stream) = platform::connect(path) {
             return Ok(stream);
+        }
+        if ended() {
+            return Err(format!("{what} ended before it answered"));
         }
         if start.elapsed() > START_WAIT {
             return Err(format!("{what} did not start within {} s", START_WAIT.as_secs()));

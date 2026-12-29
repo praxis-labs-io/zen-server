@@ -4,6 +4,7 @@
 //! tail per terminal so a core that crashed can rebuild screens, and restarts
 //! a crashed core itself.
 
+use crate::client::{Claim, StartClaim};
 use crate::holder_proto::{self as proto, Exit, Goodbye, HeldTerminal};
 use crate::paths::Paths;
 use crate::platform::{self, Process, Pty, Stream};
@@ -518,16 +519,18 @@ impl Holder {
                 crate::log::line("holder: original GUI login unavailable; waiting for a fresh launcher");
                 continue;
             }
-            let waited = waited.as_millis();
-            let started = match crate::client::StartClaim::take(&self.paths) {
-                Ok(Some(claim)) => {
-                    crate::log::line(format_args!("holder: no core for {waited} ms, starting one"));
+            let ms = waited.as_millis();
+            let started = match self.paths.create_dirs().and_then(|()| StartClaim::take(&self.paths, false)) {
+                Ok(Claim::Ours(claim)) => {
+                    crate::log::line(format_args!("holder: no core for {ms} ms, starting one"));
                     claim.launch(&self.paths).map(drop).map_err(|e| e.message)
                 }
-                Ok(None) => {
-                    crate::log::line(format_args!(
-                        "holder: no core for {waited} ms, but one is already running, starting or stopping"
-                    ));
+                Ok(Claim::Launching) => {
+                    crate::log::line(format_args!("holder: no core for {ms} ms, but another process is launching one"));
+                    Ok(())
+                }
+                Ok(Claim::Running) => {
+                    crate::log::line(format_args!("holder: no core for {ms} ms, but one still runs or is stopping"));
                     Ok(())
                 }
                 Err(e) => Err(e.to_string()),

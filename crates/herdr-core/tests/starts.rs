@@ -7,7 +7,6 @@ use common::*;
 use serde_json::json;
 use std::fs::File;
 use std::process::{Child, Stdio};
-use std::time::{Duration, SystemTime};
 
 const CALLERS: usize = 8;
 
@@ -55,6 +54,12 @@ fn all_answered(callers: Vec<Child>) {
     }
 }
 
+fn crash(s: &Session) {
+    let core = s.json(&["server", "status"])["pid"].as_i64().unwrap();
+    unsafe { libc::kill(core as i32, libc::SIGKILL) };
+    wait_until("the crash", || !s.connect_ok());
+}
+
 fn launches(s: &Session) -> (usize, usize) {
     let log = s.log("core.log");
     (log.matches("core: serving session").count(), log.matches("core: not needed").count())
@@ -80,9 +85,7 @@ fn a_holder_and_its_clients_replace_a_crashed_core_once() {
     let t = run(&s, &["sleep", "100"]);
     let program = get(&s, &t)["pid"].clone();
     for crashes in 1..=3 {
-        let core = s.json(&["server", "status"])["pid"].as_i64().unwrap();
-        unsafe { libc::kill(core as i32, libc::SIGKILL) };
-        wait_until("the crash", || !s.connect_ok());
+        crash(&s);
         all_answered(start_together(&s));
         assert_eq!(launches(&s), (1 + crashes, 0), "{}", s.log("core.log"));
         assert_eq!(get(&s, &t)["pid"], program);
@@ -91,23 +94,50 @@ fn a_holder_and_its_clients_replace_a_crashed_core_once() {
 
 #[test]
 fn a_holder_leaves_a_core_that_is_starting_or_stopping_to_the_others() {
-    for held in ["start.lock", "core.lock"] {
+    for (held, why) in
+        [("start.lock", "another process is launching one"), ("core.lock", "one still runs or is stopping")]
+    {
         let mut s = Session::new();
         s.env.push(("HC_HOLDER_GRACE_MS".into(), "100".into()));
         run(&s, &["sleep", "100"]);
         let claim = (held == "start.lock").then(|| lock(&s, held));
-        claim.iter().for_each(|file| file.set_modified(SystemTime::now()).unwrap());
-        let core = s.json(&["server", "status"])["pid"].as_i64().unwrap();
-        unsafe { libc::kill(core as i32, libc::SIGKILL) };
+        crash(&s);
         let claim = claim.unwrap_or_else(|| lock(&s, held));
         wait_until("the holder's first try", || s.log("holder.log").contains("holder: no core for"));
         let tried = s.log("holder.log");
-        assert!(tried.contains("one is already running, starting or stopping"), "{held}: {tried}");
+        assert!(tried.contains(why), "{held}: {tried}");
         assert_eq!(launches(&s), (1, 0), "{held}: {}", s.log("core.log"));
         drop(claim);
         wait_until("the holder's own start", || s.connect_ok());
         assert_eq!(launches(&s), (2, 0), "{held}: {}", s.log("core.log"));
     }
+}
+
+#[test]
+fn a_holder_replaces_a_crashed_core_whose_state_folder_is_gone() {
+    let mut s = Session::new();
+    s.env.push(("HC_HOLDER_GRACE_MS".into(), "100".into()));
+    let t = run(&s, &["sleep", "100"]);
+    let program = get(&s, &t)["pid"].as_i64().unwrap();
+    crash(&s);
+    std::fs::remove_dir_all(s.root.join("state")).unwrap();
+    wait_until("the holder's start", || s.connect_ok());
+    unsafe { libc::kill(program as i32, libc::SIGKILL) };
+}
+
+#[test]
+fn a_core_that_ends_while_starting_frees_the_next_start() {
+    let s = Session::new();
+    let identity = s.root.join("state/herdr-core/test/core.json");
+    drop(state_file(&s, "core.json"));
+    std::fs::write(&identity, "broken").unwrap();
+    for _ in 0..2 {
+        let out = s.hc(&["server", "start"]);
+        assert!(String::from_utf8_lossy(&out.stderr).contains("core ended before it answered"), "{out:?}");
+    }
+    std::fs::remove_file(&identity).unwrap();
+    all_answered(start_together(&s));
+    assert_eq!(launches(&s), (1, 0), "{}", s.log("core.log"));
 }
 
 #[test]
@@ -124,19 +154,9 @@ fn concurrent_starts_after_a_planned_restart_keep_the_cores_environment() {
 }
 
 #[test]
-fn a_start_claim_its_process_never_finishes_does_not_block_the_next_start() {
-    let s = Session::new();
-    let claim = lock(&s, "start.lock");
-    claim.set_modified(SystemTime::now() - Duration::from_secs(3600)).unwrap();
-    all_answered(start_together(&s));
-    assert_eq!(launches(&s), (1, 0), "{}", s.log("core.log"));
-}
-
-#[test]
 fn a_caller_waiting_on_a_start_learns_that_the_core_listens_elsewhere() {
     let s = Session::new();
-    let claim = lock(&s, "start.lock");
-    claim.set_modified(SystemTime::now()).unwrap();
+    let _claim = lock(&s, "start.lock");
     let elsewhere = s.root.join("run/elsewhere.sock");
     let caller = s.cmd().env("HC_SOCKET", &elsewhere).arg("ls").stderr(Stdio::piped()).spawn().unwrap();
     let mut core = s.cmd().env("SSH_CONNECTION", "test-direct").arg("serve").stderr(Stdio::null()).spawn().unwrap();
