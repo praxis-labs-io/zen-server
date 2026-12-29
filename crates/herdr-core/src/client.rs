@@ -4,9 +4,10 @@ use crate::paths::Paths;
 use crate::platform::{self, Stream};
 use crate::rpc::RpcError;
 use serde_json::{Value, json};
+use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 static EXE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
@@ -96,30 +97,60 @@ fn connect_starting(paths: &Paths, explicit: bool) -> Result<Stream, RpcError> {
     }
     platform::may_autostart(explicit)?;
     paths.create_dirs().map_err(|e| unavailable(format!("cannot start core: {e}")))?;
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(paths.state.join("core.lock"))
-        .map_err(|e| unavailable(format!("cannot open core lock: {e}")))?;
     let start = Instant::now();
     loop {
+        if let Some(claim) = StartClaim::take(paths).map_err(|e| unavailable(format!("cannot start core: {e}")))? {
+            return claim.launch(paths);
+        }
         if let Ok(stream) = platform::connect(&paths.socket) {
             return Ok(stream);
         }
-        // A closing connection does not mean serve has released its lock yet.
-        // Starting its replacement early would make that process exit immediately.
-        if platform::try_lock(&lock) {
-            break;
+        if let Some(err) = listening_elsewhere(paths) {
+            return Err(err);
         }
         if start.elapsed() > START_WAIT {
             return Err(unavailable(format!("core did not stop or start within {} s", START_WAIT.as_secs())));
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    drop(lock);
-    spawn_core(paths)?;
-    wait_for_socket(&paths.socket, "core").map_err(unavailable)
+}
+
+/// Longer than any launch takes, so a claim this old belongs to a process that hangs. core.lock still admits one core.
+const CLAIM_LIFE: Duration = Duration::from_secs(60);
+
+/// The right to launch this session's core, held by one process at a time. The OS ends it with that process.
+pub(crate) struct StartClaim {
+    start: File,
+    core: File,
+}
+
+impl StartClaim {
+    /// None while a core answers, runs or is still stopping, or another process is starting one. Never waits.
+    /// The claim is checked again under core.lock, which a starter keeps until it has renewed the claim's age.
+    pub(crate) fn take(paths: &Paths) -> std::io::Result<Option<StartClaim>> {
+        let open =
+            |name| std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(paths.state.join(name));
+        let (start, core) = (open("start.lock")?, open("core.lock")?);
+        let mut ours = false;
+        let mut free = || -> std::io::Result<bool> {
+            ours = ours || platform::try_lock(&start);
+            let claimed = start.metadata()?.modified()?;
+            Ok(ours || !SystemTime::now().duration_since(claimed).is_ok_and(|age| age <= CLAIM_LIFE))
+        };
+        if !free()? || !platform::try_lock(&core) || !free()? || connect_existing(paths).is_some() {
+            return Ok(None);
+        }
+        start.set_modified(SystemTime::now())?;
+        Ok(Some(StartClaim { start, core }))
+    }
+
+    /// Starts a core with this process's environment and keeps the claim until it answers.
+    pub(crate) fn launch(self, paths: &Paths) -> Result<Stream, RpcError> {
+        let StartClaim { start: _claimed, core } = self;
+        drop(core);
+        spawn_detached(paths, &["serve"], "core.log").map_err(|e| unavailable(format!("cannot start core: {e}")))?;
+        wait_for_socket(&paths.socket, "core").map_err(unavailable)
+    }
 }
 
 pub fn require_existing(paths: &Paths) -> Result<Stream, RpcError> {
@@ -189,10 +220,6 @@ fn the_build_is_named_by_the_linkers_build_id() {
     assert_eq!(id.len() / 2, elf[note - 12] as usize);
     assert_eq!(&id[..2], format!("{:02x}", elf[note]));
     assert_eq!(elf_build_id(b"#!/bin/sh\n"), None);
-}
-
-pub fn spawn_core(paths: &Paths) -> Result<(), RpcError> {
-    spawn_detached(paths, &["serve"], "core.log").map_err(|e| unavailable(format!("cannot start core: {e}")))
 }
 
 /// Starts `herdr-core <args>` on its own (Linux: as a user service), logging

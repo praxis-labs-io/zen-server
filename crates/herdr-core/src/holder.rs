@@ -518,9 +518,22 @@ impl Holder {
                 crate::log::line("holder: original GUI login unavailable; waiting for a fresh launcher");
                 continue;
             }
-            crate::log::line(format_args!("holder: no core for {} ms, starting one", waited.as_millis()));
-            if let Err(e) = crate::client::spawn_core(&self.paths) {
-                crate::log::line(format_args!("holder: cannot start core: {e:?}"));
+            let waited = waited.as_millis();
+            let started = match crate::client::StartClaim::take(&self.paths) {
+                Ok(Some(claim)) => {
+                    crate::log::line(format_args!("holder: no core for {waited} ms, starting one"));
+                    claim.launch(&self.paths).map(drop).map_err(|e| e.message)
+                }
+                Ok(None) => {
+                    crate::log::line(format_args!(
+                        "holder: no core for {waited} ms, but one is already running, starting or stopping"
+                    ));
+                    Ok(())
+                }
+                Err(e) => Err(e.to_string()),
+            };
+            if let Err(e) = started {
+                crate::log::line(format_args!("holder: cannot start core: {e}"));
             }
         }
     }

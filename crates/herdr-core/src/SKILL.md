@@ -438,6 +438,9 @@ paths start at your current folder. Prefer explicit paths for remote work.
   Machine installs also preserve bundles. A standalone sender cannot replace a
   bundled remote core: run `hc update` there instead. Root remotes receive the
   standalone release.
+- When the app, commands and a holder find no core at once, one of them launches
+  it with its own environment and the others use that core. A command waits up to
+  15 s for another's launch. A launcher that hangs loses its turn after 60 s.
 - On macOS, desktop starts use a one-shot launchd job so quitting the launching
   app doesn't end terminals. Startup explicitly requests that job once, including
   during login when automatic launches may be deferred. SSH starts stay direct.
