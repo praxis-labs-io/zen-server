@@ -1,7 +1,9 @@
 //! Lost kept terminals stay live without a holder until recovery starts.
 use crate::holder_proto as proto;
+use crate::rpc::RpcError;
 use crate::runtime::{Core, now_ms};
 use crate::terminals::{KEEP_RETRY_MS, Terminal};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -23,6 +25,63 @@ impl Terminal {
         self.restart_after_ms = now + self.restart_delay_ms;
         self.program_started_ms = None;
     }
+
+    fn start_next_program(&mut self, resuming: bool) {
+        self.resuming_since = resuming.then_some(self.agent_since);
+        self.program += 1;
+        self.agent_since = self.program;
+    }
+
+    fn still_runs(&self, state: &Path, program: u64) -> Option<bool> {
+        if (self.agent_since..=self.program).contains(&program) {
+            return Some(true);
+        }
+        if self.resuming_since.is_none_or(|since| !(since..self.program).contains(&program)) {
+            return Some(false);
+        }
+        self.resumed(state)
+    }
+
+    fn resumed(&self, state: &Path) -> Option<bool> {
+        match self.resume.as_ref().and_then(|r| r.launch.as_deref()) {
+            Some(launch) => crate::resume::launched(state, launch),
+            None => Some(false),
+        }
+    }
+
+    /// Its program reported, which decides whether a recovery resumed the lost agent.
+    pub(crate) fn settle_resume(&mut self, state: &Path) {
+        if self.resuming_since.is_none() {
+            return;
+        }
+        let Some(resumed) = self.resumed(state) else { return };
+        if let Some(since) = self.resuming_since.take().filter(|_| resumed) {
+            self.agent_since = since;
+        }
+    }
+
+    /// Fails unless the agent that ran as `program` runs now: `dropped` once it is gone, `unavailable` while its
+    /// resume is starting.
+    pub(crate) fn check_agent(&self, state: &Path, program: u64) -> Result<(), RpcError> {
+        match self.still_runs(state, program) {
+            Some(true) => Ok(()),
+            Some(false) => Err(replaced(&self.address)),
+            None => Err(RpcError::new(
+                "unavailable",
+                format!("{} is starting its program again", self.address),
+                "retry once it has started",
+            )),
+        }
+    }
+}
+
+/// The error for input to the program that ran in `address` before a recovery.
+pub(crate) fn replaced(address: &str) -> RpcError {
+    RpcError::new(
+        "dropped",
+        format!("the program in {address} this was for ended before all of it was typed"),
+        crate::hints::Hint::Read(address).say(),
+    )
 }
 
 /// Under what the lost program left on screen, so it isn't taken for something still running.
@@ -95,8 +154,8 @@ impl Core {
             let cwd = t
                 .last_cwd
                 .as_ref()
-                .filter(|p| std::path::Path::new(p).is_dir())
-                .or_else(|| std::path::Path::new(&t.cwd).is_dir().then_some(&t.cwd))
+                .filter(|p| Path::new(p).is_dir())
+                .or_else(|| Path::new(&t.cwd).is_dir().then_some(&t.cwd))
                 .cloned()
                 .unwrap_or_else(|| {
                     env.get("HOME").or_else(|| env.get("USERPROFILE")).cloned().unwrap_or_else(|| "/".into())
@@ -118,6 +177,7 @@ impl Core {
                 resume.launch = launch;
             }
             t.resume = resume;
+            t.start_next_program(resuming);
             t.scope = Some(scope);
             t.holder = Some(instance);
             t.argv = shell.clone();

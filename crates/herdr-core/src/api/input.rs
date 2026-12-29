@@ -34,6 +34,7 @@ pub(crate) async fn send_with_receipt(
         only_if: only_if.as_deref(),
         enter: p.enter,
         caller: p.caller.as_deref(),
+        grant: p.grant.as_ref(),
     };
     let hold = if p.queue { held_for(core, id, &p)? } else { None };
     let (wait, caller) = (p.wait, p.caller.clone());
@@ -147,6 +148,7 @@ fn queue(
             only_if: only_if.as_deref(),
             enter: p.enter,
             caller: p.caller.as_deref(),
+            grant: p.grant.as_ref(),
         };
         let hold = crate::input::Hold { set_aside: p.set_aside.as_deref(), waits_out_block };
         let sent = core

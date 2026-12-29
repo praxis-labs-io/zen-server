@@ -112,9 +112,9 @@ pub struct State {
     pub peer_lines: HashMap<String, (usize, Arc<crate::remote::Line>)>,
     pub(crate) remote_folder_tokens: HashMap<(usize, String), String>,
     /// Notes from other machines for parents here, until typed.
-    pub afar_notes: HashMap<u32, Vec<String>>,
-    /// Provisional callback grants: (parent, machine) -> (runs pending, keep after failure).
-    pub afar_runs: HashMap<(u32, String), (usize, bool)>,
+    pub(crate) afar_notes: HashMap<u32, Vec<(crate::remote::Grant, String)>>,
+    /// Provisional callback grants: (parent, machine) -> (runs pending, its last program with work there).
+    pub afar_runs: HashMap<(u32, String), (usize, Option<u64>)>,
     /// By machine id: `$/orphaned` params it has not answered yet (a parent here finished).
     pub orphan_notices: HashMap<String, Vec<serde_json::Value>>,
     /// How many times a peer said a parent there finished: whether one did while its state was asked for.

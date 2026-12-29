@@ -1,5 +1,5 @@
-use super::Record;
-use crate::platform;
+use super::{Identity, Record};
+use crate::platform::{self, ProcessState};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -65,6 +65,21 @@ pub(crate) fn remove_launch(state: &Path, name: Option<&str>) {
     }
 }
 
+/// Whether launch `name`'s program runs: the process its helper became, or on Windows started. `None` until then.
+pub(crate) fn launched(state: &Path, name: &str) -> Option<bool> {
+    let path = state.join(name);
+    if path.exists() {
+        return None;
+    }
+    let Ok(claimed) = std::fs::read(path.with_extension("claim")) else { return Some(false) };
+    let helper: Identity = serde_json::from_slice(&claimed).ok()?;
+    match platform::resume_process(helper.pid) {
+        ProcessState::Alive(p) => Some(p.identity == helper),
+        ProcessState::Gone => Some(false),
+        ProcessState::Unknown => None,
+    }
+}
+
 pub(super) fn remove_abandoned(state: &Path, active: impl Fn(&str) -> bool) {
     for item in std::fs::read_dir(state).into_iter().flatten().flatten() {
         let path = item.path();
@@ -95,10 +110,16 @@ fn claim(path: &Path) -> io::Result<Launch> {
         if bytes.len() as u64 > MAX_FILE {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        Ok(serde_json::from_slice(&bytes)?)
+        let launch = serde_json::from_slice(&bytes)?;
+        if let ProcessState::Alive(helper) = platform::resume_process(std::process::id()) {
+            let _ = std::fs::write(&claimed, serde_json::to_vec(&helper.identity)?);
+        }
+        Ok(launch)
     };
     let data = read();
-    std::fs::remove_file(claimed)?;
+    if data.is_err() {
+        std::fs::remove_file(claimed)?;
+    }
     data
 }
 
@@ -110,6 +131,9 @@ pub(crate) fn helper(path: &Path, first: bool) -> i32 {
         && let Ok(code) = platform::run_resume(&launch.argv, &launch.cwd)
     {
         return code;
+    }
+    if launch.is_some() {
+        let _ = std::fs::remove_file(path.with_extension("claim"));
     }
     eprintln!("hc: could not resume the program");
     if !first {
@@ -140,10 +164,19 @@ mod tests {
         let path = dir.join(format!("resume-1-{}.json", platform::random_hex()));
         let contents = Launch { argv: vec!["example".into()], cwd: String::new(), shell: Vec::new() };
         serde_json::to_writer(platform::private_file(&path).unwrap(), &contents).unwrap();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        assert_eq!(launched(&dir, name), None, "nothing took it yet");
         assert_eq!(claim(&path).unwrap().argv, contents.argv);
+        assert_eq!(launched(&dir, name), Some(true), "this process took it");
         assert!(claim(&path).is_err());
-        std::fs::remove_dir(dir).unwrap();
+        let another = Identity { pid: std::process::id(), start: 0 };
+        std::fs::write(path.with_extension("claim"), serde_json::to_vec(&another).unwrap()).unwrap();
+        assert_eq!(launched(&dir, name), Some(false), "a later process with its PID");
+        remove_launch(&dir, Some(name));
+        assert_eq!(launched(&dir, name), Some(false));
+        std::fs::remove_dir_all(dir).unwrap();
     }
+
     #[cfg(target_os = "linux")]
     fn written_launch() -> (std::path::PathBuf, std::path::PathBuf) {
         let dir = crate::test_tmp().join(format!("hc-resume-{}", platform::random_hex()));
@@ -174,7 +207,7 @@ mod tests {
                 })
             });
             assert_eq!(won, 1);
-            std::fs::remove_dir(dir).unwrap();
+            std::fs::remove_dir_all(dir).unwrap();
         }
     }
 

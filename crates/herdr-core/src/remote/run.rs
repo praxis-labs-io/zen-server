@@ -11,6 +11,7 @@ mod tests;
 struct RunGrant<'a> {
     core: &'a Core,
     key: (u32, String),
+    program: u64,
     keep: bool,
 }
 
@@ -22,16 +23,19 @@ impl<'a> RunGrant<'a> {
         }
         let caller = crate::addr::local(params["caller"].as_str()?, &core.info.id, &core.info.name).ok()?;
         let parent = crate::terminals::parse_id(caller)?;
+        let program = params["caller_program"].as_u64()?;
         let key = (parent, m.id.clone());
         let mut st = core.lock();
-        let t = st.reg.terminals.get(&parent)?;
-        if t.afar.contains(&m.id) && !st.afar_runs.contains_key(&key) {
+        let last = st.reg.terminals.get(&parent)?.last_program_on(&m.id);
+        if last >= Some(program) && !st.afar_runs.contains_key(&key) {
             return None; // A previous launch already made this grant permanent.
         }
-        st.afar_runs.entry(key.clone()).or_default().0 += 1;
-        st.reg.terminals.get_mut(&parent)?.afar.insert(m.id.clone());
+        st.afar_runs.entry(key.clone()).or_insert((0, last)).0 += 1;
+        let t = st.reg.terminals.get_mut(&parent)?;
+        t.afar.insert(m.id.clone());
+        t.afar_programs.insert(m.id.clone(), last.max(Some(program)).unwrap_or(program));
         core.save(&st);
-        Some(Self { core, key, keep: true })
+        Some(Self { core, key, program, keep: true })
     }
 
     fn answered(mut self, result: &Result<Value, RpcError>) {
@@ -44,18 +48,26 @@ impl<'a> RunGrant<'a> {
 impl Drop for RunGrant<'_> {
     fn drop(&mut self) {
         let mut st = self.core.lock();
-        let Some((pending, keep)) = st.afar_runs.get_mut(&self.key) else { return };
-        *keep |= self.keep;
+        let Some((pending, last)) = st.afar_runs.get_mut(&self.key) else { return };
+        if self.keep {
+            *last = (*last).max(Some(self.program));
+        }
         *pending -= 1;
         if *pending != 0 {
             return;
         }
-        let keep = *keep;
+        let last = *last;
         st.afar_runs.remove(&self.key);
-        if !keep && let Some(t) = st.reg.terminals.get_mut(&self.key.0) {
-            t.afar.remove(&self.key.1);
-            self.core.save(&st);
+        let (parent, machine) = &self.key;
+        let Some(t) = st.reg.terminals.get_mut(parent).filter(|t| t.last_program_on(machine) != last) else { return };
+        match last {
+            Some(program) => drop(t.afar_programs.insert(machine.clone(), program)),
+            None => {
+                t.afar.remove(machine);
+                t.afar_programs.remove(machine);
+            }
         }
+        self.core.save(&st);
     }
 }
 

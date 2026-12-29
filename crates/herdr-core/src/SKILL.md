@@ -411,6 +411,10 @@ paths start at your current folder. Prefer explicit paths for remote work.
   reading it can match old output. Saved screens are consumed or discarded once; a power cut
   that saves nothing starts blank. Streams end on loss; reattach after the
   restarted event. Pending input/attach may be unavailable: retry after recovery.
+  A fresh shell, also one left by a resume that failed, gets nothing meant for the lost program: input still waiting
+  to be typed is dropped, children it started on other machines get `denied` when they call it, and their notes are
+  dropped. `hc wait --children` still counts those children, and they still end with the terminal. A resumed
+  program hears from all of them as before.
   A resume update or clear sent while the core was down for more than a minute is missed. The program's next report fixes it.
 - Once work is accepted: `hc kill <t>`, then `hc rm <t>`. Only clean up
   terminals you started; `hc ls` includes your user's other live work.

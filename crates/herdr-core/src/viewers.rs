@@ -397,6 +397,9 @@ impl Core {
 
     pub fn status_changed(&self, st: &mut State, id: u32, change: crate::status::Change) {
         let t = st.reg.terminals.get_mut(&id).expect("reported terminal");
+        if t.reported {
+            t.settle_resume(&self.paths.state);
+        }
         if change.root_report && t.kept_task_got_ready() {
             st.gates.entry(id).or_default().forget_draft();
         }

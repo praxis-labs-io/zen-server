@@ -55,6 +55,11 @@ pub struct SendParams {
     #[arg(skip)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller_name: Option<String>,
+    /// What lets a caller on another machine send here, checked again as the text is typed.
+    #[arg(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub(crate) grant: Option<crate::remote::Grant>,
 }
 
 fn submits() -> bool {

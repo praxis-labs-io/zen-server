@@ -344,6 +344,11 @@ pub struct RunParams {
     #[arg(skip)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller_name: Option<String>,
+    /// Which of the programs that ran in the caller's terminal calls, when its server forwards the call.
+    #[arg(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub(crate) caller_program: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]

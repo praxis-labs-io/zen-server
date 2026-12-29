@@ -24,6 +24,7 @@ type Sink = (Arc<Conn>, u32);
 /// A pending reply, its stream sink and the stream features its reply must confirm.
 type Waiting = (oneshot::Sender<Value>, Option<(Sink, Vec<&'static str>)>);
 
+mod callbacks;
 pub(crate) mod folders;
 mod mirror;
 mod orphans;
@@ -32,6 +33,8 @@ mod put;
 mod route;
 mod run;
 mod viewers;
+use callbacks::{CALLS_BACK, from_machine};
+pub(crate) use callbacks::{Grant, Origin, send_with_receipt};
 #[cfg(test)]
 use mirror::mirror_event;
 pub use mirror::{Mirror, rename_mirror};
@@ -644,104 +647,6 @@ async fn write_line(
 /// CAN first: the line may have dropped mid-sequence, which would swallow this.
 fn lost_notice(machine: &str) -> String {
     format!("\x18\r\n[line to {machine} lost; reconnecting...]\r\n")
-}
-
-/// What a machine may ask of terminals here that are parents of its own.
-const CALLS_BACK: &[&str] = &["terminal.send", "terminal.get", "terminal.read", "terminal.wait"];
-
-/// A call or a note from a machine we dialed. It reaches only terminals here
-/// that started work there: adding a machine gives it no say over the rest.
-/// Its callers stay `<its id>/t3`: an id outlives the name it goes by here.
-async fn from_machine(core: Arc<Core>, m: Machine, line: Arc<Line>, message: Value) {
-    let method = message["method"].as_str().unwrap_or_default();
-    if method == folders::OWNER_ALIVE {
-        folders::answer_owner_probe(&core, &m, &line, &message);
-        return;
-    }
-    let mut params = message["params"].clone();
-    let key = if method == "notes" { "parent" } else { "terminal" };
-    let parent = params[key].as_str().and_then(|t| {
-        let st = core.lock();
-        let id = st.reg.resolve(crate::addr::local(t, &core.info.id, &core.info.name).ok()?).ok()?;
-        st.reg.terminals.get(&id).filter(|t| t.afar.contains(&m.id)).map(|_| id)
-    });
-    if method == "app.call" {
-        let result = app_call_from(&core, &m, params).await;
-        if let Some(id) = message.get("id") {
-            line.message(&crate::rpc::app_response(id.clone(), result));
-        }
-        return;
-    }
-    if method == "notes" {
-        if let (Some(id), Some(text)) = (parent, params["text"].as_str()) {
-            core.lock().afar_notes.entry(id).or_default().push(text.into());
-            let _ = core.jobs.send(crate::notes::Job::Notes(id));
-        }
-        return;
-    }
-    let result = match parent.filter(|_| CALLS_BACK.contains(&method)) {
-        None => Err(RpcError::new(
-            "denied",
-            format!("{} may only reach the terminals here that started its own", m.name),
-            "",
-        )),
-        Some(id) => {
-            params["terminal"] = crate::terminals::address(id).into();
-            if let Some(caller) = params["caller"].as_str() {
-                params["caller"] = format!("{}/{caller}", m.id).into();
-            }
-            let call = crate::api::Call { core: &core, conn: None, plain: None };
-            if method == "terminal.send"
-                && let Some(id) = params["delivery_id"].as_u64()
-            {
-                let line = line.clone();
-                send_with_receipt(&call, params, move |reply| line.message(&reply), id).await
-            } else {
-                crate::api::dispatch(&call, method, params).await
-            }
-        }
-    };
-    if let Some(id) = message.get("id") {
-        line.message(&crate::rpc::response(id.clone(), result));
-    }
-}
-
-pub(crate) async fn send_with_receipt(
-    call: &crate::api::Call<'_>,
-    params: Value,
-    reply: impl FnOnce(Value) + Send + 'static,
-    id: u64,
-) -> Result<Value, RpcError> {
-    let params = crate::rpc::parse_params(params)?;
-    let sent = crate::api::send_with_receipt(
-        call,
-        params,
-        Some(Box::new(move |delivered| reply(crate::rpc::response(id.into(), Ok(delivered.into()))))),
-    )
-    .await?;
-    Ok(json!(sent))
-}
-
-/// A machine's terminal calls the app here, which decides what that terminal may reach.
-async fn app_call_from(core: &Arc<Core>, m: &Machine, mut params: Value) -> Result<Value, RpcError> {
-    let Some(caller) = params["caller"].as_str().filter(|c| !c.contains('/')) else {
-        return Err(RpcError::new(
-            "denied",
-            format!("{} may call the app here only from one of its terminals", m.name),
-            "",
-        ));
-    };
-    let name = core
-        .lock()
-        .machines
-        .iter()
-        .find(|current| current.id == m.id)
-        .map(|current| current.name.clone())
-        .ok_or_else(|| RpcError::new("denied", "the calling machine is no longer registered here", ""))?;
-    params["caller"] = format!("{name}/{caller}").into();
-    params.as_object_mut().map(|p| p.remove("on"));
-    let call = crate::api::Call { core, conn: None, plain: None };
-    crate::api::dispatch(&call, "app.call", params).await
 }
 
 pub fn conn_key(conn: &Arc<Conn>) -> usize {

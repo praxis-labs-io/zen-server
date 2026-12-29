@@ -2,7 +2,7 @@
 mod launch;
 mod protocol;
 
-pub(crate) use launch::{helper, remove_launch};
+pub(crate) use launch::{helper, launched, remove_launch};
 use protocol::Stream;
 
 use crate::platform::{self, ProcessState};
@@ -236,6 +236,7 @@ impl Core {
             }
         }
         if changed {
+            t.settle_resume(&self.paths.state);
             self.save(st);
         }
     }

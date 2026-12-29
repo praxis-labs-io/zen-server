@@ -99,13 +99,24 @@ pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Va
     if method == "terminal.send" {
         params.as_object_mut().expect("terminal send params").remove("delivery_id");
     }
-    // A caller's name goes with it: the other side has no record of it.
-    if matches!(method, "terminal.send" | "terminal.run")
-        && let Some(t) =
-            params["caller"].as_str().and_then(crate::terminals::parse_id).and_then(|id| st.reg.terminals.get(&id))
-        && let Some(name) = t.name.as_ref().or(t.template.as_ref())
-    {
-        params["caller_name"] = name.clone().into();
+    let caller = params["caller"].as_str().and_then(crate::terminals::parse_id);
+    if let Some(t) = caller.and_then(|id| st.reg.terminals.get(&id)) {
+        // A caller's name goes with it: the other side has no record of it.
+        if matches!(method, "terminal.send" | "terminal.run")
+            && let Some(name) = t.name.as_ref().or(t.template.as_ref())
+        {
+            params["caller_name"] = name.clone().into();
+        }
+        match (&to, &t.origin) {
+            (To::Machine(_), _) if method == "terminal.run" => params["caller_program"] = t.program.into(),
+            (To::Peer { id, .. }, Some(Origin { parent, program })) if method != "app.call" => {
+                if let Some(parent) = parent.strip_prefix(id.as_str()).and_then(|p| p.strip_prefix('/')) {
+                    params["parent"] = parent.into();
+                    params["program"] = (*program).into();
+                }
+            }
+            _ => {}
+        }
     }
     // Our callers travel by our id, which the machine keeps them by;
     // a peer names callers from here itself.
