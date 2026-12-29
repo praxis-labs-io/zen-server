@@ -5,8 +5,7 @@ mod common;
 use common::*;
 use serde_json::{Value, json};
 
-/// A core with `rohan` added and no shared login. Opening one logs in to `target` instead, and stays up
-/// after its command ends in any status but ssh's own 255. `ssh-calls` lists the logins and control commands.
+/// ssh keeps a shared login up when its command fails; only its own failures (255) leave none.
 fn without_a_shared_login(target: &str) -> (Session, Session) {
     let rohan = Session::new();
     let mut s = Session::new();
