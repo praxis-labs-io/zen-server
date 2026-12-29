@@ -133,7 +133,7 @@ fn queue(
     let (status, turn) = {
         let st = core.lock();
         let t = st.reg.terminals.get(&id);
-        (t.and_then(|t| t.status.as_ref().map(|s| s.state.clone())), t.map_or(0, |t| t.turn))
+        (t.and_then(crate::status::current_word).map(String::from), t.map_or(0, |t| t.turn))
     };
     let place = core.core.take_place(id);
     let report = p.enter.then(|| core.core.queue_report(p.caller.as_deref(), &crate::terminals::address(id))).flatten();

@@ -205,7 +205,7 @@ impl Core {
         let address = crate::terminals::address(id);
         let look = crate::hints::Hint::ReadThenSend(&address).say();
         let deadline = tokio::time::Instant::now() + ready_timeout();
-        let word = |t: &Terminal| t.status.as_ref().map(|s| s.state.clone());
+        let word = |t: &Terminal| crate::status::current_word(t).map(String::from);
         let settled = |st: &State| {
             st.reg.terminals.get(&id).is_none_or(|t| {
                 !t.is_live()
@@ -224,7 +224,7 @@ impl Core {
                 return exited();
             };
             if !ready(t) {
-                return match t.status.as_ref().map(|s| s.state.as_str()) {
+                return match crate::status::current_word(t) {
                     Some("blocked") => keep(Held::Blocked, "it is blocked, waiting on a person"),
                     Some(word) => keep(Held::NotReady, &format!("it is {word}, not idle or done")),
                     None if t.reported => keep(Held::NotReady, "it reported no state"),
@@ -237,9 +237,8 @@ impl Core {
         }
         let text = self.tagged(from, from_name, id, text, true);
         let holding = |st: &State| st.reg.terminals.get(&id).is_some_and(|t| t.is_live() && t.held.is_some());
-        let applied_block = |st: &State| {
-            st.reg.terminals.get(&id).and_then(|t| t.status.as_ref()).is_some_and(|s| s.state == "blocked")
-        };
+        let applied_block =
+            |st: &State| st.reg.terminals.get(&id).and_then(crate::status::current_word) == Some("blocked");
         loop {
             match self.send_first_task(id, &text).await {
                 Ok(sent) => {
@@ -273,7 +272,7 @@ impl Core {
                     }
                     let st = self.lock();
                     let Some(t) = st.reg.terminals.get(&id).filter(|t| t.is_live()) else { return exited() };
-                    match (t.held.is_some(), t.status.as_ref().map(|s| s.state.as_str())) {
+                    match (t.held.is_some(), crate::status::current_word(t)) {
                         (false, Some("idle" | "done")) => {}
                         (false, _) if quiet => {}
                         (true, _) | (false, Some("blocked")) => {

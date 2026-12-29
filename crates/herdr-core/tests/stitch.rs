@@ -104,10 +104,13 @@ fn pinned_headers_scrollbars_loading_frames_and_synchronized_output() {
 fn repainting_blocked_and_error_prompts_are_read_without_scrolling() {
     let s = session_with_limit("15000");
     std::fs::write(s.root.join("config/herdr-core/config.toml"), "headless = \"200x120\"\n").unwrap();
-    for state in ["blocked", "error"] {
-        let flag = format!("--{state}");
-        let t = app(&s, &["--lines", "10", "--blink", "600", "--fixed", &flag]);
-        wait_until(state, || s.json(&["get", &t])["status"]["state"] == state);
+    for (flag, state) in [("--blocked", "blocked"), ("--child-blocked", "blocked"), ("--error", "error")] {
+        let t = app(&s, &["--lines", "10", "--blink", "600", "--fixed", flag]);
+        let reported = || {
+            let t = s.json(&["get", &t]);
+            [&t["status"], &t["records"]["startup/trust"]].iter().any(|s| s["state"] == state)
+        };
+        wait_until(state, reported);
         let started = std::time::Instant::now();
         let r = s.json(&["read", &t, "--lines", "30"]);
         let elapsed = started.elapsed();
@@ -121,7 +124,7 @@ fn repainting_blocked_and_error_prompts_are_read_without_scrolling() {
         let after = screen(&s, &t);
         assert!(whole(&after, 10));
         assert!(after.contains("wheels=0 keys="), "a read must not send input: {after}");
-        assert_eq!(s.json(&["get", &t])["status"]["state"], state);
+        assert!(reported(), "{flag}");
     }
 }
 

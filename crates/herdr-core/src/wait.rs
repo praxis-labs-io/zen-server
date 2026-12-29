@@ -174,7 +174,7 @@ impl Core {
             terminal: crate::terminals::address(id),
             ended,
             reason: reason.into(),
-            status: word.unwrap_or_else(|| t.and_then(|t| t.status.as_ref().map(|s| s.state.clone()))),
+            status: word.unwrap_or_else(|| t.and_then(crate::status::current_word).map(String::from)),
             turn: t.map_or(0, |t| t.turn),
             exit_code: t.and_then(|t| t.exit_code),
             signal: t.and_then(|t| t.signal),
@@ -225,7 +225,7 @@ impl Core {
         // Already not working: that is the answer. A program that never reported
         // is working until it exits. Not after a send whose turn hasn't started:
         // idle then is the old turn's word.
-        let now = start.status.as_ref().map(|s| s.state.as_str());
+        let now = crate::status::current_word(&start);
         if spec.after_turn.is_some_and(|k| start.turn > k) && now != Some("working") {
             return result(true, "status", None);
         }
@@ -241,7 +241,7 @@ impl Core {
         // ended: that is an exit, and its finished or lost event follows.
         let gone = || !self.lock().reg.terminals.get(&id).is_some_and(|t| t.is_live() && !t.program_lost());
         let deadline = tokio::time::Instant::now() + spec.timeout;
-        let mut prev = start.status.map(|s| s.state);
+        let mut prev = now.map(String::from);
         let mut held = Vec::new();
         loop {
             let changed = self.changed.notified();
@@ -264,7 +264,7 @@ impl Core {
                     let Some(event) = event else { return result(true, "exit", None) };
                     match event["type"].as_str() {
                         Some("status") => {
-                            let new = event["data"]["status"]["state"].as_str().map(String::from);
+                            let new = crate::status::current_word_in(&event["data"]).map(String::from);
                             let stop = if spec.output.is_some() {
                                 stuck(new.as_deref())
                             } else if first_task {
