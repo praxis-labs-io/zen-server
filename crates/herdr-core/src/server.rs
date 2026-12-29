@@ -98,6 +98,10 @@ fn serve_until_stopped() -> io::Result<()> {
     // Someone else holds the lock: they serve (or are handing over to whoever
     // starts the next core). Waiting here would start an unwanted core after a stop.
     if !platform::try_lock(&lock) {
+        crate::log::line(format_args!(
+            "core: not needed (pid {}): another one runs or is stopping",
+            std::process::id()
+        ));
         return Ok(());
     }
     // A core of another state on this socket (another HOME or XDG_STATE_HOME):

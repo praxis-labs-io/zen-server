@@ -1,5 +1,6 @@
 //! A short-lived handoff for explicitly requested restarts, never for SIGTERM.
 
+use crate::client::{Claim, StartClaim};
 use crate::paths::Paths;
 use crate::runtime::Core;
 use std::collections::BTreeMap;
@@ -57,18 +58,16 @@ fn replacement_environment(env: BTreeMap<String, String>) -> io::Result<Vec<(OsS
     Ok(vars)
 }
 
-/// Write under the idle lock so even a competing starter restores this environment.
+/// Write under the start claim so even a competing starter restores this environment.
 pub(crate) fn prepare_start(paths: &Paths, environment: BTreeMap<String, String>) -> io::Result<()> {
     let vars = replacement_environment(environment)?;
     paths.create_dirs()?;
-    let lock =
-        std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(paths.state.join("core.lock"))?;
-    if !crate::platform::try_lock(&lock) {
+    let Claim::Ours(_claim) = StartClaim::take(paths)? else {
         return Err(io::Error::new(
             io::ErrorKind::WouldBlock,
             "the core is starting or restarting; retry --fresh once it is running",
         ));
-    }
+    };
     discard(paths);
     save(paths, vars, true)
 }
@@ -188,10 +187,9 @@ pub(crate) fn discard(paths: &Paths) {
 
 /// A connect-only stop can race an active handoff; only an idle session is ours to clean.
 pub(crate) fn discard_if_stopped(paths: &Paths) {
-    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(paths.state.join("core.lock"));
-    match lock {
-        Ok(lock) if crate::platform::try_lock(&lock) => discard(paths),
-        Ok(_) => {}
+    match StartClaim::take(paths) {
+        Ok(Claim::Ours(_claim)) => discard(paths),
+        Ok(Claim::Launching | Claim::Running(_)) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => {
             crate::log::line(format_args!("core: cannot lock restart environment for cleanup: {error}"));

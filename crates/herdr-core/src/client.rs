@@ -4,9 +4,10 @@ use crate::paths::Paths;
 use crate::platform::{self, Stream};
 use crate::rpc::RpcError;
 use serde_json::{Value, json};
+use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 static EXE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
@@ -95,31 +96,132 @@ fn connect_starting(paths: &Paths, explicit: bool) -> Result<Stream, RpcError> {
         return Err(err);
     }
     platform::may_autostart(explicit)?;
-    paths.create_dirs().map_err(|e| unavailable(format!("cannot start core: {e}")))?;
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(paths.state.join("core.lock"))
-        .map_err(|e| unavailable(format!("cannot open core lock: {e}")))?;
+    paths.create_dirs().map_err(cannot_start)?;
     let start = Instant::now();
     loop {
+        let waited = start.elapsed();
+        let late = match StartClaim::take(paths).map_err(cannot_start)? {
+            Claim::Ours(claim) => return claim.launch(paths),
+            Claim::Launching => waited > 2 * LAUNCH_WAIT,
+            Claim::Running(age) => waited.min(age) > START_WAIT,
+        };
         if let Ok(stream) = platform::connect(&paths.socket) {
             return Ok(stream);
         }
-        // A closing connection does not mean serve has released its lock yet.
-        // Starting its replacement early would make that process exit immediately.
-        if platform::try_lock(&lock) {
-            break;
+        if let Some(err) = listening_elsewhere(paths) {
+            return Err(err);
         }
-        if start.elapsed() > START_WAIT {
-            return Err(unavailable(format!("core did not stop or start within {} s", START_WAIT.as_secs())));
+        if late {
+            return Err(unavailable(format!("core did not stop or start within {} s", waited.as_secs())));
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    drop(lock);
-    spawn_core(paths)?;
-    wait_for_socket(&paths.socket, "core").map_err(unavailable)
+}
+
+fn cannot_start(error: std::io::Error) -> RpcError {
+    unavailable(format!("cannot start core: {error}"))
+}
+
+/// Longer than any launch: launchd has 10 s to start the job and 10 s to hand over, then the core has START_WAIT.
+const LAUNCH_WAIT: Duration = Duration::from_secs(40);
+
+/// Who may launch this session's core.
+pub(crate) enum Claim {
+    Ours(StartClaim),
+    /// Another process has the claim.
+    Launching,
+    /// A core answers, or one runs or is still stopping: how long ago it took core.lock.
+    Running(Duration),
+}
+
+/// The right to launch this session's core, held by one process at a time. The OS ends it with that process.
+/// start.lock is the launcher's, and its age the launch's. claim.lock is held to decide who launches, and for the whole
+/// launch by a caller that passed over one older than LAUNCH_WAIT, so no one else decides meanwhile.
+pub(crate) struct StartClaim {
+    held: File,
+    core: File,
+}
+
+fn lock_file(paths: &Paths, name: &str) -> std::io::Result<File> {
+    std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(paths.state.join(name))
+}
+
+/// After the clock is set back, how far ahead the lock's time is: a small step keeps a new claim new, and a large one
+/// can't keep a claim that hangs.
+fn age(lock: &File) -> std::io::Result<Duration> {
+    Ok(lock.metadata()?.modified()?.elapsed().unwrap_or_else(|ahead| ahead.duration()))
+}
+
+impl StartClaim {
+    /// Never waits.
+    pub(crate) fn take(paths: &Paths) -> std::io::Result<Claim> {
+        let (claim, start) = (lock_file(paths, "claim.lock")?, lock_file(paths, "start.lock")?);
+        if !platform::try_lock(&claim) {
+            return Ok(Claim::Launching);
+        }
+        let first = platform::try_lock(&start);
+        if !first && age(&start)? <= LAUNCH_WAIT {
+            return Ok(Claim::Launching);
+        }
+        let core = lock_file(paths, "core.lock")?;
+        if !platform::try_lock(&core) || connect_existing(paths).is_some() {
+            return Ok(Claim::Running(age(&core)?));
+        }
+        if first {
+            start.set_modified(SystemTime::now())?;
+        }
+        Ok(Claim::Ours(StartClaim { held: if first { start } else { claim }, core }))
+    }
+
+    /// Starts a core with this process's environment. The claim lasts until that core answers or ends.
+    pub(crate) fn launch(self, paths: &Paths) -> Result<Stream, RpcError> {
+        let StartClaim { held: _held, core } = self;
+        core.set_len(0).map_err(cannot_start)?;
+        drop(core);
+        spawn_detached(paths, &["serve"], "core.log").map_err(cannot_start)?;
+        wait_for_socket(&paths.socket, "core", || core_ended(paths)).map_err(unavailable)
+    }
+}
+
+/// serve writes its socket's path into core.lock once it holds it, so a path in a free lock is from a core that ended.
+fn core_ended(paths: &Paths) -> bool {
+    lock_file(paths, "core.lock")
+        .is_ok_and(|core| core.metadata().is_ok_and(|m| m.len() > 0) && platform::try_lock(&core))
+}
+
+#[cfg(test)]
+#[test]
+fn one_process_launches_and_one_more_once_its_claim_is_overdue() {
+    let state = crate::test_tmp().join(format!("hc-claim-{}", platform::random_hex()));
+    let at = |name: &str| state.join(name);
+    let paths = Paths { socket: at("s"), holder_socket: at("h"), config: at("c"), state: state.clone() };
+    std::fs::create_dir_all(&state).unwrap();
+    let take = || StartClaim::take(&paths).unwrap();
+    let ago = |time| SystemTime::now() - time;
+    lock_file(&paths, "start.lock").unwrap().set_modified(ago(LAUNCH_WAIT * 2)).unwrap();
+    let Claim::Ours(StartClaim { held: hung, core }) = take() else { panic!("nobody else starts a core") };
+    assert!(matches!(take(), Claim::Launching), "a new claim is not as old as the launch before it");
+
+    hung.set_modified(SystemTime::now() + LAUNCH_WAIT / 2).unwrap();
+    assert!(matches!(take(), Claim::Launching), "a clock set back a little does not make a new claim overdue");
+    hung.set_modified(SystemTime::now() + LAUNCH_WAIT * 2).unwrap();
+    assert!(matches!(take(), Claim::Running(_)), "a clock set back far does not keep a claim that hangs");
+
+    hung.set_modified(ago(LAUNCH_WAIT * 2)).unwrap();
+    core.set_modified(ago(START_WAIT * 2)).unwrap();
+    assert!(matches!(take(), Claim::Running(age) if age > START_WAIT), "core.lock still admits one core");
+    core.set_modified(ago(Duration::ZERO)).unwrap();
+    assert!(matches!(take(), Claim::Running(age) if age < START_WAIT), "a core that just started has time left");
+    drop(core);
+
+    let Claim::Ours(StartClaim { held: second, core }) = take() else { panic!("the first launch hangs") };
+    drop(core);
+    assert!(matches!(take(), Claim::Launching), "one caller at a time passes over a launch that hangs");
+    drop(hung);
+    assert!(matches!(take(), Claim::Launching), "also once the hung process ended");
+    drop(second);
+    assert!(matches!(take(), Claim::Ours(_)));
+    std::fs::remove_dir_all(state).unwrap();
 }
 
 pub fn require_existing(paths: &Paths) -> Result<Stream, RpcError> {
@@ -191,10 +293,6 @@ fn the_build_is_named_by_the_linkers_build_id() {
     assert_eq!(elf_build_id(b"#!/bin/sh\n"), None);
 }
 
-pub fn spawn_core(paths: &Paths) -> Result<(), RpcError> {
-    spawn_detached(paths, &["serve"], "core.log").map_err(|e| unavailable(format!("cannot start core: {e}")))
-}
-
 /// Starts `herdr-core <args>` on its own (Linux: as a user service), logging
 /// to the state dir.
 pub fn spawn_detached(paths: &Paths, args: &[&str], log: &str) -> std::io::Result<()> {
@@ -225,11 +323,14 @@ pub fn spawn_detached(paths: &Paths, args: &[&str], log: &str) -> std::io::Resul
 /// a failure while the program is still coming up.
 const START_WAIT: Duration = Duration::from_secs(15);
 
-pub fn wait_for_socket(path: &std::path::Path, what: &str) -> Result<Stream, String> {
+pub fn wait_for_socket(path: &std::path::Path, what: &str, ended: impl Fn() -> bool) -> Result<Stream, String> {
     let start = Instant::now();
     loop {
         if let Ok(stream) = platform::connect(path) {
             return Ok(stream);
+        }
+        if ended() {
+            return Err(format!("{what} ended before it answered"));
         }
         if start.elapsed() > START_WAIT {
             return Err(format!("{what} did not start within {} s", START_WAIT.as_secs()));
