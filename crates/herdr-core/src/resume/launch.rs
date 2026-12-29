@@ -144,4 +144,60 @@ mod tests {
         assert!(claim(&path).is_err());
         std::fs::remove_dir(dir).unwrap();
     }
+    #[cfg(target_os = "linux")]
+    fn written_launch() -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = crate::test_tmp().join(format!("hc-resume-{}", platform::random_hex()));
+        platform::private_dir(&dir).unwrap();
+        let path = dir.join(format!("resume-1-{}.json", platform::random_hex()));
+        let launch = Launch { argv: vec!["example".into()], cwd: String::new(), shell: Vec::new() };
+        serde_json::to_writer(platform::private_file(&path).unwrap(), &launch).unwrap();
+        (dir, path)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn one_of_several_claims_wins_where_no_replace_rename_is_unsupported() {
+        for _ in 0..50 {
+            let (dir, path) = written_launch();
+            let won = platform::refusing(&[(libc::SYS_renameat2, libc::EINVAL)], || {
+                let start = std::sync::Barrier::new(4);
+                std::thread::scope(|scope| {
+                    let claims: Vec<_> = (0..4)
+                        .map(|_| {
+                            scope.spawn(|| {
+                                start.wait();
+                                claim(&path).is_ok()
+                            })
+                        })
+                        .collect();
+                    claims.into_iter().map(|c| c.join().unwrap()).filter(|won| *won).count()
+                })
+            });
+            assert_eq!(won, 1);
+            std::fs::remove_dir(dir).unwrap();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_claim_interrupted_before_its_cleanup_is_never_claimed_again() {
+        let (dir, path) = written_launch();
+        let claimed = path.with_extension("claim");
+        std::fs::hard_link(&path, &claimed).unwrap();
+        let again = platform::refusing(&[(libc::SYS_renameat2, libc::EINVAL)], || claim(&path).err().unwrap());
+        assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
+        assert!(path.exists() && claimed.exists());
+        remove_launch(&dir, path.file_name().and_then(|n| n.to_str()));
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_launch_file_with_another_link_is_refused_where_no_replace_rename_is_unsupported() {
+        let (dir, path) = written_launch();
+        std::fs::hard_link(&path, dir.join("other")).unwrap();
+        let error = platform::refusing(&[(libc::SYS_renameat2, libc::EINVAL)], || claim(&path).err().unwrap());
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

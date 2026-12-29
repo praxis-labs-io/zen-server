@@ -274,6 +274,28 @@ mod tests {
         std::fs::remove_dir_all(state).unwrap();
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_finished_part_lands_by_link_where_no_replace_rename_is_unsupported() {
+        let state = crate::test_tmp().join(format!("hc-put-{}", crate::platform::random_hex()));
+        let first = stage(&state, 3, "shot.png", b"first").unwrap();
+        let part = open_part(&state, 3, "0123456789abcdef").unwrap();
+        write_at(&part, 0, b"second").unwrap();
+        let no_rename = (libc::SYS_renameat2, libc::EINVAL);
+        let no_link = (libc::SYS_linkat, libc::EPERM);
+        crate::platform::refusing(&[no_rename, no_link], || publish(&part, "shot.png")).unwrap_err();
+        assert_eq!(std::fs::read(&part).unwrap(), b"second");
+        assert!(!first.with_file_name("shot-2.png").exists());
+        let second = crate::platform::refusing(&[no_rename], || {
+            publish_with_link(&part, "shot.png", |_, _| Err(io::ErrorKind::Unsupported.into()))
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(first).unwrap(), b"first");
+        assert_eq!(std::fs::read(&second).unwrap(), b"second");
+        assert!(second.ends_with("shot-2.png") && !part.exists());
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
     #[test]
     fn pieces_grow_on_a_quick_link_and_shrink_on_a_slow_one() {
         let ms = Duration::from_millis;
