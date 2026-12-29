@@ -498,7 +498,7 @@ pub enum Interrupted {
 
 impl Core {
     /// Types `steps` (built by `prepare` from the live state) into terminal `id`, for as long as its agent that ran
-    /// as `program` does and `grants` hold.
+    /// as `program` does and `grants` hold. It fails with `unavailable` only when nothing was typed.
     /// `quiet`: how long a person must have stopped typing first.
     /// `submits`: also wait for their unfinished draft, releasing immediately on send/clear.
     pub(crate) async fn type_in<T>(
@@ -612,7 +612,10 @@ impl Core {
         if st.reg.program(id) != program {
             return Err(crate::kept::replaced(&crate::terminals::address(id)));
         }
-        st.reg.terminals.get(&id).map_or(Ok(()), may_go_on)?;
+        st.reg.terminals.get(&id).map_or(Ok(()), may_go_on).map_err(|e| match e.kind.as_str() {
+            "unavailable" => RpcError { kind: "dropped".into(), ..e },
+            _ => e,
+        })?;
         match step {
             Step::MarkTask => crate::task_marks::mark(&mut st, id),
             Step::FirstTask(bytes) => {

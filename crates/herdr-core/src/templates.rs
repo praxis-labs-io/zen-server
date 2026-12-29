@@ -161,10 +161,11 @@ pub(crate) fn ready_timeout() -> Duration {
 }
 
 impl Core {
-    /// Waits until `id`'s output has been quiet for `OUTPUT_SETTLE` or it ended; false at `deadline`.
+    /// Waits until the output of `id`'s first program has been quiet for `OUTPUT_SETTLE` or it ended; false at
+    /// `deadline`.
     pub(crate) async fn output_quiet(&self, id: u32, deadline: tokio::time::Instant) -> bool {
         let quiet = |st: &State| {
-            st.reg.terminals.get(&id).is_none_or(|t| !t.is_live())
+            st.reg.terminals.get(&id).is_none_or(|t| !t.runs_its_first_program())
                 || st.last_output.get(&id).is_some_and(|t| t.elapsed() >= crate::input::OUTPUT_SETTLE)
         };
         loop {
@@ -201,14 +202,14 @@ impl Core {
             )
         };
         let exited = || not_sent(Held::NotReady, "it exited before it was ready".into());
-        let live = |st: &State| st.reg.terminals.get(&id).is_some_and(|t| t.is_live());
+        let runs = |st: &State| st.reg.terminals.get(&id).is_some_and(|t| t.runs_its_first_program());
         let address = crate::terminals::address(id);
         let look = crate::hints::Hint::ReadThenSend(&address).say();
         let deadline = tokio::time::Instant::now() + ready_timeout();
         let word = |t: &Terminal| crate::status::current_word(t).map(String::from);
         let settled = |st: &State| {
             st.reg.terminals.get(&id).is_none_or(|t| {
-                !t.is_live()
+                !t.runs_its_first_program()
                     || (t.held.is_none() && matches!(word(t).as_deref(), Some("idle" | "done" | "blocked" | "error")))
             })
         };
@@ -220,7 +221,7 @@ impl Core {
             let ready = |t: &Terminal| matches!(word(t).as_deref(), Some("idle" | "done"));
             self.wait_for(ready_timeout(), settled).await;
             let st = self.lock();
-            let Some(t) = st.reg.terminals.get(&id).filter(|t| t.is_live()) else {
+            let Some(t) = st.reg.terminals.get(&id).filter(|t| t.runs_its_first_program()) else {
                 return exited();
             };
             if !ready(t) {
@@ -232,14 +233,14 @@ impl Core {
                 };
             }
         }
-        if !live(&self.lock()) {
-            return exited();
-        }
         let text = self.tagged(from, from_name, id, text, true);
         let holding = |st: &State| st.reg.terminals.get(&id).is_some_and(|t| t.is_live() && t.held.is_some());
         let applied_block =
             |st: &State| st.reg.terminals.get(&id).and_then(crate::status::current_word) == Some("blocked");
         loop {
+            if !runs(&self.lock()) {
+                return exited();
+            }
             match self.send_first_task(id, &text).await {
                 Ok(sent) => {
                     return FirstMessage {
@@ -271,7 +272,9 @@ impl Core {
                         self.wait_for(deadline.saturating_duration_since(tokio::time::Instant::now()), settled).await;
                     }
                     let st = self.lock();
-                    let Some(t) = st.reg.terminals.get(&id).filter(|t| t.is_live()) else { return exited() };
+                    let Some(t) = st.reg.terminals.get(&id).filter(|t| t.runs_its_first_program()) else {
+                        return exited();
+                    };
                     match (t.held.is_some(), crate::status::current_word(t)) {
                         (false, Some("idle" | "done")) => {}
                         (false, _) if quiet => {}

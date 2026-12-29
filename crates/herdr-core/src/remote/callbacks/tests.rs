@@ -1,7 +1,7 @@
 use super::*;
 use crate::holder_proto as proto;
 use crate::input::{Step, Typing};
-use crate::runtime::tests::{fake_terminal, remove_root, test_core};
+use crate::runtime::tests::{fake_terminal, remove_root, reports_idle, test_core};
 use crate::terminals::NewTerminal;
 
 fn away() -> Machine {
@@ -16,13 +16,6 @@ fn replace(core: &Core, id: u32) {
     let t = st.reg.terminals.get_mut(&id).unwrap();
     t.program += 1;
     t.agent_since = t.program;
-}
-
-fn reports_idle(core: &Core, st: &mut crate::runtime::State, id: u32) {
-    let (app, title, message) = (String::new(), String::new(), String::new());
-    let (state, id_of_root) = ("idle", String::new());
-    let idle = ghostty_vt::StatusReport { state, kind: None, progress: None, id: id_of_root, app, title, message };
-    core.take_report(st, id, &idle);
 }
 
 #[tokio::test]
@@ -318,7 +311,7 @@ async fn what_a_loss_cuts_off_is_not_said_to_be_typed_and_a_note_waits_for_the_r
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(input().len(), 1, "its paste");
     lose();
-    assert_eq!(sending.await.unwrap().err().map(|e| e.kind), Some("unavailable".into()));
+    assert_eq!(sending.await.unwrap().err().map(|e| e.kind), Some("dropped".into()));
 
     let grant = Grant { machine: "away".into(), program: 0 };
     core.lock().afar_notes.insert(id, vec![(grant, "a child exited".into())]);

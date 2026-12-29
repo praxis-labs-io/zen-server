@@ -13,6 +13,13 @@ pub(crate) fn fake_terminal(core: &Core) -> (u32, mpsc::Receiver<Vec<u8>>) {
     (id, frames)
 }
 
+pub(crate) fn reports_idle(core: &Core, st: &mut State, id: u32) {
+    let (app, title, message) = (String::new(), String::new(), String::new());
+    let (state, id_of_root) = ("idle", String::new());
+    let idle = ghostty_vt::StatusReport { state, kind: None, progress: None, id: id_of_root, app, title, message };
+    core.take_report(st, id, &idle);
+}
+
 #[tokio::test(start_paused = true)]
 async fn expiring_an_ended_terminals_image_wait_does_not_recreate_its_gate() {
     let (core, root) = test_core();

@@ -411,12 +411,12 @@ paths start at your current folder. Prefer explicit paths for remote work.
   reading it can match old output. Saved screens are consumed or discarded once; a power cut
   that saves nothing starts blank. Streams end on loss; reattach after the
   restarted event. Pending input/attach may be unavailable: retry after recovery.
-  In a fresh shell, or one left by a resumed program that ended within 10 seconds, core stops typing what was meant for the
-  lost program once it notices the loss (`dropped`, or `unavailable` before recovery); typed text may reach the shell.
-  Children it started on other machines get `denied` when they call, and their notes are dropped. While a shell may still
-  start the resume, for up to 60 seconds, they get `unavailable` and their notes wait. A child from before an update or on
-  an older core is let in again once a new program starts work there. Local children are not detached: their notes and calls
-  still arrive. All of them count for `hc wait --children` and end with the terminal. A resumed program keeps all.
+  In a fresh shell, or one left by a resumed program that ended within 10 seconds, core stops typing what was meant for
+  the lost program once it notices the loss (`dropped`); text already typed may reach the shell. Children it started on
+  other machines get `denied` when they call, and their notes are dropped. While a shell may still start the resume, for
+  up to 60 seconds, they get `unavailable` and their notes wait. A child from before an update or on an older core is let
+  in again once a new program starts work on that machine. Local children are not detached: their notes and calls still
+  arrive. `hc wait --children` counts all of them, and they end with the terminal. A resumed program keeps all.
   A resume update or clear sent while the core was down for more than a minute is missed. The program's next report fixes it.
 - Once work is accepted: `hc kill <t>`, then `hc rm <t>`. Only clean up
   terminals you started; `hc ls` includes your user's other live work.
