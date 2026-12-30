@@ -468,3 +468,37 @@ fn a_repaint_keeps_a_child_block_on_its_own_record() {
     drop(core);
     let _ = std::fs::remove_dir_all(root);
 }
+
+fn typed_from(core: &Core, id: u32) -> Option<Option<String>> {
+    core.lock().reg.terminals[&id].last_typed.as_ref().map(|t| t.machine.clone())
+}
+
+#[test]
+fn only_a_persons_keys_and_clicks_say_which_machine_typed_last() {
+    let (core, id, root) = core_with_terminal();
+    let (a, ach) = attach_at(&core, id, (80, 24), true);
+    let observer = Arc::new(Conn::default());
+    let och = core.attach(&observer, id, request(true, false, (80, 24))).unwrap().channel;
+    core.viewer_input(&a, ach, b"\x1b[0n", true);
+    core.viewer_input(&a, ach, b"\x1b[<35;10;5M", false);
+    core.viewer_input(&observer, och, b"x", false);
+    assert_eq!(typed_from(&core, id), None, "replies, mouse motion and an observer type nothing");
+    core.viewer_input(&a, ach, b"\x1b[<0;10;5M", false);
+    assert_eq!(typed_from(&core, id), Some(Some("test".into())), "a click");
+    drop(core);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_viewer_from_a_relay_too_old_to_name_its_machine_typed_from_an_unknown_one() {
+    let (core, id, root) = core_with_terminal();
+    let (a, ach) = attach_at(&core, id, (80, 24), true);
+    core.viewer_input(&a, ach, b"a", false);
+    let old = Arc::new(Conn::default());
+    let channel =
+        core.attach(&old, id, AttachRequest { origin: None, ..request(false, false, (80, 24)) }).unwrap().channel;
+    core.viewer_input(&old, channel, b"b", false);
+    assert_eq!(typed_from(&core, id), Some(None), "neither this machine nor the relay's");
+    drop(core);
+    std::fs::remove_dir_all(root).unwrap();
+}

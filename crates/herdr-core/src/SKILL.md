@@ -105,6 +105,10 @@ else config `shell`), where an argument the shell blanked still matches, or
 when hc knows it by name (sh, bash, zsh, fish, nu, dash, ksh, tcsh, csh). It is also true while that shell runs a builtin or
 a loop itself. Windows always reports false.
 
+`last_typed` in `get` and `ls` JSON: the core id (`hc server status` core.id) of the machine a person last typed, pasted or clicked from (`machine`, null through
+a relay too old to name it) and when (`ms`). It outlives their viewer and a restart, and reads the same through `machine/t7`. API input never sets it.
+Check it before you open a page or give steps for a person: they may have moved.
+
 `read --lines 0` reads only the visible screen. History reads may scroll a
 full-screen app, then restore its view. While its status is `working`,
 `blocked` or `error`, history reads return only the screen immediately,

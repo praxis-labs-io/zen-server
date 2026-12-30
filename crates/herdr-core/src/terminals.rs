@@ -74,6 +74,10 @@ pub struct Terminal {
     /// When that word last changed, ms since the epoch; null if it never said.
     #[serde(default)]
     pub status_ms: Option<u64>,
+    /// Where and when a person last typed or pasted into it from a viewer; absent if nobody has.
+    /// `send`, `keys`, terminal replies and bare mouse motion never count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_typed: Option<LastTyped>,
     /// Other 7501 records by id (programs reporting on several things).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub records: BTreeMap<String, crate::status::Status>,
@@ -222,6 +226,16 @@ pub struct Terminal {
     /// It holds this machine awake (`awake.on`) while live.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub awake: Option<Awake>,
+}
+
+/// A person's last typing or paste into a terminal.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct LastTyped {
+    /// The core id (`server status` core.id) of the machine the person sat at; null through a relay
+    /// too old to name it.
+    pub machine: Option<String>,
+    /// When, ms since the epoch.
+    pub ms: u64,
 }
 
 /// How the user ended a program.
@@ -447,6 +461,7 @@ impl Registry {
                 identity: new.identity,
                 status: None,
                 status_ms: None,
+                last_typed: None,
                 records: BTreeMap::new(),
                 turn: 0,
                 first_task_turn: None,

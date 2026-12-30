@@ -455,6 +455,13 @@ impl Core {
     fn typed(&self, st: &mut State, conn: &Arc<Conn>, channel: u32) -> Option<u32> {
         let (id, v) = Self::viewer(st, conn, channel).filter(|(_, v)| !v.observe)?;
         v.typed_at = Some(Instant::now());
+        let machine = v.origin.clone();
+        if let Some(t) = st.reg.terminals.get_mut(&id) {
+            if t.last_typed.as_ref().is_none_or(|last| last.machine != machine) {
+                self.save_soon();
+            }
+            t.last_typed = Some(crate::terminals::LastTyped { machine, ms: crate::runtime::now_ms() });
+        }
         self.apply_size(st, id);
         Some(id)
     }
