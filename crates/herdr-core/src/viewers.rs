@@ -24,6 +24,10 @@ use mouse::{mouse_motion_only, mouse_reports_only};
 /// Typing from one machine saves `last_typed` once in this long, so a crash loses at most this much of when.
 const TYPED_SAVE_MS: u64 = 60_000;
 
+fn typing_saves(last: Option<&crate::terminals::LastTyped>, machine: Option<&str>, ms: u64) -> bool {
+    last.is_none_or(|last| last.machine.as_deref() != machine || last.ms / TYPED_SAVE_MS != ms / TYPED_SAVE_MS)
+}
+
 /// What a viewer's own terminal looks like, reported by the client.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Default, Debug, PartialEq)]
 pub struct Display {
@@ -418,10 +422,7 @@ impl Core {
         let machine = v.origin.clone();
         let ms = crate::runtime::now_ms();
         if let Some(t) = st.reg.terminals.get_mut(&id) {
-            if t.last_typed
-                .as_ref()
-                .is_none_or(|last| last.machine != machine || last.ms / TYPED_SAVE_MS != ms / TYPED_SAVE_MS)
-            {
+            if typing_saves(t.last_typed.as_ref(), machine.as_deref(), ms) {
                 self.save_soon();
             }
             t.last_typed = Some(crate::terminals::LastTyped { machine, ms });

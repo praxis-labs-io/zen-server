@@ -502,3 +502,13 @@ fn a_viewer_from_a_relay_too_old_to_name_its_machine_typed_from_an_unknown_one()
     drop(core);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn typing_saves_when_the_machine_changes_and_otherwise_once_a_minute() {
+    let last = crate::terminals::LastTyped { machine: Some("a".into()), ms: 60_000 };
+    assert!(typing_saves(None, Some("a"), 60_000), "the first typing");
+    assert!(typing_saves(Some(&last), Some("b"), 60_001), "another machine");
+    assert!(typing_saves(Some(&last), None, 60_001), "an unknown machine");
+    assert!(!typing_saves(Some(&last), Some("a"), 119_999), "the same machine within the minute");
+    assert!(typing_saves(Some(&last), Some("a"), 120_000), "the same machine in the next minute");
+}
