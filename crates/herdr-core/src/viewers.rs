@@ -21,10 +21,11 @@ mod tests;
 pub(crate) use mouse::mouse_report;
 use mouse::{mouse_motion_only, mouse_reports_only};
 
-/// Typing from one machine saves `last_typed` once in this long, so a crash loses at most this much of when.
+/// Typing from one machine saves and tells `last_typed` once in this long, so a crash or a mirror
+/// loses at most this much of when.
 const TYPED_SAVE_MS: u64 = 60_000;
 
-fn typing_saves(last: Option<&crate::terminals::LastTyped>, machine: Option<&str>, ms: u64) -> bool {
+fn typing_moves_last_typed(last: Option<&crate::terminals::LastTyped>, machine: Option<&str>, ms: u64) -> bool {
     last.is_none_or(|last| last.machine.as_deref() != machine || last.ms / TYPED_SAVE_MS != ms / TYPED_SAVE_MS)
 }
 
@@ -421,11 +422,15 @@ impl Core {
         v.typed_at = Some(Instant::now());
         let machine = v.origin.clone();
         let ms = crate::runtime::now_ms();
-        if let Some(t) = st.reg.terminals.get_mut(&id) {
-            if typing_saves(t.last_typed.as_ref(), machine.as_deref(), ms) {
-                self.save_soon();
-            }
-            t.last_typed = Some(crate::terminals::LastTyped { machine, ms });
+        let last = crate::terminals::LastTyped { machine, ms };
+        let moved = st.reg.terminals.get_mut(&id).is_some_and(|t| {
+            let moved = typing_moves_last_typed(t.last_typed.as_ref(), last.machine.as_deref(), ms);
+            t.last_typed = Some(last.clone());
+            moved
+        });
+        if moved {
+            self.save_soon();
+            self.emit(st, "last_typed", id, serde_json::to_value(&last).unwrap_or_default());
         }
         self.apply_size(st, id);
         Some(id)

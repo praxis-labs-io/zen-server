@@ -156,6 +156,7 @@ fn apply(record: &mut Value, kind: &str, data: &Value) {
         "awake" => set(record, &["awake"]),
         "size" => set(record, &["cols", "rows"]),
         "foreground" => record["foreground"] = data.clone(),
+        "last_typed" => record["last_typed"] = data.clone(),
         _ => {}
     }
 }

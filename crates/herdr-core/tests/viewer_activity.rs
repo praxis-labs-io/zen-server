@@ -193,6 +193,10 @@ fn a_terminal_names_the_machine_a_person_last_typed_from_here_and_through_a_line
     there.typed(b"b");
     wait_until("typed there", || get(&owner, &t)["last_typed"]["machine"] == client_id);
     assert_eq!(get(&client, &far)["last_typed"]["machine"], client_id, "read through the line");
+    wait_until("the other machine's events tell it", || {
+        let snapshot = client.connect().call(1, "events.subscribe", json!({"terminal": far}));
+        snapshot["result"]["terminals"][0]["last_typed"]["machine"] == client_id
+    });
     drop((here, there));
     let typed = get(&owner, &t)["last_typed"].clone();
     assert_eq!(typed["machine"], client_id, "its viewers left");
