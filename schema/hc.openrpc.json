@@ -715,7 +715,7 @@
         "description": "A person's last typing or paste into a terminal.",
         "properties": {
           "machine": {
-            "description": "The core id (`server status` core.id) of the machine the person sat at; null through a relay\ntoo old to name it.",
+            "description": "The core id (`server status` core.id) of the machine whose viewer it was: the person's own through\na line, the ssh host for `hc attach` run over ssh; null through a relay too old to name it.",
             "type": [
               "string",
               "null"

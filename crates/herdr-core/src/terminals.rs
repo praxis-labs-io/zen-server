@@ -231,8 +231,8 @@ pub struct Terminal {
 /// A person's last typing or paste into a terminal.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
 pub struct LastTyped {
-    /// The core id (`server status` core.id) of the machine the person sat at; null through a relay
-    /// too old to name it.
+    /// The core id (`server status` core.id) of the machine whose viewer it was: the person's own through
+    /// a line, the ssh host for `hc attach` run over ssh; null through a relay too old to name it.
     pub machine: Option<String>,
     /// When, ms since the epoch.
     pub ms: u64,

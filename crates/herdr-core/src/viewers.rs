@@ -21,6 +21,9 @@ mod tests;
 pub(crate) use mouse::mouse_report;
 use mouse::{mouse_motion_only, mouse_reports_only};
 
+/// Typing from one machine saves `last_typed` once in this long, so a crash loses at most this much of when.
+const TYPED_SAVE_MS: u64 = 60_000;
+
 /// What a viewer's own terminal looks like, reported by the client.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Default, Debug, PartialEq)]
 pub struct Display {
@@ -413,11 +416,15 @@ impl Core {
         let (id, v) = Self::viewer(st, conn, channel).filter(|(_, v)| !v.observe)?;
         v.typed_at = Some(Instant::now());
         let machine = v.origin.clone();
+        let ms = crate::runtime::now_ms();
         if let Some(t) = st.reg.terminals.get_mut(&id) {
-            if t.last_typed.as_ref().is_none_or(|last| last.machine != machine) {
+            if t.last_typed
+                .as_ref()
+                .is_none_or(|last| last.machine != machine || last.ms / TYPED_SAVE_MS != ms / TYPED_SAVE_MS)
+            {
                 self.save_soon();
             }
-            t.last_typed = Some(crate::terminals::LastTyped { machine, ms: crate::runtime::now_ms() });
+            t.last_typed = Some(crate::terminals::LastTyped { machine, ms });
         }
         self.apply_size(st, id);
         Some(id)
