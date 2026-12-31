@@ -173,3 +173,33 @@ fn a_viewer_that_shows_no_images_delays_replies_only_briefly() {
     wait_until_for("DA1 without an answer", Duration::from_secs(2), || input(&log).contains(DA1));
     assert!(!input(&log).contains(";OK"), "{:?}", input(&log));
 }
+
+#[test]
+fn a_terminal_names_the_machine_a_person_last_typed_from_here_and_through_a_line() {
+    let owner = Session::new();
+    let t = run(&owner, &["cat"]);
+    let mut client = Session::new();
+    client.env.push(fake_ssh(&client, &[("owner", &owner)]));
+    client.json(&["machine", "add", "owner"]);
+    let [owner_id, client_id] = [&owner, &client].map(|s| s.json(&["server", "status"])["core"]["id"].clone());
+    let far = format!("owner/{t}");
+    owner.json(&["send", &t, "a"]);
+    owner.json(&["keys", &t, "Enter"]);
+    assert_eq!(get(&owner, &t).get("last_typed"), None, "API input is nobody's typing");
+    let mut here = Viewer::attach(&owner, &t, 80, 24, json!({}));
+    let mut there = Viewer::attach(&client, &far, 80, 24, json!({}));
+    here.typed(b"a");
+    wait_until("typed here", || get(&owner, &t)["last_typed"]["machine"] == owner_id);
+    there.typed(b"b");
+    wait_until("typed there", || get(&owner, &t)["last_typed"]["machine"] == client_id);
+    assert_eq!(get(&client, &far)["last_typed"]["machine"], client_id, "read through the line");
+    wait_until("the other machine's events tell it", || {
+        let snapshot = client.connect().call(1, "events.subscribe", json!({"terminal": far}));
+        snapshot["result"]["terminals"][0]["last_typed"]["machine"] == client_id
+    });
+    drop((here, there));
+    let typed = get(&owner, &t)["last_typed"].clone();
+    assert_eq!(typed["machine"], client_id, "its viewers left");
+    owner.json(&["server", "restart"]);
+    assert_eq!(get(&owner, &t)["last_typed"], typed, "kept across a restart");
+}

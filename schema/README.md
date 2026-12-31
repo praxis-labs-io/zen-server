@@ -167,6 +167,7 @@ Each event's `data`, and how to apply it to a snapshot:
 | `size` | `{cols, rows}` | set both |
 | `awake` | `{awake}`: the terminal's hold (`{until_ms?}`), null once it ends | set `awake` |
 | `foreground` | `{pid, name, argv, cwd}`, or null: what runs in it now (the foreground process group's leader) and its folder; read about twice a second | set `foreground` |
+| `last_typed` | `{machine, ms}`: the core id of the machine a person typed into it from (null through a relay too old to name it) and when; sent when the machine changes, and at most once a minute while it stays the same | set `last_typed` |
 
 On Linux the core can be denied a process's folder, for example under `sudo`.
 `cwd` is then empty, and `reported_cwd` is present when the terminal's latest

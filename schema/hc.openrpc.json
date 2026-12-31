@@ -711,6 +711,28 @@
         ],
         "type": "object"
       },
+      "LastTyped": {
+        "description": "A person's last typing or paste into a terminal.",
+        "properties": {
+          "machine": {
+            "description": "The core id (`server status` core.id) of the machine whose viewer it was: the person's own through\na line, the ssh host for `hc attach` run over ssh; null through a relay too old to name it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ms": {
+            "description": "When, ms since the epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ms"
+        ],
+        "type": "object"
+      },
       "ListResult": {
         "properties": {
           "hidden_finished": {
@@ -1284,6 +1306,17 @@
               "type": "string"
             },
             "type": "object"
+          },
+          "last_typed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LastTyped"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where and when a person last typed or pasted into it from a viewer; absent if nobody has.\n`send`, `keys`, terminal replies and bare mouse motion never count."
           },
           "name": {
             "type": [
@@ -1917,6 +1950,17 @@
               "type": "string"
             },
             "type": "object"
+          },
+          "last_typed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LastTyped"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where and when a person last typed or pasted into it from a viewer; absent if nobody has.\n`send`, `keys`, terminal replies and bare mouse motion never count."
           },
           "name": {
             "type": [
