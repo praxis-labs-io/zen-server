@@ -16,11 +16,12 @@ pub fn apply(tree: &Path, patch: &str) {
     }
 }
 
-/// Git exits 0 without doing anything for a tree inside a checkout, so only a listed file counts as success.
+/// Git exits 0 without doing anything for a tree inside a checkout, so `GIT_DIR` names no repository and only a listed
+/// file counts as success.
 fn git_apply(tree: &Path, patch: &str, mode: &[&str]) -> Result<(), String> {
     let mut git = Command::new("git")
         .current_dir(tree)
-        .env("GIT_CEILING_DIRECTORIES", tree.parent().unwrap())
+        .env("GIT_DIR", "no-repository")
         .args(["-c", "core.autocrlf=false", "apply", "--numstat", "--ignore-space-change"])
         .args(mode)
         .stdin(Stdio::piped())
