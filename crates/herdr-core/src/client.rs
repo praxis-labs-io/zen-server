@@ -189,9 +189,13 @@ fn core_ended(paths: &Paths) -> bool {
         .is_ok_and(|core| core.metadata().is_ok_and(|m| m.len() > 0) && platform::try_lock(&core))
 }
 
+/// Alone, because a program another test starts holds a copy of each lock open here until its exec.
 #[cfg(test)]
 #[test]
 fn one_process_launches_and_one_more_once_its_claim_is_overdue() {
+    if !crate::test_alone("client::one_process_launches_and_one_more_once_its_claim_is_overdue") {
+        return;
+    }
     let state = crate::test_tmp().join(format!("hc-claim-{}", platform::random_hex()));
     let at = |name: &str| state.join(name);
     let paths = Paths { socket: at("s"), holder_socket: at("h"), config: at("c"), state: state.clone() };
