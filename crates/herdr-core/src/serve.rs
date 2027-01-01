@@ -926,22 +926,53 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    #[test]
-    fn a_stamp_reads_only_the_served_files_of_a_large_folder() {
-        let dir = crate::test_tmp().join(format!("hc-large-{}", crate::platform::random_hex()));
-        std::fs::create_dir_all(dir.join("z")).unwrap();
-        let dir = std::fs::canonicalize(dir).unwrap();
-        for i in 0..50_000 {
-            File::create(dir.join(format!("f{i:05}"))).unwrap();
+    struct StampFixture(PathBuf);
+
+    impl StampFixture {
+        fn new() -> Self {
+            let dir = crate::test_tmp().join(format!("hc-stamp-{}", crate::platform::random_hex()));
+            std::fs::create_dir(&dir).unwrap();
+            Self(dir)
         }
-        std::fs::write(dir.join("z/page.html"), "a").unwrap();
-        let root = site(dir.clone());
+    }
+
+    impl Drop for StampFixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn the_stamp_fixture_is_removed_even_on_unwind() {
+        let fixture = StampFixture::new();
+        std::fs::write(fixture.0.join("page.html"), "a").unwrap();
+        let dir = fixture.0.clone();
+        let result = std::panic::catch_unwind(move || {
+            let _fixture = fixture;
+            panic!("interrupted fixture");
+        });
+        assert!(result.is_err());
+        assert!(!dir.try_exists().unwrap());
+    }
+
+    #[test]
+    fn a_stamp_tracks_only_requested_files() {
+        let fixture = StampFixture::new();
+        let dir = fixture.0.canonicalize().unwrap();
+        std::fs::create_dir(dir.join("z")).unwrap();
+        let unserved = dir.join("unserved.txt");
+        let served = dir.join("z/page.html");
+        std::fs::write(&unserved, "a").unwrap();
+        std::fs::write(&served, "a").unwrap();
+        let root = site(dir);
         load(&root, &["z", "page.html"]);
-        let first = stamp(&root);
-        std::fs::write(dir.join("z/page.html"), "ab").unwrap();
-        assert_ne!(stamp(&root), first);
+        let first = stamp(&root).unwrap();
+
+        std::fs::write(&unserved, "ab").unwrap();
+        assert_eq!(stamp(&root).unwrap(), first, "a write to an unrequested file");
+        std::fs::write(&served, "ab").unwrap();
+        assert_ne!(stamp(&root).unwrap(), first, "a write to a requested file in a subfolder");
         assert_eq!(root.observation.lock().unwrap().files.len(), 1);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
