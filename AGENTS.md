@@ -29,8 +29,9 @@ layout or a workspace to return to, it does not belong here.
 - Fresh code. Do not copy from Herdr 1
   ([herdrdev/herdr](https://github.com/herdrdev/herdr)). Read it for ideas,
   lessons and edge cases.
-- libghostty-vt comes from fresh upstream Ghostty master, not Herdr's
-  vendored copy.
+- libghostty-vt comes from
+  [zen-ghostty](https://github.com/praxis-labs-io/zen-ghostty), not Herdr's
+  vendored copy. A change to Ghostty goes there, and its `ZENTERM.md` says how.
 - Status comes only from OSC 7501. No screen detection, no agent registry,
   no vendor-specific logic. This is the one most likely to be helpfully
   added; don't.

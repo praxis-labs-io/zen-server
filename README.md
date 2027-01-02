@@ -8,7 +8,7 @@ Where it differs from upstream:
 
 - Brand settings are set at build time: bundle name and identifier, executable, data folder, launchd labels and the `hc` alias. `scripts/zenterm-server` builds the ZenTerm Server bundle with ZenTerm's names.
 - A build can turn release downloads off, so `hc update` and `machine add` never fetch an upstream release. ZenTerm Server builds turn them off.
-- The Ghostty submodule is pinned to Ghostty v1.4.0, which builds with Zig 0.17.
+- The Ghostty submodule is [zen-ghostty](https://github.com/praxis-labs-io/zen-ghostty), which is Ghostty v1.4.0 with ZenTerm's changes. It builds with Zig 0.17.
 - Fidelity fixes for what a viewer sees when it attaches to a terminal.
 
 The git history lists every change: `git log upstream/master..main`, with `upstream` set to herdr-core.
