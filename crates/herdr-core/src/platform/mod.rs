@@ -246,6 +246,16 @@ pub fn verify_release_bundle(path: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Unblocks every signal, which programs otherwise inherit from whoever started hc. Call before any thread starts.
+pub fn unblock_signals() {
+    #[cfg(unix)]
+    unsafe {
+        let mut none: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut none);
+        libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+    }
+}
+
 /// macOS cores leave the app's process coalition; holders inherit the core's.
 #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
 pub fn spawn_core_job(cmd: &mut std::process::Command, log: &std::path::Path) -> bool {
