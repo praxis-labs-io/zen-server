@@ -1,8 +1,6 @@
 // Modified by Praxis Labs.
 use super::*;
 
-mod ghostty_patch;
-
 #[test]
 fn a_paste_is_encoded_as_ghostty_pastes_it() {
     assert_eq!(paste("hi", true), b"\x1b[200~hi\x1b[201~");
