@@ -77,8 +77,10 @@ keys: a viewer that honors 9001 sends key events in that format itself.
 The viewer sends keys as DATA on the same channel, and RESIZE,
 FOCUS, FACTS and SHOWN as it changes. A viewer attached with `shown: false`
 has its terminal off screen, and never sets the size until it sends SHOWN 1.
-Among shown viewers, the one typed into last sets the size; with none typed
-into, the one shown last. Resizing and focus never take the size: a viewer's
+Among shown viewers, the one typed into last sets the size. With none typed
+into, one on the machine in the terminal's `last_typed` does, or, if nobody has
+typed, one on the machine whose core id is its `zen.started-by` label; else the
+one shown last. Resizing and focus never take the size: a viewer's
 RESIZE applies only while it leads. With no viewer shown, the size stays;
 with no viewer at all, the terminal runs headless. `observe` viewers never type or resize.
 Automatic query answers (including mode 2048 reports, kitty graphics and XTGETTCAP

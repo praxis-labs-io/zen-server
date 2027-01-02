@@ -222,6 +222,55 @@ fn the_shown_viewer_typed_into_last_sets_the_size() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+fn attach_from(core: &Core, id: u32, size: (u16, u16), origin: Option<&str>) -> (Arc<Conn>, u32) {
+    let conn = Arc::new(Conn::default());
+    let req = AttachRequest { origin: origin.map(Into::into), ..request(false, false, size) };
+    let channel = core.attach(&conn, id, req).unwrap().channel;
+    (conn, channel)
+}
+
+#[test]
+fn until_a_person_types_the_machine_that_started_it_sets_the_size() {
+    let (core, id, root) = core_with_terminal();
+    core.lock().reg.terminals.get_mut(&id).unwrap().labels.insert(STARTED_BY.into(), "air".into());
+    attach_from(&core, id, (80, 24), Some("tower"));
+    assert_eq!(size_of(&core, id), (80, 24), "the only one showing it");
+    let (air, air_channel) = attach_from(&core, id, (100, 30), Some("air"));
+    let (studio, studio_channel) = attach_from(&core, id, (120, 40), Some("studio"));
+    assert_eq!(size_of(&core, id), (100, 30), "started on air, whoever attached before or after it");
+    core.viewer_shown(&studio, studio_channel, false);
+    core.viewer_shown(&studio, studio_channel, true);
+    assert_eq!(size_of(&core, id), (100, 30), "a tab switch on studio takes nothing from air");
+    core.viewer_shown(&air, air_channel, false);
+    assert_eq!(size_of(&core, id), (120, 40), "air stopped showing it");
+    core.viewer_shown(&air, air_channel, true);
+    assert_eq!(size_of(&core, id), (100, 30), "air shows it again");
+
+    core.viewer_input(&studio, studio_channel, b"x", false);
+    assert_eq!(size_of(&core, id), (120, 40), "typed into from studio");
+    core.detach(&studio, Some(studio_channel));
+    attach_from(&core, id, (130, 50), Some("studio"));
+    attach_from(&core, id, (90, 20), Some("air"));
+    assert_eq!(size_of(&core, id), (130, 50), "studio's app is back, and a person typed from there last");
+    drop(core);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_viewer_whose_machine_nobody_named_sets_the_size_only_by_typing_or_showing_last() {
+    let (core, id, root) = core_with_terminal();
+    attach_from(&core, id, (100, 30), Some("air"));
+    let (old, old_channel) = attach_from(&core, id, (80, 24), None);
+    assert_eq!(size_of(&core, id), (80, 24), "nobody said who started it: shown last");
+    core.viewer_input(&old, old_channel, b"x", false);
+    core.detach(&old, Some(old_channel));
+    attach_from(&core, id, (80, 24), None);
+    attach_from(&core, id, (110, 35), Some("air"));
+    assert_eq!(size_of(&core, id), (110, 35), "typed from a machine nobody named, which credits no viewer");
+    drop(core);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn a_typing_viewer_that_asked_hears_another_viewers_size_before_its_repaint() {
     let (core, id, root) = core_with_terminal();
