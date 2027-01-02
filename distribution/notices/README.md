@@ -4,7 +4,7 @@
 
 Non-Cargo inputs are checked in so regeneration doesn't depend on a license server:
 
-- `ghostty.txt`: Ghostty's MIT license. libghostty-vt is built from [zen-ghostty at 4f352aa4ca8b2eae8b8e217c594bc6abc3a0ea04](https://github.com/praxis-labs-io/zen-ghostty/tree/4f352aa4ca8b2eae8b8e217c594bc6abc3a0ea04), the `vendor/ghostty` submodule: a fork of [Ghostty](https://github.com/ghostty-org/ghostty) 1.4.0 (commit `83fb95624b04`) with changes under the same license.
+- `ghostty.txt`: Ghostty's MIT license. libghostty-vt is built from [zen-ghostty at a70c9571ce745eaa10d4b1f81b8daa6cd5059d03](https://github.com/praxis-labs-io/zen-ghostty/tree/a70c9571ce745eaa10d4b1f81b8daa6cd5059d03), the `vendor/ghostty` submodule: a fork of [Ghostty](https://github.com/ghostty-org/ghostty) 1.4.0 (commit `83fb95624b04`) with changes under the same license.
 - `simdutf.txt`, `highway.txt`, `wuffs.txt`: the libraries built into libghostty-vt, at the versions pinned by Ghostty.
 - `zig.txt`: Zig 0.17.0 compiler_rt.
 - `uucode*.txt`: [uucode at ea62149739404a73c202b48a33bf6dd2af4bd9b0](https://github.com/jacobsandlund/uucode/tree/ea62149739404a73c202b48a33bf6dd2af4bd9b0), its `LICENSE.md` and both files in `licenses/`. Include the Hoehrmann decoder notice conservatively alongside the Unicode tables; both are part of the imported module.
