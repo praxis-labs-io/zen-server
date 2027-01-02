@@ -83,9 +83,22 @@ impl Display {
     }
 }
 
-/// The shown typing viewer a person typed into last; with none typed, the one shown last.
-fn leader(viewers: &[Viewer]) -> Option<&Viewer> {
-    viewers.iter().filter(|v| !v.observe && v.shown).max_by_key(|v| (v.typed_at, v.shown_at))
+/// Clients label a terminal with the core id of the machine that started it.
+const STARTED_BY: &str = "zen.started-by";
+
+fn machine_used_last(t: &crate::terminals::Terminal) -> Option<&str> {
+    match &t.last_typed {
+        Some(last) => last.machine.as_deref(),
+        None => t.labels.get(STARTED_BY).map(String::as_str),
+    }
+}
+
+/// The shown typing viewer a person typed into last; with none typed, one on the machine a person last typed
+/// from, or that started it if nobody has; else the one shown last.
+fn leader(st: &State, id: u32) -> Option<&Viewer> {
+    let machine = st.reg.terminals.get(&id).and_then(machine_used_last);
+    let viewers = st.viewers.get(&id)?.iter().filter(|v| !v.observe && v.shown);
+    viewers.max_by_key(|v| (v.typed_at, machine.is_some() && v.origin.as_deref() == machine, v.shown_at))
 }
 
 fn rgb(hex: Option<&str>) -> Option<Rgb> {
@@ -498,9 +511,8 @@ impl Core {
         v.display.cursor = display.cursor.or(v.display.cursor.take());
         v.display.cell = display.cell.or(v.display.cell);
         v.display.palette = display.palette.or(v.display.palette.take());
-        let display = leader(&st.viewers[&id])
-            .filter(|v| Arc::ptr_eq(&v.conn, conn) && v.channel == channel)
-            .map(|v| v.display.clone());
+        let display =
+            leader(&st, id).filter(|v| Arc::ptr_eq(&v.conn, conn) && v.channel == channel).map(|v| v.display.clone());
         if let Some(display) = display {
             self.apply_display(&mut st, id, Some(&display));
         }
@@ -552,6 +564,13 @@ impl Core {
         }
     }
 
+    /// A terminal's labels changed, and one of them can decide who leads.
+    pub fn labeled(&self, st: &mut State, id: u32) {
+        if leader(st, id).is_some() {
+            self.apply_size(st, id);
+        }
+    }
+
     /// The leader sets size and display facts. With typing viewers but none
     /// shown, the size stays; with no typing viewer, the terminal runs headless.
     fn apply_size(&self, st: &mut State, id: u32) {
@@ -559,7 +578,7 @@ impl Core {
             self.tell_size_owner(st, id);
         }
         let typing = st.viewers.get(&id).is_some_and(|vs| vs.iter().any(|v| !v.observe));
-        let leader = st.viewers.get(&id).and_then(|vs| leader(vs));
+        let leader = leader(st, id);
         if typing && leader.is_none() {
             return;
         }
@@ -590,7 +609,7 @@ impl Core {
     }
 
     fn sized_by_for(&self, st: &State, id: u32, viewer: &Viewer) -> SizedBy {
-        let Some(leader) = st.viewers.get(&id).and_then(|vs| leader(vs)) else { return SizedBy::Nobody };
+        let Some(leader) = leader(st, id) else { return SizedBy::Nobody };
         if Arc::ptr_eq(&leader.conn, &viewer.conn) && leader.channel == viewer.channel {
             return SizedBy::This;
         }
@@ -667,7 +686,7 @@ impl Core {
 
 // A leader with no grid yet sets no size, so nobody is told it does until it has one.
 fn leader_is_unsized(st: &State, id: u32) -> bool {
-    st.viewers.get(&id).and_then(|vs| leader(vs)).is_some_and(|v| v.size.0 == 0 || v.size.1 == 0)
+    leader(st, id).is_some_and(|v| v.size.0 == 0 || v.size.1 == 0)
 }
 
 fn sized_by_payload(by: &SizedBy) -> Vec<u8> {

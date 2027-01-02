@@ -203,3 +203,29 @@ fn a_terminal_names_the_machine_a_person_last_typed_from_here_and_through_a_line
     owner.json(&["server", "restart"]);
     assert_eq!(get(&owner, &t)["last_typed"], typed, "kept across a restart");
 }
+
+#[test]
+fn a_terminal_keeps_the_size_of_the_machine_that_started_it_until_a_person_types_elsewhere() {
+    let owner = Session::new();
+    let mut client = Session::new();
+    client.env.push(fake_ssh(&client, &[("owner", &owner)]));
+    client.json(&["machine", "add", "owner"]);
+    let client_id = client.json(&["server", "status"])["core"]["id"].as_str().unwrap().to_owned();
+    let far = run(&client, &["--on", "owner", "--label", &format!("zen.started-by={client_id}"), "cat"]);
+    let t = far.strip_prefix("owner/").unwrap();
+    let cols = || get(&owner, t)["cols"].clone();
+    let _there = Viewer::attach(&client, &far, 100, 30, json!({}));
+    let mut here = Viewer::attach(&owner, t, 80, 24, json!({}));
+    assert_eq!(cols(), 100, "attached last, but started there");
+    let owner_id = owner.json(&["server", "status"])["core"]["id"].as_str().unwrap().to_owned();
+    for (id, size) in [(&owner_id, 80), (&client_id, 100)] {
+        owner.json(&["label", t, &format!("zen.started-by={id}")]);
+        assert_eq!(cols(), size, "the label names another machine");
+    }
+    owner.json(&["send", t, "a"]);
+    owner.json(&["keys", t, "Enter"]);
+    here.shows("a");
+    assert_eq!(cols(), 100, "API input is nobody's typing");
+    here.typed(b"b");
+    wait_until("typing here takes the size", || cols() == 80);
+}
