@@ -194,6 +194,7 @@ For agents, use `hc --skill`.
 You need Rust, Zig 0.17, and just. CI pins the Rust version in [.github/workflows/ci.yml](.github/workflows/ci.yml).
 
 ```sh
+git submodule sync
 git submodule update --init --depth 1
 cargo build --locked -p herdr-core
 just check

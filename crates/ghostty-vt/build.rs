@@ -10,7 +10,7 @@ fn main() {
     let src = manifest
         .join("../../vendor/ghostty")
         .canonicalize()
-        .expect("vendor/ghostty missing: run `git submodule update --init --depth 1`");
+        .expect("vendor/ghostty missing: run `git submodule sync && git submodule update --init --depth 1`");
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     for path in ["src", "build.zig", "build.zig.zon", "include", "pkg", "vendor"] {
         println!("cargo:rerun-if-changed={}", src.join(path).display());

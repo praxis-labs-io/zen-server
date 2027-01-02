@@ -12,6 +12,7 @@ Install Rust and Zig at the versions in [mise.toml](mise.toml) (`mise install` d
 ```sh
 rustup component add rustfmt clippy
 cargo install cargo-deny --locked
+git submodule sync
 git submodule update --init --depth 1
 ```
 
